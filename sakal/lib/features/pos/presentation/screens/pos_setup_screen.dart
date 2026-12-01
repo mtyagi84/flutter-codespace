@@ -477,7 +477,7 @@ class _DevicesTab extends StatelessWidget {
         title: const Text('Bind to Terminal'),
         children: terminals
             .map((t) => SimpleDialogOption(
-                  onPressed: () => Navigator.of(context).pop(t['id'] as String),
+                  onPressed: () => Navigator.of(context, rootNavigator: true).pop(t['id'] as String),
                   child: Text('${t['terminal_code']} — ${t['terminal_name']}'),
                 ))
             .toList(),
