@@ -202,10 +202,10 @@ class _TaxGroupsScreenState extends ConsumerState<TaxGroupsScreen>
         title: const Text('Delete Tax Group?'),
         content: Text('Delete "${group.groupCode} — ${group.groupName}"?'),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+          TextButton(onPressed: () => Navigator.of(context, rootNavigator: true).pop(false), child: const Text('Cancel')),
           FilledButton(
             style: FilledButton.styleFrom(backgroundColor: AppColors.negative),
-            onPressed: () => Navigator.pop(context, true),
+            onPressed: () => Navigator.of(context, rootNavigator: true).pop(true),
             child: const Text('Delete'),
           ),
         ],

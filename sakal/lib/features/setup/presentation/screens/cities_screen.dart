@@ -292,9 +292,9 @@ class _CitiesScreenState extends ConsumerState<CitiesScreen>
         title: const Text('Delete City'),
         content: const Text('Remove this city? This cannot be undone.'),
         actions: [
-          TextButton(onPressed: () => Navigator.of(context).pop(false), child: const Text('Cancel')),
+          TextButton(onPressed: () => Navigator.of(context, rootNavigator: true).pop(false), child: const Text('Cancel')),
           TextButton(
-            onPressed: () => Navigator.of(context).pop(true),
+            onPressed: () => Navigator.of(context, rootNavigator: true).pop(true),
             style: TextButton.styleFrom(foregroundColor: AppColors.negative),
             child: const Text('Delete'),
           ),

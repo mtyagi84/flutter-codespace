@@ -202,9 +202,9 @@ class _DivisionsScreenState extends ConsumerState<DivisionsScreen>
         title: const Text('Delete Division'),
         content: const Text('Remove this custom division? This cannot be undone.'),
         actions: [
-          TextButton(onPressed: () => Navigator.of(context).pop(false), child: const Text('Cancel')),
+          TextButton(onPressed: () => Navigator.of(context, rootNavigator: true).pop(false), child: const Text('Cancel')),
           TextButton(
-            onPressed: () => Navigator.of(context).pop(true),
+            onPressed: () => Navigator.of(context, rootNavigator: true).pop(true),
             style: TextButton.styleFrom(foregroundColor: AppColors.negative),
             child: const Text('Delete'),
           ),

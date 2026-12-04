@@ -139,9 +139,9 @@ class _PaymentTermsScreenState extends ConsumerState<PaymentTermsScreen>
         title: const Text('Delete Payment Term?'),
         content: Text('Remove "${row['term_name']}"?'),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+          TextButton(onPressed: () => Navigator.of(context, rootNavigator: true).pop(false), child: const Text('Cancel')),
           TextButton(
-              onPressed: () => Navigator.pop(context, true),
+              onPressed: () => Navigator.of(context, rootNavigator: true).pop(true),
               child: const Text('Delete', style: TextStyle(color: AppColors.negative))),
         ],
       ),

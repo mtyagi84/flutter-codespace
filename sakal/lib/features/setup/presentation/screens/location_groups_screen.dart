@@ -236,9 +236,9 @@ class _LocationGroupsScreenState extends ConsumerState<LocationGroupsScreen>
         title: const Text('Delete Location Group?'),
         content: Text('Remove "${row['group_name']}"? Locations assigned to this group will need to be reassigned.'),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+          TextButton(onPressed: () => Navigator.of(context, rootNavigator: true).pop(false), child: const Text('Cancel')),
           TextButton(
-              onPressed: () => Navigator.pop(context, true),
+              onPressed: () => Navigator.of(context, rootNavigator: true).pop(true),
               child: const Text('Delete', style: TextStyle(color: AppColors.negative))),
         ],
       ),

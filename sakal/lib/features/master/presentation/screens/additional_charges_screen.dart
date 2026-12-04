@@ -157,9 +157,9 @@ class _AdditionalChargesScreenState extends ConsumerState<AdditionalChargesScree
         title: const Text('Delete Charge Type?'),
         content: Text('Remove "${row['charge_name']}"?'),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancel')),
+          TextButton(onPressed: () => Navigator.of(context, rootNavigator: true).pop(false), child: const Text('Cancel')),
           TextButton(
-              onPressed: () => Navigator.pop(context, true),
+              onPressed: () => Navigator.of(context, rootNavigator: true).pop(true),
               child: const Text('Delete', style: TextStyle(color: AppColors.negative))),
         ],
       ),

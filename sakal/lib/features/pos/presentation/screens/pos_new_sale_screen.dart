@@ -825,7 +825,7 @@ class _PosNewSaleScreenState extends ConsumerState<PosNewSaleScreen> {
         builder: (_) => SimpleDialog(
           title: const Text('Select Product'),
           children: matches.map((p) => SimpleDialogOption(
-                onPressed: () => Navigator.of(context).pop(p),
+                onPressed: () => Navigator.of(context, rootNavigator: true).pop(p),
                 child: Text('${p['product_code']} — ${p['product_name']}'),
               )).toList(),
         ),
