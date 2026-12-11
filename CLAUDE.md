@@ -241,6 +241,40 @@ Material 3. Sidebar navigation on Web/Desktop. Bottom navigation on Mobile.
 
 ---
 
+## Rebranding (product display name — SAKAL → LiteLink ERP, 2026-12-11)
+
+The product's **internal** codename stays `sakal`/`SAKAL` forever — package IDs (`com.rigevedam.sakal`), DB
+table prefixes (`ric_`/`rim_`/etc.), every `Sakal*` Dart class name (`SakalApp`, `SakalAutocomplete`,
+`SakalAdaptiveList`, ...), `sakal/docs/` paths, the Flutter package name in `pubspec.yaml`, and the local
+Drift DB file name — **none of that ever changes on a rebrand.** Renaming the codebase's own identifiers is
+real, risky churn (breaks existing installs' app-store identity, local DB files, etc.) for zero user-visible
+benefit, and is explicitly out of scope every time this comes up.
+
+What DOES change is the **product's display name**, i.e. literally everything a user reads. That's split into
+two categories:
+
+1. **Everything inside the Flutter app** — single source of truth: `lib/core/config/app_config.dart`'s
+   `appName` (full form, e.g. "LiteLink ERP") and `shortName` (compact form, e.g. "LiteLink", for POS headers/
+   "contact the ... team" messages where the full name reads too long). Every in-app string interpolates one
+   of these two constants — never a fresh hardcoded literal. A future rename is a two-constant edit in this
+   one file, nothing else in `lib/`.
+2. **Native/web shell metadata — read only at build time by each platform's own tooling, so it CANNOT be
+   routed through a Dart constant.** This is the complete list, every time:
+   - `android/app/src/main/AndroidManifest.xml` — `android:label` (home-screen app name).
+   - `ios/Runner/Info.plist` — `CFBundleName` + `CFBundleDisplayName`.
+   - `windows/runner/Runner.rc` — `FileDescription`/`InternalName`/`ProductName` string values (leave
+     `OriginalFilename` alone — that's a build-artifact filename, not visible brand text).
+   - `windows/runner/main.cpp` — the literal passed to `window.Create(L"...", ...)` (the actual OS title-bar
+     text on Windows desktop builds).
+   - `web/index.html` — `<title>`, `apple-mobile-web-app-title`, the `description` meta tag, and the `#loading`
+     splash `<span>` text.
+   - `web/manifest.json` — `name` and `short_name` (the PWA install-prompt name).
+
+When the name changes again, update `app_config.dart`'s two constants, then these 6 files — no grep-the-whole-
+app investigation needed; this list is exhaustive as of the 2026-12-11 rebrand.
+
+---
+
 ## Development Workflow
 
 1. Claude edits files at `C:\Manglu\SAKAL\sakal\`

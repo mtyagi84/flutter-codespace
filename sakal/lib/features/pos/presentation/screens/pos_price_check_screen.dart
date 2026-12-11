@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import '../../../../core/config/app_config.dart';
 import '../../../../core/errors/error_presenter.dart';
 import '../../../../core/network/dio_client.dart';
 import '../../../../core/providers/session_provider.dart';
@@ -147,7 +148,7 @@ class _PosPriceCheckScreenState extends ConsumerState<PosPriceCheckScreen> {
             padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
             child: Row(children: [
               IconButton(onPressed: () => context.go(RouteNames.posSale), icon: const Icon(Icons.arrow_back)),
-              const Text('SAKAL POS — Price Check', style: TextStyle(fontWeight: FontWeight.w800, color: AppColors.primary, fontSize: 16)),
+              const Text('${AppConfig.shortName} POS — Price Check', style: TextStyle(fontWeight: FontWeight.w800, color: AppColors.primary, fontSize: 16)),
             ]),
           ),
           const Padding(

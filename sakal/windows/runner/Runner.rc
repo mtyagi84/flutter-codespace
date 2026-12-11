@@ -90,12 +90,12 @@ BEGIN
         BLOCK "040904e4"
         BEGIN
             VALUE "CompanyName", "com.rigevedam" "\0"
-            VALUE "FileDescription", "sakal" "\0"
+            VALUE "FileDescription", "LiteLink ERP" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
-            VALUE "InternalName", "sakal" "\0"
+            VALUE "InternalName", "LiteLink ERP" "\0"
             VALUE "LegalCopyright", "Copyright (C) 2026 com.rigevedam. All rights reserved." "\0"
             VALUE "OriginalFilename", "sakal.exe" "\0"
-            VALUE "ProductName", "sakal" "\0"
+            VALUE "ProductName", "LiteLink ERP" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END

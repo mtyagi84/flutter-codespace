@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:go_router/go_router.dart';
+import '../../../../core/config/app_config.dart';
 import '../../../../core/config/app_constants.dart';
 import '../../../../core/errors/error_presenter.dart';
 import '../../../../core/models/menu_models.dart';
@@ -242,10 +243,10 @@ class _PosPinLoginScreenState extends ConsumerState<PosPinLoginScreen> {
               width: 36, height: 36,
               decoration: BoxDecoration(color: AppColors.secondary, borderRadius: BorderRadius.circular(10)),
               alignment: Alignment.center,
-              child: const Text('S', style: TextStyle(fontWeight: FontWeight.w800, color: AppColors.primaryDark, fontSize: 16)),
+              child: const Text('L', style: TextStyle(fontWeight: FontWeight.w800, color: AppColors.primaryDark, fontSize: 16)),
             ),
             const SizedBox(width: 10),
-            const Text('SAKAL POS', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 17)),
+            const Text('${AppConfig.shortName} POS', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 17)),
           ],
         ),
         const SizedBox(height: 4),

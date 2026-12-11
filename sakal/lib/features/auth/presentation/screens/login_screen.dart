@@ -268,8 +268,8 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     if (raw.contains('INVALID_CREDENTIALS')) return 'Invalid username or password.';
     if (raw.contains('ACCOUNT_INACTIVE'))    return 'Your account has been deactivated. Contact your administrator.';
     if (raw.contains('ACCOUNT_LOCKED'))      return 'Account locked after too many failed attempts. Try again in 30 minutes.';
-    if (raw.contains('TRIAL_EXPIRED'))       return 'Your trial has expired. Please contact the SAKAL team.';
-    if (raw.contains('LICENSE_EXPIRED'))     return 'Your license has expired. Please contact the SAKAL team.';
+    if (raw.contains('TRIAL_EXPIRED'))       return 'Your trial has expired. Please contact the ${AppConfig.shortName} team.';
+    if (raw.contains('LICENSE_EXPIRED'))     return 'Your license has expired. Please contact the ${AppConfig.shortName} team.';
     return 'Sign in failed. Please try again.';
   }
 
@@ -604,8 +604,8 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
           'your own company, your first store/office location, and an '
           'administrator login — all in a few minutes. You\'ll get a Client ID '
           'at the end, which identifies your business whenever you (or your '
-          'team) sign in. Use it if you\'re setting up SAKAL for your business '
-          'for the first time; if someone else already registered it, ask them '
+          'team) sign in. Use it if you\'re setting up ${AppConfig.shortName} for your '
+          'business for the first time; if someone else already registered it, ask them '
           'for your sign-in details instead.',
           style: TextStyle(fontSize: 13.5, height: 1.5),
         ),

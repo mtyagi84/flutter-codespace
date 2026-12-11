@@ -1,6 +1,6 @@
 {
-    "name": "sakal",
-    "short_name": "sakal",
+    "name": "LiteLink ERP",
+    "short_name": "LiteLink",
     "start_url": ".",
     "display": "standalone",
     "background_color": "#0175C2",

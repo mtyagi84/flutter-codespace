@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:go_router/go_router.dart';
 import 'package:uuid/uuid.dart';
+import '../../../../core/config/app_config.dart';
 import '../../../../core/config/app_constants.dart';
 import '../../../../core/errors/error_presenter.dart';
 import '../../../../core/network/dio_client.dart';
@@ -158,8 +159,8 @@ class _PosDeviceSetupScreenState extends State<PosDeviceSetupScreen> {
     if (raw.contains('INVALID_CREDENTIALS')) return 'Invalid username or password.';
     if (raw.contains('ACCOUNT_INACTIVE')) return 'This account has been deactivated. Contact your administrator.';
     if (raw.contains('ACCOUNT_LOCKED')) return 'Account locked after too many failed attempts. Try again in 30 minutes.';
-    if (raw.contains('TRIAL_EXPIRED')) return 'Your trial has expired. Please contact the SAKAL team.';
-    if (raw.contains('LICENSE_EXPIRED')) return 'Your license has expired. Please contact the SAKAL team.';
+    if (raw.contains('TRIAL_EXPIRED')) return 'Your trial has expired. Please contact the ${AppConfig.shortName} team.';
+    if (raw.contains('LICENSE_EXPIRED')) return 'Your license has expired. Please contact the ${AppConfig.shortName} team.';
     return 'Sign in failed. Please try again.';
   }
 

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import '../../../../core/config/app_config.dart';
 import '../../../../core/errors/error_presenter.dart';
 import '../../../../core/network/dio_client.dart';
 import '../../../../core/printing/print_engine.dart';
@@ -1820,7 +1821,7 @@ class _PosNewSaleScreenState extends ConsumerState<PosNewSaleScreen> {
         color: AppColors.primary,
         padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
         child: Row(children: [
-          const Text('SAKAL POS', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 15)),
+          const Text('${AppConfig.shortName} POS', style: TextStyle(color: Colors.white, fontWeight: FontWeight.w800, fontSize: 15)),
           const SizedBox(width: 12),
           _Pill(text: session.posTerminalName ?? ''),
           const SizedBox(width: 8),

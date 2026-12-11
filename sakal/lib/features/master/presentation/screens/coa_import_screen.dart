@@ -5,6 +5,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../../core/config/app_config.dart';
 import '../../../../core/errors/error_presenter.dart';
 import '../../../../core/layout/screen_header.dart';
 import '../../../../core/network/dio_client.dart';
@@ -446,7 +447,7 @@ class _CoaImportScreenState extends ConsumerState<CoaImportScreen>
       builder: (_) => AlertDialog(
         title: const Text('Confirm Import'),
         content: Text(
-          '${mapRows.length} account(s) will be mapped to existing SAKAL accounts.\n'
+          '${mapRows.length} account(s) will be mapped to existing ${AppConfig.shortName} accounts.\n'
           '${createRows.length} new account(s) will be created.\n'
           '$skipCount row(s) will be skipped.\n\nContinue?',
         ),
@@ -598,13 +599,13 @@ class _CoaImportScreenState extends ConsumerState<CoaImportScreen>
     final showDesktopActions = !Responsive.isMobile(context);
     return ScreenHeaderInfo(
       title: 'Chart of Accounts Import',
-      helpText: 'Upload your own Chart of Accounts and reconcile it against SAKAL\'s existing '
-          'accounts — a row either maps onto an existing account or becomes a new leaf under an '
-          'existing group. SAKAL never replaces or restructures its own group hierarchy. '
-          'Don\'t know what already exists in SAKAL? Leave Parent Account Code/New Account Code '
-          'blank in the template and use the on-screen pickers instead — every row gets a '
-          'suggested match automatically. Already know exactly where an account belongs (a '
-          'hand-mapped file)? Fill those two columns in and that row arrives ready to Import, '
+      helpText: 'Upload your own Chart of Accounts and reconcile it against ${AppConfig.shortName}\'s '
+          'existing accounts — a row either maps onto an existing account or becomes a new leaf under '
+          'an existing group. ${AppConfig.shortName} never replaces or restructures its own group '
+          'hierarchy. Don\'t know what already exists in ${AppConfig.shortName}? Leave Parent Account '
+          'Code/New Account Code blank in the template and use the on-screen pickers instead — every '
+          'row gets a suggested match automatically. Already know exactly where an account belongs '
+          '(a hand-mapped file)? Fill those two columns in and that row arrives ready to Import, '
           'no picking needed.',
       actions: showDesktopActions
           ? [
@@ -676,10 +677,10 @@ class _CoaImportScreenState extends ConsumerState<CoaImportScreen>
                   decoration: BoxDecoration(color: AppColors.primary.withValues(alpha: 0.06), borderRadius: BorderRadius.circular(6)),
                   child: const Text(
                     'Green rows are ready to import as-is — nothing to do. Amber rows still need a '
-                    'choice: pick a Suggested Match if this account already exists in SAKAL, or a '
-                    'Parent Group if it\'s brand new. Suggested Match only applies when Action is '
-                    '"Map to Existing" — it\'s greyed out and shown as "— not needed —" on every '
-                    '"Create New" row.',
+                    'choice: pick a Suggested Match if this account already exists in '
+                    '${AppConfig.shortName}, or a Parent Group if it\'s brand new. Suggested Match '
+                    'only applies when Action is "Map to Existing" — it\'s greyed out and shown as '
+                    '"— not needed —" on every "Create New" row.',
                     style: TextStyle(fontSize: 11.5, color: AppColors.textSecondary),
                   ),
                 ),
