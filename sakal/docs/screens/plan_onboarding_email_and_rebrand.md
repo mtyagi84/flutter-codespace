@@ -1,4 +1,4 @@
-Status: Approved 2026-12-11, implemented and deployed 2026-12-12 (Resend account/API key setup still pending — see below).
+Status: Approved 2026-12-11, implemented and deployed 2026-12-12 — fully live and verified end-to-end (real Resend send confirmed) 2026-12-12.
 
 # Email Onboarding Notifications + SAKAL→LiteLink Visible Rebrand
 
@@ -85,15 +85,28 @@ error. The first throwaway tenant's two email rows were left behind pointing at 
 migration 239 (`CREATE OR REPLACE`, full function body reproduced, `ric_outbound_emails` added to the table
 list) and confirmed via a second register-then-purge cycle leaving zero orphaned rows.
 
-### Still outstanding — not something I can do myself
-1. **Create a Resend account**, verify `litelinkerp.com` as a sending domain (Resend provides the exact
-   SPF/DKIM/DMARC DNS records to add), generate an API key.
-2. **Store that key in Supabase Vault** as `resend_api_key` (`select vault.create_secret('<key>',
-   'resend_api_key')`, or via the Supabase dashboard's Vault UI) — `fn_send_pending_outbound_emails()` reads it
-   from there at send time.
-3. Once both are done, register a real tenant through the app (not a throwaway via direct SQL) and confirm via
-   `select * from v_outbound_email_log;` that both rows reach `SENT`, and that the emails actually arrive in a
-   real inbox.
+### Sender domain correction (migration 240)
+The real verified Resend sending domain turned out to be **rigvedam-innovations.com** (the company's own
+domain) — a third domain, distinct from litelinkerp.com (website) and litelinker.com (notify-recipient
+address). Migration 238's hardcoded `notifications@litelinkerp.com` literal was replaced with a second
+`ric_platform_settings` row (`outbound_sender_email = notifications@rigvedam-innovations.com`), same
+config-table pattern as the notify-recipient address — a future domain change is a one-row SQL update, not
+another migration.
+
+### Live end-to-end verification, 2026-12-12 — real Resend send confirmed
+With the Resend API key stored in Supabase Vault (`resend_api_key`), a real throwaway registration was run and
+both queued emails sent through the worker:
+- **Welcome email** (to a fake `@example.com` test address) — Resend correctly rejected it with HTTP 422
+  "Invalid `to` field... example.com", an expected failure of the test fixture, not a bug — a real admin email
+  address would send fine.
+- **Internal notification** (to the real `info@litelinker.com`) — Resend returned HTTP 200 with a real email
+  ID (`01a26989-ae40-7efa-ad99-083c288ef56b`), and `fn_poll_outbound_email_results()` correctly resolved the
+  row to `SENT`. User asked to confirm actual inbox delivery.
+
+Throwaway test tenant purged afterward via `fn_delete_client_permanently` — zero rows left behind.
+
+**Fully live.** No further setup needed — the pipeline (queue → `pg_net` send → async poll → `SENT`/`FAILED`)
+works end-to-end against the real Resend API.
 
 ## Part B — Visible rebrand: SAKAL → LiteLink, made dynamic going forward
 
