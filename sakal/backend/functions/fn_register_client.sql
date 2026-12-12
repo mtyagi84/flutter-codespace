@@ -184,7 +184,7 @@ begin
             '<li>Add your Products, Customers, and Suppliers under Master Data.</li>'
             '<li>Explore Reports once you''ve entered a few transactions.</li>'
             '</ol>'
-            '<p>Questions? Reply to this email or reach us at info@litelinker.com.</p>'
+            '<p>Questions? Reply to this email or reach us at info@litelinkerp.com.</p>'
             '<p>&mdash; The LiteLink ERP Team</p>'
             '</div>',
             trim(p_business_name), trim(p_admin_name), v_client_no, to_char(v_trial_end, 'DD Mon YYYY')
@@ -194,7 +194,7 @@ begin
 
     -- Internal "new registration" notification -> whoever
     -- ric_platform_settings.notify_new_registration_email currently
-    -- holds (seeded to info@litelinker.com, editable without a
+    -- holds (seeded to info@litelinkerp.com, editable without a
     -- migration -- see fn_get_platform_setting).
     v_notify_email := fn_get_platform_setting('notify_new_registration_email');
     if v_notify_email is not null then

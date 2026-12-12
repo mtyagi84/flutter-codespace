@@ -56,8 +56,14 @@ ALTER TABLE ric_platform_settings ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON ric_platform_settings FROM anon, authenticated;
 GRANT ALL ON ric_platform_settings TO service_role;
 
+-- Corrected 2026-12-12 (was 'info@litelinker.com', the wrong domain --
+-- the real address is on litelinkerp.com, matching the website domain).
+-- This migration already ran on the dev DB before the correction, so the
+-- fix was applied live via a one-row UPDATE, not a new migration -- this
+-- edit only matters for a FUTURE fresh environment deploy, per this
+-- project's own "editing a run migration does nothing" rule.
 INSERT INTO ric_platform_settings (setting_key, setting_value)
-VALUES ('notify_new_registration_email', 'info@litelinker.com')
+VALUES ('notify_new_registration_email', 'info@litelinkerp.com')
 ON CONFLICT (setting_key) DO NOTHING;
 
 CREATE OR REPLACE FUNCTION fn_get_platform_setting(p_key TEXT)
