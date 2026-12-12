@@ -1,4 +1,4 @@
-Status: Approved 2026-12-11, implemented same session (Resend account/API key setup still pending — see below).
+Status: Approved 2026-12-11, implemented and deployed 2026-12-12 (Resend account/API key setup still pending — see below).
 
 # Email Onboarding Notifications + SAKAL→LiteLink Visible Rebrand
 
@@ -68,17 +68,32 @@ Data, Reports), contact info, sign-off.
 Body: business name, client no, contact name/email/phone, country, plan (TRIAL + end date), registered
 timestamp.
 
+### Deployed 2026-12-12
+Migration 238, migration 239 (follow-up, see below), and `fn_register_client.sql` are all live on the dev
+Supabase project. `pg_net` was enabled as part of this deploy (it wasn't on yet). Verified end-to-end with two
+real throwaway registrations via direct SQL: both the welcome and internal-notification rows are correctly
+queued (right recipients, right subjects, right template keys); manually running
+`fn_send_pending_outbound_emails()` with no Resend key yet in Vault correctly marks both `FAILED` with
+`RESEND_API_KEY_NOT_CONFIGURED` — the intended "visible failure, not a silent no-op" behavior — rather than
+hanging or erroring the registration itself. Both throwaway tenants were purged afterward via
+`fn_delete_client_permanently`.
+
+**Real gap found and fixed while verifying**: `fn_delete_client_permanently` (migration 229) predated
+`ric_outbound_emails` and purges under `SET LOCAL session_replication_role = replica` (FK checks intentionally
+disabled for that transaction) — a table not in its explicit list gets silently orphaned instead of raising an
+error. The first throwaway tenant's two email rows were left behind pointing at a deleted `client_id`. Fixed in
+migration 239 (`CREATE OR REPLACE`, full function body reproduced, `ric_outbound_emails` added to the table
+list) and confirmed via a second register-then-purge cycle leaving zero orphaned rows.
+
 ### Still outstanding — not something I can do myself
 1. **Create a Resend account**, verify `litelinkerp.com` as a sending domain (Resend provides the exact
    SPF/DKIM/DMARC DNS records to add), generate an API key.
 2. **Store that key in Supabase Vault** as `resend_api_key` (`select vault.create_secret('<key>',
    'resend_api_key')`, or via the Supabase dashboard's Vault UI) — `fn_send_pending_outbound_emails()` reads it
    from there at send time.
-3. **Enable the `pg_net` extension** on the Supabase project if not already on (Database → Extensions) before
-   running migration 238 — same one-time dashboard toggle this project's `pg_cron` migrations already note.
-4. Once 1-3 are done, run migration 238, redeploy `fn_register_client.sql`, then register a real throwaway
-   tenant and confirm via `select * from v_outbound_email_log;` that both rows reach `SENT`, and that the
-   emails actually arrive.
+3. Once both are done, register a real tenant through the app (not a throwaway via direct SQL) and confirm via
+   `select * from v_outbound_email_log;` that both rows reach `SENT`, and that the emails actually arrive in a
+   real inbox.
 
 ## Part B — Visible rebrand: SAKAL → LiteLink, made dynamic going forward
 
