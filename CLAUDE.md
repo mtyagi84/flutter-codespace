@@ -625,6 +625,17 @@ Real bug caught live: migration 054 re-run failed with `trigger "trg_rih_purchas
 
 Both need an explicit `DROP FUNCTION IF EXISTS fn_name(<old arg types>)` immediately before the `CREATE OR REPLACE`, same shape as the trigger/policy fix above. Both caught live in migration 080 (manufacturing_date retrofit): #1 widening `fn_compute_stock_count_variance`'s `RETURNS TABLE`, #2 appending `fn_post_stock_movement`'s new parameter.
 
+### New function names — check the LIVE database for the name first, every time
+`CREATE OR REPLACE FUNCTION` with a name AND parameter-type list that already exist silently REPLACES that function,
+even when it belongs to a different module. Real incident (2026-12-16, migration 244): a new Cash Transfer
+document's approve function was named `fn_approve_cash_receipt(uuid,uuid,text,date,uuid)` — identical to the Sales
+Cash Receipt's own approve function — and the first apply overwrote it on the dev DB; its own pgTAP test passed
+regardless. Restored from migration 114 and the new objects renamed (`fn_*_cash_transfer_receipt`,
+`rih_cash_transfer_receipts`). Before writing a migration that creates a function, run
+`SELECT oid::regprocedure FROM pg_proc WHERE proname = '<name>'` against the live DB (and grep `backend/`), and
+choose a module-specific name — never a generic one another module may already use ("cash_receipt", "receipt",
+"transfer", "payment").
+
 ### Postgres aggregate gotcha — no MIN()/MAX() for uuid
 `SELECT min(some_uuid_column)` raises `function min(uuid) does not exist` — uuid has no default aggregate. Caught live in `fn_approve_purchase_invoice` picking an "any one product" anchor for account-link resolution. Use `SELECT col INTO v FROM ... LIMIT 1` instead (or `(array_agg(col))[1]` if it must ride inside a single aggregate query).
 

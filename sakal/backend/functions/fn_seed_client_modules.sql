@@ -356,6 +356,8 @@ begin
         (p_client_id, p_company_id, v_fn, 'FN-CTR', 'Contra Voucher',           '/finance/contra',             1, 'FN-TXN', 'Transactions', 0, true,  false, false),
         (p_client_id, p_company_id, v_fn, 'FN-EXP', 'Expense Voucher',          '/finance/expense-vouchers',   2, 'FN-TXN', 'Transactions', 0, true,  false, false),
         (p_client_id, p_company_id, v_fn, 'FN-PRV', 'Payment/Receipt Voucher',  '/finance/voucher-list',       4, 'FN-TXN', 'Transactions', 0, true,  false, false),
+        (p_client_id, p_company_id, v_fn, 'FN-CSHT', 'Cash Transfer',           '/finance/cash-transfers',     5, 'FN-TXN', 'Transactions', 0, true,  false, false),
+        (p_client_id, p_company_id, v_fn, 'FN-CSHR', 'Cash Transfer Receipt',   '/finance/cash-transfer-receipts', 6, 'FN-TXN', 'Transactions', 0, true,  false, false),
         -- Real bug found live 2026-09-13: migration 135 repointed FN-TRB's
         -- screen_name from the dead '/finance/trial-balance' route to the
         -- real '/reports/TRIAL_BALANCE' registry route, but only via a
