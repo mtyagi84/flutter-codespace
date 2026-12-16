@@ -571,6 +571,30 @@ was found by grepping this project's own already-working migrations instead of t
 **Always verify a security_invoker fix against a real working example in this repo before trusting this snippet.**
 Fixed app-wide in migration 185 (`ALTER VIEW ... SET (security_invoker = true)` on all 73 existing views, metadata-only, no recreation needed) — verified directly by querying a view as the `authenticated` role with a real tenant's JWT claims set and confirming only that tenant's rows come back. **Any future `CREATE VIEW`/`CREATE OR REPLACE VIEW` that omits this clause reintroduces a cross-tenant data leak** — this applies to every reporting-engine view (Sales/Purchase/Inventory/Finance/Master Data reports) and any future view of any kind. Functions (`SECURITY DEFINER`/`SECURITY INVOKER`, e.g. Account Ledger, Trial Balance) are a separate, already-correct mechanism and are not affected by this specific issue — this rule is about `CREATE VIEW` specifically.
 
+### Location isolation (migration 241) — every new table with a location column
+Shop users only see/write their assigned locations; HO users ("Access to all locations", `rim_users.all_locations`)
+see everything. Mechanism: all-locations users log in with the normal `authenticated` role (zero overhead); everyone
+else gets `authenticated_scoped` (a member of `authenticated`, so it inherits every GRANT and every `auth_rw_<table>`
+policy) plus ONE extra `AS RESTRICTIVE` policy `loc_scope` per location table. Chosen by benchmark — see
+`sakal/docs/screens/plan_multi_shop_virtual_company.md` ("Data isolation — FINAL design"); a per-row
+`fn_can_access(location_id)` style policy was ~100x slower, never write one.
+- **New table with `location_id` (or `from_location_id`/`to_location_id`)**: after the `auth_rw_<table>` policy, add
+  `SELECT fn_apply_location_isolation('<table>'::regclass);` — it picks the right predicate (location / from-or-to).
+- **New line/child table** of a location header: add `location_id` (+ `to_location_id` for transfer-type headers), a
+  BEFORE INSERT trigger copying it from the header, and the header's `trg_locprop` propagation — copy the generator
+  pattern in 241 §5 rather than hand-writing. Then `fn_apply_location_isolation`.
+- **New document type writing `rid_transaction_line_batches`/`_serials`/`rid_transport_details`**: insert its header
+  into `ric_doc_location_sources`, or every save raises `DOC_LOCATION_SOURCE_MISSING` (deliberately loud, never
+  silently unscoped).
+- Deliberately company-wide: `ril_trans_no_seq` (requests/receipts are numbered at the OTHER location),
+  `rim_exchange_rates` (stock valuation reads every location's rates), loyalty tables, opening balances, masters.
+- **Flutter**: a field naming the location a document is booked at uses `accessibleLocationsProvider` (or
+  `onlyAccessibleLocations(list, accessible)` for a datasource's own list); a field that may point anywhere (a
+  transfer's destination) and HO setup screens keep `locationsProvider`. Test files override
+  `accessibleLocationsProvider` or the screen hangs in `pumpAndSettle`.
+- Invariant: an all-locations user has NO `ric_user_location_access` rows (triggers enforce it). This is what keeps the
+  ~60 older report views/functions using the "no rows = all locations" pattern correct without rewriting them.
+
 ### The three root tenancy tables are RLS-critical too, not just leaf tables
 `ric_clients`/`ric_companies`/`ric_locations` (migration 001) shipped with a permissive `dev_allow_all_*` policy (`USING (true) WITH CHECK (true)`) — its own comment said "tighten before production deployment," but no later migration ever did, since every subsequent table followed the `auth_rw_<table>` convention from creation and these three predate that convention entirely. Found live 2026-09-14 (Production-Readiness Roadmap, Phase B prep): any tenant's JWT could `SELECT` all rows from all three tables with no filter, leaking every OTHER tenant's client/company/location names. Fixed in migration 188. Scoping is NOT the standard `auth_rw_<table>` shape since these tables sit ABOVE `client_id`/`company_id` rather than carrying them as ordinary columns:
 - `ric_clients` has no `client_id`/`company_id` column — it IS the client. Policy: its own `id` = JWT's `client_id` claim.

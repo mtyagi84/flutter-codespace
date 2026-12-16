@@ -217,7 +217,9 @@ class _StockCountEntryScreenState extends ConsumerState<StockCountEntryScreen>
     setState(() { _loading = true; _error = null; });
     try {
       _locationId = session.locationId;
-      _locations  = await _ds.getLocations(clientId: session.clientId, companyId: session.companyId);
+      _locations  = onlyAccessibleLocations(
+          await _ds.getLocations(clientId: session.clientId, companyId: session.companyId),
+          await ref.read(accessibleLocationsProvider.future));
       _categories = await ref.read(itemCategoriesRepositoryProvider).getCategories(clientId: session.clientId, companyId: session.companyId);
       _categoryPaths = _buildCategoryPaths(_categories);
       _users = await _ds.getUsers(clientId: session.clientId, companyId: session.companyId);

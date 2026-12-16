@@ -148,7 +148,9 @@ class _MaterialRequisitionEntryScreenState extends ConsumerState<MaterialRequisi
     setState(() { _loading = true; _error = null; });
     try {
       _locationId = session.locationId;
-      _locations   = await _ds.getLocationsForIssue(clientId: session.clientId, companyId: session.companyId);
+      _locations   = onlyAccessibleLocations(
+          await _ds.getLocationsForIssue(clientId: session.clientId, companyId: session.companyId),
+          await ref.read(accessibleLocationsProvider.future));
       _departments = await _ds.getDepartments(clientId: session.clientId, companyId: session.companyId);
       _users       = await _ds.getUsersForAutocomplete(clientId: session.clientId, companyId: session.companyId);
 

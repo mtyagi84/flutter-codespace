@@ -29,7 +29,7 @@ void main() {
   List<Override> overrides() => [
         priceMasterRepositoryProvider.overrideWithValue(mockRepo),
         syncEngineProvider.overrideWithValue(SyncEngine(null)),
-        locationsProvider.overrideWith((ref) async => <Map<String, dynamic>>[]),
+        accessibleLocationsProvider.overrideWith((ref) async => <Map<String, dynamic>>[]),
       ];
 
   testWidgets('shows a loading indicator before the first page resolves', (tester) async {

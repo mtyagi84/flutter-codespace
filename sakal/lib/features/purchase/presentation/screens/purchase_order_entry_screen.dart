@@ -290,7 +290,7 @@ class _PurchaseOrderEntryScreenState extends ConsumerState<PurchaseOrderEntryScr
         _ds.getCommonMastersByType(clientId: session.clientId, companyId: session.companyId, typeKey: MasterTypeKey.department),
         _ds.getCommonMastersByType(clientId: session.clientId, companyId: session.companyId, typeKey: MasterTypeKey.consumptionArea),
         _ds.getCommonMastersByType(clientId: session.clientId, companyId: session.companyId, typeKey: MasterTypeKey.paymentTerms),
-        ref.read(locationsProvider.future),
+        ref.read(accessibleLocationsProvider.future),
         _ds.getUsers(clientId: session.clientId, companyId: session.companyId),
         ref.read(baseCurrencyProvider.future),
         ref.read(localCurrencyProvider.future),

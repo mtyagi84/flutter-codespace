@@ -89,7 +89,7 @@ void main() {
   List<Override> overrides() => [
         priceMasterRepositoryProvider.overrideWithValue(mockRepo),
         syncEngineProvider.overrideWithValue(SyncEngine(null)),
-        locationsProvider.overrideWith((ref) async => [
+        accessibleLocationsProvider.overrideWith((ref) async => [
               {'id': 'loc-001', 'location_name': 'Main Branch'},
             ]),
         currenciesProvider.overrideWith((ref) async => [

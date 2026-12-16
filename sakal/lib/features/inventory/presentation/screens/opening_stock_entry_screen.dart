@@ -189,7 +189,9 @@ class _OpeningStockEntryScreenState extends ConsumerState<OpeningStockEntryScree
     setState(() { _loading = true; _error = null; });
     try {
       _locationId = session.locationId;
-      _locations = await _ds.getLocations(clientId: session.clientId, companyId: session.companyId);
+      _locations = onlyAccessibleLocations(
+          await _ds.getLocations(clientId: session.clientId, companyId: session.companyId),
+          await ref.read(accessibleLocationsProvider.future));
       _users = await _ds.getUsers(clientId: session.clientId, companyId: session.companyId);
 
       // Full active product list — powers the pre-filled Excel template AND

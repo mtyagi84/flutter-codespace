@@ -85,7 +85,7 @@ class _PriceMasterListScreenState extends ConsumerState<PriceMasterListScreen>
           status: _filterStatus, priceType: _filterPriceType, locationId: _filterLocationId,
         ),
         ref.read(syncEngineProvider).pendingDocumentIds('PRICE_MASTER'),
-        ref.read(locationsProvider.future),
+        ref.read(accessibleLocationsProvider.future),
       ]);
       if (mounted) {
         setState(() {

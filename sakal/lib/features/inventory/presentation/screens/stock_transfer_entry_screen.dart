@@ -167,6 +167,9 @@ class _StockTransferEntryScreenState extends ConsumerState<StockTransferEntryScr
   final _remarksCtrl = TextEditingController();
 
   List<Map<String, dynamic>> _locations = [];
+  // Stock leaves the From location, so it must be one the user may post to;
+  // To may be any location.
+  List<Map<String, dynamic>> _fromLocations = [];
   String _interLocationModel = 'SIMPLE';
   List<Map<String, dynamic>> _fulfillableRequests = [];
   bool _loadingRequests = false;
@@ -230,6 +233,7 @@ class _StockTransferEntryScreenState extends ConsumerState<StockTransferEntryScr
         _ds.getUsersForAutocomplete(clientId: session.clientId, companyId: session.companyId),
       ]);
       _locations           = results[0] as List<Map<String, dynamic>>;
+      _fromLocations       = onlyAccessibleLocations(_locations, await ref.read(accessibleLocationsProvider.future));
       _interLocationModel  = results[1] as String;
       _additionalCharges   = results[2] as List<Map<String, dynamic>>;
       _users               = results[3] as List<Map<String, dynamic>>;
@@ -978,7 +982,12 @@ class _StockTransferEntryScreenState extends ConsumerState<StockTransferEntryScr
       child: DropdownButtonFormField<String>(
         decoration: bare, isExpanded: true, isDense: true, itemHeight: null, style: style,
         initialValue: _fromLocationId,
-        items: _locations.map((l) => DropdownMenuItem(value: l['id'] as String,
+        // Plus the document's own From location, so a receiving shop can open
+        // an incoming transfer without the dropdown losing its selected value.
+        items: [
+          ..._fromLocations,
+          ..._locations.where((l) => l['id'] == _fromLocationId && !_fromLocations.any((a) => a['id'] == _fromLocationId)),
+        ].map((l) => DropdownMenuItem(value: l['id'] as String,
             child: Text(l['location_name'] as String, overflow: TextOverflow.ellipsis))).toList(),
         onChanged: modeLocked ? null : (v) => _onFromLocationChanged(v),
       ),

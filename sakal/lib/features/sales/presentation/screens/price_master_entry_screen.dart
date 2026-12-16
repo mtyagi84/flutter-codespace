@@ -166,7 +166,7 @@ class _PriceMasterEntryScreenState extends ConsumerState<PriceMasterEntryScreen>
       final results = await Future.wait<dynamic>([
         _ds.getProductsForPicker(clientId: session.clientId, companyId: session.companyId),
         _ds.getReasons(clientId: session.clientId, companyId: session.companyId),
-        ref.read(locationsProvider.future),
+        ref.read(accessibleLocationsProvider.future),
         ref.read(currenciesProvider.future),
         ref.read(baseCurrencyProvider.future),
         ref.read(localCurrencyProvider.future),

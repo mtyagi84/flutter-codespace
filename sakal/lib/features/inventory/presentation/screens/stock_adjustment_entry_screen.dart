@@ -211,7 +211,9 @@ class _StockAdjustmentEntryScreenState extends ConsumerState<StockAdjustmentEntr
     try {
       _locationId = session.locationId;
 
-      _locations = await _ds.getLocations(clientId: session.clientId, companyId: session.companyId);
+      _locations = onlyAccessibleLocations(
+          await _ds.getLocations(clientId: session.clientId, companyId: session.companyId),
+          await ref.read(accessibleLocationsProvider.future));
       _reasons   = await _ds.getReasons(clientId: session.clientId, companyId: session.companyId);
       _users     = await _ds.getUsersForAutocomplete(clientId: session.clientId, companyId: session.companyId);
 

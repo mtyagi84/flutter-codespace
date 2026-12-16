@@ -13,6 +13,7 @@ import '../../../../core/network/dio_client.dart';
 import '../../../../core/providers/master_cache_providers.dart';
 import '../../../../core/providers/session_provider.dart';
 import '../../../../core/theme/app_colors.dart';
+import '../../../../core/utils/app_logger.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
 import '../../../../core/widgets/offline_banner.dart';
 import '../../../../core/widgets/sakal_adaptive_list.dart';
@@ -44,6 +45,7 @@ class UserRow {
   final String? photo;
   final bool    isActive;
   final String? defaultLocationId;
+  final bool    allLocations;
 
   const UserRow({
     required this.id,
@@ -57,6 +59,7 @@ class UserRow {
     required this.photo,
     required this.isActive,
     required this.defaultLocationId,
+    required this.allLocations,
   });
 
   factory UserRow.fromJson(Map<String, dynamic> j) => UserRow(
@@ -71,6 +74,7 @@ class UserRow {
     photo:             j['photo']              as String?,
     isActive:          j['is_active']          as bool?   ?? true,
     defaultLocationId: j['default_location_id'] as String?,
+    allLocations:      j['all_locations']      as bool?   ?? false,
   );
 }
 
@@ -138,7 +142,7 @@ class _UsersScreenState extends ConsumerState<UsersScreen>
             'is_deleted': 'eq.false',
             'select':
                 'id,salutation,full_name,username,email,phone,'
-                'language_code,theme,photo,is_active,default_location_id',
+                'language_code,theme,photo,is_active,default_location_id,all_locations',
             'order': 'full_name.asc',
           },
         );
@@ -684,6 +688,8 @@ class _UserDialogState extends ConsumerState<_UserDialog> {
   String  _theme       = 'light';
   Set<String> _selectedLocationIds = {};
   String? _defaultLocationId;
+  // Unticked by default: a new user sees nothing until given locations.
+  bool    _allLocations = false;
   bool    _loadingAccess = false;
   String? _photoBase64;
   bool    _mustChange  = true;
@@ -707,6 +713,8 @@ class _UserDialogState extends ConsumerState<_UserDialog> {
       _language       = d.languageCode;
       _theme          = d.theme;
       _photoBase64    = d.photo;
+      _allLocations   = d.allLocations;
+      _defaultLocationId = d.defaultLocationId;
       WidgetsBinding.instance.addPostFrameCallback((_) => _loadAccess(d.id));
     }
   }
@@ -721,7 +729,8 @@ class _UserDialogState extends ConsumerState<_UserDialog> {
       if (mounted) {
         setState(() {
           _selectedLocationIds = result['selected'] as Set<String>;
-          _defaultLocationId   = result['default'] as String?;
+          // An all-locations user has no access rows; keep rim_users' default.
+          _defaultLocationId   = (result['default'] as String?) ?? _defaultLocationId;
           _loadingAccess = false;
         });
       }
@@ -758,6 +767,10 @@ class _UserDialogState extends ConsumerState<_UserDialog> {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Please fill in all required fields.'), backgroundColor: Colors.orange),
       );
+      return;
+    }
+    if (!_allLocations && _selectedLocationIds.isEmpty) {
+      setState(() => _error = 'Select at least one location, or turn on "Access to all locations".');
       return;
     }
     setState(() { _saving = true; _error = null; });
@@ -811,23 +824,36 @@ class _UserDialogState extends ConsumerState<_UserDialog> {
         userId = res.data as String;
       }
 
-      await UserLocationAccessHelper.save(
-        clientId: session.clientId,
-        companyId: session.companyId,
-        userId: userId,
-        selectedLocationIds: _selectedLocationIds,
-        defaultLocationId: _defaultLocationId,
-        updatedBy: session.userId,
+      // Order matters: the database clears an all-locations user's access
+      // rows and refuses new ones (migration 241), so the flag is written
+      // first and the location rows only for a restricted user.
+      await DioClient.instance.patch(
+        '/rim_users',
+        queryParameters: {'id': 'eq.$userId'},
+        data: {
+          'all_locations':       _allLocations,
+          'default_location_id': _defaultLocationId,
+          'updated_at':          now,
+          'updated_by':          session.userId,
+        },
+        options: Options(headers: {'Prefer': 'return=minimal'}),
       );
+      if (!_allLocations) {
+        await UserLocationAccessHelper.save(
+          clientId: session.clientId,
+          companyId: session.companyId,
+          userId: userId,
+          selectedLocationIds: _selectedLocationIds,
+          defaultLocationId: _defaultLocationId,
+          updatedBy: session.userId,
+        );
+      }
 
       if (mounted) Navigator.of(context, rootNavigator: true).pop();
       widget.onSaved();
-    } on DioException catch (e) {
-      final msg = e.response?.data?['message'] as String?
-          ?? 'Save failed. Please try again.';
-      if (mounted) setState(() { _saving = false; _error = msg; });
-    } catch (e) {
-      if (mounted) setState(() { _saving = false; _error = 'Unexpected error: $e'; });
+    } catch (e, st) {
+      AppLogger.error('UserDialogSave', e, st);
+      if (mounted) setState(() { _saving = false; _error = ErrorPresenter.format(e, action: 'save this user'); });
     }
   }
 
@@ -1014,7 +1040,36 @@ class _UserDialogState extends ConsumerState<_UserDialog> {
                 ),
                 const SizedBox(height: 14),
 
-                // ── Assigned Locations ──────────────────────────────────
+                // ── Location access ────────────────────────────────────
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  value: _allLocations,
+                  onChanged: (v) => setState(() => _allLocations = v),
+                  title: const Text('Access to all locations',
+                      style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                  subtitle: const Text(
+                      'For Head Office users. Turn off to limit this user to the locations you choose below.',
+                      style: TextStyle(fontSize: 12, color: AppColors.textSecondary)),
+                ),
+                const SizedBox(height: 6),
+                if (_allLocations)
+                  DropdownButtonFormField<String>(
+                    key: ValueKey('default-$_defaultLocationId'),
+                    initialValue: widget.locations.any((l) => l['id'] == _defaultLocationId) ? _defaultLocationId : null,
+                    isExpanded: true,
+                    decoration: const InputDecoration(
+                      labelText: 'Default location',
+                      prefixIcon: Icon(Icons.store_outlined),
+                    ),
+                    items: widget.locations
+                        .map((l) => DropdownMenuItem(
+                              value: l['id'] as String,
+                              child: Text(l['location_name'] as String? ?? '', overflow: TextOverflow.ellipsis),
+                            ))
+                        .toList(),
+                    onChanged: (v) => setState(() => _defaultLocationId = v),
+                  )
+                else ...[
                 const Text('Assigned Locations',
                     style: TextStyle(
                         fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.textSecondary)),
@@ -1034,6 +1089,7 @@ class _UserDialogState extends ConsumerState<_UserDialog> {
                           _defaultLocationId   = defaultId;
                         }),
                       ),
+                ],
                 const SizedBox(height: 14),
 
                 // ── Profile Photo ──────────────────────────────────────

@@ -119,7 +119,9 @@ class _StockCountReviewEntryScreenState extends ConsumerState<StockCountReviewEn
     setState(() { _loading = true; _error = null; });
     try {
       _locationId = session.locationId;
-      _locations  = await _ds.getLocations(clientId: session.clientId, companyId: session.companyId);
+      _locations  = onlyAccessibleLocations(
+          await _ds.getLocations(clientId: session.clientId, companyId: session.companyId),
+          await ref.read(accessibleLocationsProvider.future));
       _reasons    = await _ds.getReasons(clientId: session.clientId, companyId: session.companyId);
       _users      = await _ds.getUsers(clientId: session.clientId, companyId: session.companyId);
       final defaultReason = _reasons.where((r) => (r['description'] as String?) == 'Physical Count Variance').toList();

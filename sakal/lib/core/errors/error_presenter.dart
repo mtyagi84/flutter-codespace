@@ -18,6 +18,11 @@ class ErrorPresenter {
   static String format(Object error, {String action = 'complete this action'}) {
     if (error is DioException) {
       final data = error.response?.data;
+      // 42501 = row-level security refused the row: the user tried to write
+      // a location they are not assigned to (migration 241).
+      if (data is Map && data['code'] == '42501') {
+        return 'You don\'t have access to this location, so you can\'t $action.';
+      }
       final message = data is Map ? data['message']?.toString() : null;
       if (message != null && message.isNotEmpty) return message;
 

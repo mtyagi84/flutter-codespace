@@ -290,7 +290,7 @@ class _SalesOrderEntryScreenState extends ConsumerState<SalesOrderEntryScreen>
         _ds.getTaxGroups(clientId: session.clientId, companyId: session.companyId),
         _ds.getAdditionalCharges(clientId: session.clientId, companyId: session.companyId),
         _ds.getUsersForAutocomplete(clientId: session.clientId, companyId: session.companyId),
-        ref.read(locationsProvider.future),
+        ref.read(accessibleLocationsProvider.future),
         ref.read(currenciesProvider.future),
         ref.read(baseCurrencyProvider.future),
         ref.read(localCurrencyProvider.future),

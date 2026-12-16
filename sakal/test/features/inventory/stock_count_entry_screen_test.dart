@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
+import 'package:sakal/core/providers/master_cache_providers.dart';
 import 'package:sakal/core/layout/screen_header.dart';
 import 'package:sakal/core/sync/sync_engine.dart';
 import 'package:sakal/features/inventory/domain/repositories/stock_count_repository.dart';
@@ -71,6 +72,10 @@ void main() {
   });
 
   List<Override> overrides() => [
+        accessibleLocationsProvider.overrideWith((ref) async => [
+          {'id': 'loc-001', 'location_name': 'Main Warehouse'},
+          {'id': 'loc-002', 'location_name': 'Branch Store'},
+        ]),
         stockCountRepositoryProvider.overrideWithValue(mockRepo),
         itemCategoriesRepositoryProvider.overrideWithValue(mockCategoriesRepo),
         syncEngineProvider.overrideWithValue(SyncEngine(null)),

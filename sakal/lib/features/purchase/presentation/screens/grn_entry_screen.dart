@@ -305,7 +305,7 @@ class _GrnEntryScreenState extends ConsumerState<GrnEntryScreen>
         _ds.getAdditionalCharges(clientId: session.clientId, companyId: session.companyId),
         _ds.getCommonMastersByType(clientId: session.clientId, companyId: session.companyId, typeKey: MasterTypeKey.department),
         _ds.getCommonMastersByType(clientId: session.clientId, companyId: session.companyId, typeKey: MasterTypeKey.consumptionArea),
-        ref.read(locationsProvider.future),
+        ref.read(accessibleLocationsProvider.future),
         ref.read(baseCurrencyProvider.future),
         ref.read(localCurrencyProvider.future),
         _ds.getUsers(clientId: session.clientId, companyId: session.companyId),

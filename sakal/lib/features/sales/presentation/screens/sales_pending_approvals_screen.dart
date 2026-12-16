@@ -204,7 +204,7 @@ class _SalesPendingApprovalsScreenState extends ConsumerState<SalesPendingApprov
     // ScreenHeaderMixin (see CLAUDE.md's "Screen header" pattern) — not
     // rendered here as body content.
     refreshScreenHeader();
-    final locationsAsync = ref.watch(locationsProvider);
+    final locationsAsync = ref.watch(accessibleLocationsProvider);
     final isMobile = Responsive.isMobile(context);
 
     return Column(

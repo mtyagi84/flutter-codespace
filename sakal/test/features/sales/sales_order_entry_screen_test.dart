@@ -150,7 +150,7 @@ void main() {
         accountsProvider.overrideWith((ref) async => [
               {'id': 'cust-001', 'account_code': 'CUS01', 'account_name': 'Customer One', 'account_nature': 'Customer', 'posting_allowed': true},
             ]),
-        locationsProvider.overrideWith((ref) async => [
+        accessibleLocationsProvider.overrideWith((ref) async => [
               {'id': 'loc-001', 'location_name': 'Main Warehouse'},
             ]),
         currenciesProvider.overrideWith((ref) async => [

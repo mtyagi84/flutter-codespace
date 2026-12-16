@@ -270,6 +270,10 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     if (raw.contains('ACCOUNT_LOCKED'))      return 'Account locked after too many failed attempts. Try again in 30 minutes.';
     if (raw.contains('TRIAL_EXPIRED'))       return 'Your trial has expired. Please contact the ${AppConfig.shortName} team.';
     if (raw.contains('LICENSE_EXPIRED'))     return 'Your license has expired. Please contact the ${AppConfig.shortName} team.';
+    // DioClient replaces the code with the backend's DETAIL text, so match both.
+    if (raw.contains('NO_LOCATION_ASSIGNED') || raw.contains('no location assigned')) {
+      return 'Your user has no location assigned. Contact your administrator.';
+    }
     return 'Sign in failed. Please try again.';
   }
 

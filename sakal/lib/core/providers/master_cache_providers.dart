@@ -59,12 +59,11 @@ final locationsProvider = FutureProvider<List<Map<String, dynamic>>>((ref) async
   );
 });
 
-// Same shape as locationsProvider, but scoped by ric_user_location_access
-// (v_user_accessible_locations, migration 127 — zero active access rows
-// for this user = unrestricted, any rows = limited to that set). Used by
-// any entry screen whose own Location picker should respect per-user
-// location access rather than showing every company location
-// unconditionally (first consumer: Credit Sales Invoice, migration 146).
+// Same shape as locationsProvider, but only the locations this user may post
+// to (v_user_accessible_locations: every location for an "all locations"
+// user, otherwise their assigned ones — migration 241). Use it for any field
+// naming the location a document is booked at; keep locationsProvider for
+// fields that may point anywhere (e.g. a transfer's destination) and setup.
 final accessibleLocationsProvider = FutureProvider<List<Map<String, dynamic>>>((ref) async {
   final session = ref.watch(sessionProvider);
   if (session == null) return [];
@@ -82,6 +81,15 @@ final accessibleLocationsProvider = FutureProvider<List<Map<String, dynamic>>>((
     },
   );
 });
+
+/// Narrows a screen's own location list (which may carry extra columns such
+/// as group_id) to the ids in [accessible] — accessibleLocationsProvider's
+/// result.
+List<Map<String, dynamic>> onlyAccessibleLocations(
+    List<Map<String, dynamic>> all, List<Map<String, dynamic>> accessible) {
+  final allowed = accessible.map((l) => l['id']).toSet();
+  return all.where((l) => allowed.contains(l['id'])).toList();
+}
 
 final baseCurrencyProvider = FutureProvider<String>((ref) async {
   final session = ref.watch(sessionProvider);
