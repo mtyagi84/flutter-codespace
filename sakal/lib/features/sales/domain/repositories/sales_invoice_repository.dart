@@ -337,6 +337,24 @@ abstract class SalesInvoiceRepository {
     required String approvedBy,
   });
 
+  /// Online-only (migration 245).
+  Future<List<Map<String, dynamic>>> getBankAccounts({
+    required String clientId,
+    required String companyId,
+  });
+
+  /// Online-only (migration 245): a DRAFT cash sale's bank payment; amount 0 clears it.
+  Future<void> setBankCollection({
+    required String clientId,
+    required String companyId,
+    required String invoiceNo,
+    required String invoiceDate,
+    required String? bankAccountId,
+    required double amount,
+    required String reference,
+    required String userId,
+  });
+
   Future<void> cancel({
     required String clientId,
     required String companyId,

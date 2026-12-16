@@ -554,6 +554,27 @@ class SalesInvoiceRepositoryImpl implements SalesInvoiceRepository {
       );
 
   @override
+  Future<List<Map<String, dynamic>>> getBankAccounts({
+    required String clientId,
+    required String companyId,
+  }) => _remote.getBankAccounts(clientId: clientId, companyId: companyId);
+
+  @override
+  Future<void> setBankCollection({
+    required String clientId,
+    required String companyId,
+    required String invoiceNo,
+    required String invoiceDate,
+    required String? bankAccountId,
+    required double amount,
+    required String reference,
+    required String userId,
+  }) => _remote.setBankCollection(
+        clientId: clientId, companyId: companyId, invoiceNo: invoiceNo, invoiceDate: invoiceDate,
+        bankAccountId: bankAccountId, amount: amount, reference: reference, userId: userId,
+      );
+
+  @override
   Future<void> cancel({
     required String clientId,
     required String companyId,

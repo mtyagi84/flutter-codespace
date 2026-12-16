@@ -1088,6 +1088,41 @@ class SalesInvoiceRemoteDs {
     return res.data as String;
   }
 
+  /// Active Bank Accounts setup rows, with the GL account's own currency.
+  Future<List<Map<String, dynamic>>> getBankAccounts({
+    required String clientId,
+    required String companyId,
+  }) async {
+    final res = await _dio.get('/rim_bank_accounts', queryParameters: {
+      'client_id': 'eq.$clientId', 'company_id': 'eq.$companyId',
+      'is_active': 'eq.true', 'is_deleted': 'eq.false',
+      'select': 'id,bank_name,account_number,'
+          'account:rim_accounts!account_id(account_code,account_name,currency:rim_currencies!account_currency_id(currency_id))',
+      'order': 'bank_name.asc',
+    });
+    return List<Map<String, dynamic>>.from(res.data as List);
+  }
+
+  /// Records (or clears, with amount 0) a DRAFT cash sale's bank payment —
+  /// migration 245. Called between save and approve.
+  Future<void> setBankCollection({
+    required String clientId,
+    required String companyId,
+    required String invoiceNo,
+    required String invoiceDate,
+    required String? bankAccountId,
+    required double amount,
+    required String reference,
+    required String userId,
+  }) async {
+    await _dio.post('/rpc/fn_set_sales_invoice_bank_collection', data: {
+      'p_client_id': clientId, 'p_company_id': companyId,
+      'p_invoice_no': invoiceNo, 'p_invoice_date': invoiceDate,
+      'p_bank_account_id': bankAccountId, 'p_amount': amount,
+      'p_reference': reference, 'p_user_id': userId,
+    });
+  }
+
   Future<void> approve({
     required String clientId,
     required String companyId,

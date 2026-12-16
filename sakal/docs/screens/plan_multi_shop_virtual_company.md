@@ -6,7 +6,18 @@ migration 243 applied to dev: "Location Group" filter on Item/Invoice/Customer G
 against real data (group totals == location totals, groups add up to company) and in the browser. Step 4 (Cash
 Transfer + Cash Transfer Receipt) implemented 2026-12-16 — migration 244 applied to dev, 16/16 pgTAP, browser e2e
 4/4 (`e2e/cash_transfer_e2e.js`: shop sends, Main Store receives, ledger checked). Cash Transfer saves drafts
-offline; the receipt is online-only. Steps 5–6 not started (step 5 needs decisions — see below).
+offline; the receipt is online-only. Step 5 (Quick Invoice bank payment) implemented 2026-12-16 — migration 245
+applied to dev, 8/8 pgTAP + existing Sales Invoice suite 20/20, e2e 3/3 (`e2e/quick_invoice_bank_e2e.js`: real-token
+save → bank payment → approve, BRV with reference, invoice fully settled; screen shows the Bank section). Step 6 not
+started.
+
+**Correction to Finding 4 (verified 2026-12-16 against the live fn_approve_sales_invoice):** cash in two currencies is
+NOT blended. Sales invoices already carry `collected_amount_local` and `collected_amount_base`, posted to separate
+local- and base-currency cash accounts (`ric_user_quick_invoice_setup.local_cash_account_id`/`base_cash_account_id`;
+POS terminals carry the same pair). For this client (base USD, local ZMW) USD and ZMW cash are already separate.
+Step 5 therefore shrinks to adding a **Bank** payment option at invoice time. Decided 2026-12-16: **Quick
+Invoice only** (POS unchanged); the list offers accounts from Bank Accounts setup (`rim_bank_accounts`, so they work
+with Bank Reconciliation); the transfer/slip **reference is required**.
 
 # New Client Requirement: Multi-Shop "Virtual Company" Architecture
 

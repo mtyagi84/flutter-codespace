@@ -404,6 +404,17 @@ void main() {
             invoiceDate: any(named: 'invoiceDate'),
             approvedBy: any(named: 'approvedBy'),
           )).thenAnswer((_) async {});
+      // A cash-sale save also sends its bank payment (amount 0 here).
+      when(() => mockRepo.setBankCollection(
+            clientId: any(named: 'clientId'),
+            companyId: any(named: 'companyId'),
+            invoiceNo: any(named: 'invoiceNo'),
+            invoiceDate: any(named: 'invoiceDate'),
+            bankAccountId: any(named: 'bankAccountId'),
+            amount: any(named: 'amount'),
+            reference: any(named: 'reference'),
+            userId: any(named: 'userId'),
+          )).thenAnswer((_) async {});
 
       await pumpApp(
         tester,

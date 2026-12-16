@@ -298,6 +298,12 @@ class _SalesInvoiceEntryScreenState extends ConsumerState<SalesInvoiceEntryScree
 
   final _collectedLocalCtrl = TextEditingController();
   final _collectedBaseCtrl = TextEditingController();
+  // Customer already paid into a bank account (migration 245, online-only).
+  List<Map<String, dynamic>> _bankAccounts = const [];
+  String? _bankAccountId;
+  final _collectedBankCtrl = TextEditingController();
+  final _bankReferenceCtrl = TextEditingController();
+  String? _bankReceiptVoucherNo;
 
   List<_InvoiceLineRow> _lines = [];
   // A row removed from _lines (single delete, or a whole-list replace on
@@ -378,6 +384,8 @@ class _SalesInvoiceEntryScreenState extends ConsumerState<SalesInvoiceEntryScree
     _remarksCtrl.dispose();
     _collectedLocalCtrl.dispose();
     _collectedBaseCtrl.dispose();
+    _collectedBankCtrl.dispose();
+    _bankReferenceCtrl.dispose();
     for (final l in _lines) {
       l.dispose();
     }
@@ -484,6 +492,17 @@ class _SalesInvoiceEntryScreenState extends ConsumerState<SalesInvoiceEntryScree
       // the shared Master-Data Sync cache when offline, call it
       // unconditionally like every other line in _init().
       _quickSetup = await ds.getQuickInvoiceSetup(clientId: session.clientId, companyId: session.companyId, userId: session.userId);
+
+      // Bank payment is online-only; a failure here just hides the option
+      // rather than blocking invoicing.
+      if (!session.offlineMode) {
+        try {
+          _bankAccounts = await ds.getBankAccounts(clientId: session.clientId, companyId: session.companyId);
+        } catch (e, st) {
+          AppLogger.warn('SalesInvoiceBankAccounts', e, st: st);
+          _bankAccounts = const [];
+        }
+      }
 
       if (_invoiceNo != null) {
         await _loadExisting(_invoiceNo!, widget.editInvoiceDate);
@@ -634,6 +653,10 @@ class _SalesInvoiceEntryScreenState extends ConsumerState<SalesInvoiceEntryScree
     _collectCash = header['cash_collection_mode'] == 'IMMEDIATE';
     _collectedLocalCtrl.text = header['collected_amount_local'] != null ? '${header['collected_amount_local']}' : '';
     _collectedBaseCtrl.text = header['collected_amount_base'] != null ? '${header['collected_amount_base']}' : '';
+    _bankAccountId = header['collected_bank_account_id'] as String?;
+    _collectedBankCtrl.text = header['collected_amount_bank'] != null ? '${header['collected_amount_bank']}' : '';
+    _bankReferenceCtrl.text = header['bank_reference'] as String? ?? '';
+    _bankReceiptVoucherNo = header['bank_receipt_voucher_no'] as String?;
     _salesVoucherNo = header['sales_voucher_no'] as String?;
     _salesVoucherDate = header['sales_voucher_date'] as String?;
     _cosVoucherNo = header['cos_voucher_no'] as String?;
@@ -1519,6 +1542,29 @@ class _SalesInvoiceEntryScreenState extends ConsumerState<SalesInvoiceEntryScree
       _showSnack('Collected amount (base currency) cannot be negative.', color: AppColors.negative);
       return false;
     }
+    final collectedBank = double.tryParse(_collectedBankCtrl.text) ?? 0;
+    if (collectedBank < 0) {
+      _showSnack('Bank amount cannot be negative.', color: AppColors.negative);
+      return false;
+    }
+    if (collectedBank > 0) {
+      if (_saleType != 'CASH') {
+        _showSnack('A bank payment can only be recorded on a cash sale.', color: AppColors.negative);
+        return false;
+      }
+      if (ref.read(sessionProvider)!.offlineMode) {
+        _showSnack('A bank payment needs an online connection.', color: AppColors.negative);
+        return false;
+      }
+      if (_bankAccountId == null) {
+        _showSnack('Select the bank account the customer paid into.', color: AppColors.negative);
+        return false;
+      }
+      if (_bankReferenceCtrl.text.trim().isEmpty) {
+        _showSnack('Enter the bank transfer or deposit slip reference.', color: AppColors.negative);
+        return false;
+      }
+    }
     // Collect Cash Immediately: a NONZERO but insufficient amount is a
     // partial payment, which this fast-entry POS screen has no mechanism
     // to track as a remaining balance — reject it outright rather than
@@ -1534,7 +1580,8 @@ class _SalesInvoiceEntryScreenState extends ConsumerState<SalesInvoiceEntryScree
       final rateToLocal = double.tryParse(_rateToLocalCtrl.text) ?? 1;
       final collectedInInvoiceCcy =
           (rateToBase > 0 ? (collectedBase ?? 0) / rateToBase : 0) +
-          (rateToLocal > 0 ? (collectedLocal ?? 0) / rateToLocal : 0);
+          (rateToLocal > 0 ? (collectedLocal ?? 0) / rateToLocal : 0) +
+          _bankAmountInInvoiceCcy(collectedBank, rateToBase, rateToLocal);
       const tolerance = 0.01;
       if (collectedInInvoiceCcy > tolerance && collectedInInvoiceCcy < _grandTotal - tolerance) {
         _showSnack(
@@ -1659,6 +1706,16 @@ class _SalesInvoiceEntryScreenState extends ConsumerState<SalesInvoiceEntryScree
       }
 
       final invoiceNo = await ds.save(header: header, lines: lines, charges: charges, batches: batches, serials: serials, userId: session.userId);
+      // Bank payment travels separately (migration 245); amount 0 clears any
+      // earlier one on a resumed draft.
+      if (_saleType == 'CASH') {
+        await ds.setBankCollection(
+          clientId: session.clientId, companyId: session.companyId,
+          invoiceNo: invoiceNo, invoiceDate: _fmtDate(_invoiceDate),
+          bankAccountId: collectedBank > 0 ? _bankAccountId : null,
+          amount: collectedBank, reference: _bankReferenceCtrl.text.trim(), userId: session.userId,
+        );
+      }
       await ds.approve(clientId: session.clientId, companyId: session.companyId, invoiceNo: invoiceNo, invoiceDate: _fmtDate(_invoiceDate), approvedBy: session.userId);
       if (mounted) setState(() => _status = 'APPROVED');
       await _loadExisting(invoiceNo, _fmtDate(_invoiceDate));
@@ -1742,6 +1799,10 @@ class _SalesInvoiceEntryScreenState extends ConsumerState<SalesInvoiceEntryScree
       _remarksCtrl.text = '';
       _collectedLocalCtrl.clear();
       _collectedBaseCtrl.clear();
+      _collectedBankCtrl.clear();
+      _bankReferenceCtrl.clear();
+      _bankAccountId = null;
+      _bankReceiptVoucherNo = null;
       _preparedByName = null;
       _authorisedByName = null;
       _deliveryStatus = null;
@@ -2592,8 +2653,30 @@ class _SalesInvoiceEntryScreenState extends ConsumerState<SalesInvoiceEntryScree
     );
   }
 
+  String _bankCurrency(String? bankAccountId) {
+    final b = _bankAccounts.firstWhere((x) => x['id'] == bankAccountId, orElse: () => const {});
+    final account = b['account'] as Map<String, dynamic>?;
+    return (account?['currency'] as Map<String, dynamic>?)?['currency_id'] as String? ?? (_invoiceCurrencyCode ?? '');
+  }
+
+  /// A bank amount in the bank account's own currency, expressed in the
+  /// invoice currency for the "full amount collected" check. Only the three
+  /// currencies the header already has rates for are convertible here; the
+  /// server posts with live rates regardless.
+  double _bankAmountInInvoiceCcy(double amount, double rateToBase, double rateToLocal) {
+    if (amount <= 0) return 0;
+    final ccy = _bankCurrency(_bankAccountId);
+    if (ccy == _invoiceCurrencyCode) return amount;
+    if (ccy == _baseCurrency && rateToBase > 0) return amount / rateToBase;
+    if (ccy == _localCurrency && rateToLocal > 0) return amount / rateToLocal;
+    return amount;
+  }
+
   Widget _buildPaymentCard(bool locked, bool isMobile) {
     final fieldTextStyle = SakalFieldCard.valueTextStyle(ref.watch(isCompactDensityProvider));
+    final offline = ref.watch(sessionProvider)?.offlineMode ?? false;
+    final showBank = _saleType == 'CASH' && !offline && (_bankAccounts.isNotEmpty || _bankAccountId != null);
+    final bankCcy = _bankCurrency(_bankAccountId);
     return Card(
       elevation: 0,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8), side: const BorderSide(color: AppColors.border)),
@@ -2613,6 +2696,50 @@ class _SalesInvoiceEntryScreenState extends ConsumerState<SalesInvoiceEntryScree
                 child: TextFormField(controller: _collectedBaseCtrl, enabled: !locked, keyboardType: const TextInputType.numberWithOptions(decimal: true),
                     decoration: SakalFieldCard.bareDecoration, style: fieldTextStyle)),
           ]),
+          if (showBank) ...[
+            const SizedBox(height: 12),
+            const Text('Already paid into the bank', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+            const SizedBox(height: 6),
+            SakalFieldRow(isMobile: isMobile, children: [
+              SakalFieldCard(label: 'Bank Account', editable: !locked,
+                  child: DropdownButtonFormField<String?>(
+                    key: ValueKey('bank-$_bankAccountId'),
+                    initialValue: _bankAccounts.any((b) => b['id'] == _bankAccountId) ? _bankAccountId : null,
+                    isExpanded: true, isDense: true, itemHeight: null,
+                    decoration: SakalFieldCard.bareDecoration,
+                    style: fieldTextStyle,
+                    items: [
+                      const DropdownMenuItem<String?>(value: null, child: Text('— none —')),
+                      ..._bankAccounts.map((b) {
+                        final account = b['account'] as Map<String, dynamic>?;
+                        final ccy = (account?['currency'] as Map<String, dynamic>?)?['currency_id'] as String? ?? '';
+                        return DropdownMenuItem<String?>(
+                          value: b['id'] as String,
+                          child: Text('${b['bank_name']} · ${b['account_number'] ?? ''}${ccy.isEmpty ? '' : ' ($ccy)'}',
+                              overflow: TextOverflow.ellipsis),
+                        );
+                      }),
+                    ],
+                    onChanged: locked ? null : (v) => setState(() {
+                      _bankAccountId = v;
+                      if (v == null) { _collectedBankCtrl.clear(); _bankReferenceCtrl.clear(); }
+                    }),
+                  )),
+              SakalFieldCard(label: bankCcy.isEmpty ? 'Bank Amount' : 'Bank Amount ($bankCcy)', editable: !locked && _bankAccountId != null,
+                  child: TextFormField(controller: _collectedBankCtrl, enabled: !locked && _bankAccountId != null,
+                      keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                      decoration: SakalFieldCard.bareDecoration, style: fieldTextStyle)),
+              SakalFieldCard(label: 'Transfer / Slip Reference', required: _bankAccountId != null, editable: !locked && _bankAccountId != null,
+                  child: TextFormField(controller: _bankReferenceCtrl, enabled: !locked && _bankAccountId != null,
+                      decoration: SakalFieldCard.bareDecoration, style: fieldTextStyle)),
+            ]),
+            if (_bankReceiptVoucherNo != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text('Bank receipt posted: $_bankReceiptVoucherNo',
+                    style: const TextStyle(fontSize: 12, color: AppColors.positive)),
+              ),
+          ],
         ]),
       ),
     );
