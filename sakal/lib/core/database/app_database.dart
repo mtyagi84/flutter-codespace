@@ -32,6 +32,7 @@ import 'tables/sales_delivery_cache_tables.dart';
 import 'tables/cash_receipt_cache_tables.dart';
 import 'tables/expense_voucher_cache_tables.dart';
 import 'tables/pos_batch_serial_cache_tables.dart';
+import 'tables/cash_transfer_cache_tables.dart';
 
 part 'app_database.g.dart';
 
@@ -96,6 +97,7 @@ part 'app_database.g.dart';
   ExpenseVoucherLinesCache,
   BatchStockBalanceCache,
   SerialStockStatusCache,
+  CashTransfersCache,
 ])
 class AppDatabase extends _$AppDatabase {
   AppDatabase() : super(driftDatabase(name: 'sakal_local'));
@@ -107,7 +109,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.forTesting(super.executor);
 
   @override
-  int get schemaVersion => 27;
+  int get schemaVersion => 28;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -293,6 +295,9 @@ class AppDatabase extends _$AppDatabase {
             await m.createTable(batchStockBalanceCache);
             await m.createTable(serialStockStatusCache);
           }
+          // v28: Cash Transfer (244) — offline DRAFT save for a shop's
+          // day-close remittance; Approve and the receipt side stay online.
+          if (from < 28) await m.createTable(cashTransfersCache);
         },
       );
 }

@@ -3,8 +3,10 @@ Status: Approved 2026-12-14; all open questions resolved 2026-12-15. Build step 
 Step 2 (transfer posting toggle) implemented 2026-12-16 — migration 242 applied to dev, 8/8 pgTAP, existing
 transfer suite 24/24, Company screen checked in the browser. Step 3 (shop-wise Gross Profit) implemented 2026-12-16 —
 migration 243 applied to dev: "Location Group" filter on Item/Invoice/Customer GP + Salesperson Performance, checked
-against real data (group totals == location totals, groups add up to company) and in the browser. Steps 4–6 not
-started.
+against real data (group totals == location totals, groups add up to company) and in the browser. Step 4 (Cash
+Transfer + Cash Transfer Receipt) implemented 2026-12-16 — migration 244 applied to dev, 16/16 pgTAP, browser e2e
+4/4 (`e2e/cash_transfer_e2e.js`: shop sends, Main Store receives, ledger checked). Cash Transfer saves drafts
+offline; the receipt is online-only. Steps 5–6 not started (step 5 needs decisions — see below).
 
 # New Client Requirement: Multi-Shop "Virtual Company" Architecture
 

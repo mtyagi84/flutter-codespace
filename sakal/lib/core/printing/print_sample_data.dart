@@ -412,6 +412,27 @@ class PrintSampleData {
       ],
       'totals': {},
     },
+    'CASH_TRANSFER' => {
+      'company': _company(),
+      'header': {
+        'doc_no': 'CSHT/SHP1/2026/00001', 'doc_date': '20 Jul 2026', 'status': 'APPROVED',
+        'from_location': 'Shop 1', 'to_location': 'Head Office', 'account': '[5711] Shop 1 Cash USD',
+        'amount_display': 'USD 1,250.00', 'reference_no': 'Day close 20 Jul', 'remarks': 'Sample remarks for preview.',
+      },
+      'signatures': {'prepared_by': 'Sample Cashier', 'authorised_by': 'Sample Manager'},
+      'lines': [], 'totals': {},
+    },
+    'CASH_TRANSFER_RECEIPT' => {
+      'company': _company(),
+      'header': {
+        'doc_no': 'CSHR/HO/2026/00001', 'doc_date': '21 Jul 2026', 'status': 'APPROVED',
+        'source_transfer_no': 'CSHT/SHP1/2026/00001', 'from_location': 'Shop 1', 'to_location': 'Head Office',
+        'account': '[5210] HO Bank USD', 'amount_display': 'USD 1,250.00', 'reference_no': 'Deposit slip 4471',
+        'remarks': 'Sample remarks for preview.',
+      },
+      'signatures': {'prepared_by': 'Sample Accountant', 'authorised_by': 'Sample Manager'},
+      'lines': [], 'totals': {},
+    },
     'EXPENSE_VOUCHER' => {
       'company': _company(),
       'header': {

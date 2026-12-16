@@ -48,6 +48,25 @@ class SyncEngine {
     return rows.map((r) => r.documentId).toSet();
   }
 
+  /// Re-saving a still-unsynced offline document must update its queued
+  /// payload, not queue a second copy (which would create a duplicate on the
+  /// server). Returns false when nothing pending matched.
+  Future<bool> replacePending({
+    required String documentType,
+    required String documentId,
+    required Map<String, dynamic> payload,
+  }) async {
+    final db = _db;
+    if (db == null) return false;
+    final updated = await (db.update(db.pendingSyncQueue)
+          ..where((t) =>
+              t.documentType.equals(documentType) &
+              t.documentId.equals(documentId) &
+              t.synced.equals(false)))
+        .write(PendingSyncQueueCompanion(payload: Value(jsonEncode(payload))));
+    return updated > 0;
+  }
+
   /// Reactive lookup for a single document — used by entry screens so the
   /// pending badge disappears the moment SyncScreen syncs it, without a
   /// manual refresh.
@@ -318,6 +337,12 @@ class SyncEngine {
         await (db.update(db.cashReceiptLinesCache)
               ..where((t) => t.clientId.equals(clientId) & t.companyId.equals(companyId) & t.receiptNo.equals(oldId)))
             .write(CashReceiptLinesCacheCompanion(receiptNo: Value(newId)));
+        break;
+
+      case 'CASH_TRANSFER':
+        await (db.update(db.cashTransfersCache)
+              ..where((t) => t.clientId.equals(clientId) & t.companyId.equals(companyId) & t.transferNo.equals(oldId)))
+            .write(CashTransfersCacheCompanion(transferNo: Value(newId)));
         break;
     }
   }

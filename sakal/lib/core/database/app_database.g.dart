@@ -55755,6 +55755,996 @@ class SerialStockStatusCacheCompanion
   }
 }
 
+class $CashTransfersCacheTable extends CashTransfersCache
+    with TableInfo<$CashTransfersCacheTable, CashTransferCacheEntry> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $CashTransfersCacheTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _clientIdMeta =
+      const VerificationMeta('clientId');
+  @override
+  late final GeneratedColumn<String> clientId = GeneratedColumn<String>(
+      'client_id', aliasedName, false,
+      type: DriftSqlType.string, requiredDuringInsert: true);
+  static const VerificationMeta _companyIdMeta =
+      const VerificationMeta('companyId');
+  @override
+  late final GeneratedColumn<String> companyId = GeneratedColumn<String>(
+      'company_id', aliasedName, false,
+      type: DriftSqlType.string, requiredDuringInsert: true);
+  static const VerificationMeta _transferNoMeta =
+      const VerificationMeta('transferNo');
+  @override
+  late final GeneratedColumn<String> transferNo = GeneratedColumn<String>(
+      'transfer_no', aliasedName, false,
+      type: DriftSqlType.string, requiredDuringInsert: true);
+  static const VerificationMeta _transferDateMeta =
+      const VerificationMeta('transferDate');
+  @override
+  late final GeneratedColumn<String> transferDate = GeneratedColumn<String>(
+      'transfer_date', aliasedName, false,
+      type: DriftSqlType.string, requiredDuringInsert: true);
+  static const VerificationMeta _fromLocationIdMeta =
+      const VerificationMeta('fromLocationId');
+  @override
+  late final GeneratedColumn<String> fromLocationId = GeneratedColumn<String>(
+      'from_location_id', aliasedName, false,
+      type: DriftSqlType.string, requiredDuringInsert: true);
+  static const VerificationMeta _fromLocationNameMeta =
+      const VerificationMeta('fromLocationName');
+  @override
+  late final GeneratedColumn<String> fromLocationName = GeneratedColumn<String>(
+      'from_location_name', aliasedName, false,
+      type: DriftSqlType.string,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(''));
+  static const VerificationMeta _toLocationIdMeta =
+      const VerificationMeta('toLocationId');
+  @override
+  late final GeneratedColumn<String> toLocationId = GeneratedColumn<String>(
+      'to_location_id', aliasedName, false,
+      type: DriftSqlType.string, requiredDuringInsert: true);
+  static const VerificationMeta _toLocationNameMeta =
+      const VerificationMeta('toLocationName');
+  @override
+  late final GeneratedColumn<String> toLocationName = GeneratedColumn<String>(
+      'to_location_name', aliasedName, false,
+      type: DriftSqlType.string,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(''));
+  static const VerificationMeta _fromAccountIdMeta =
+      const VerificationMeta('fromAccountId');
+  @override
+  late final GeneratedColumn<String> fromAccountId = GeneratedColumn<String>(
+      'from_account_id', aliasedName, false,
+      type: DriftSqlType.string, requiredDuringInsert: true);
+  static const VerificationMeta _fromAccountCodeMeta =
+      const VerificationMeta('fromAccountCode');
+  @override
+  late final GeneratedColumn<String> fromAccountCode = GeneratedColumn<String>(
+      'from_account_code', aliasedName, false,
+      type: DriftSqlType.string,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(''));
+  static const VerificationMeta _fromAccountNameMeta =
+      const VerificationMeta('fromAccountName');
+  @override
+  late final GeneratedColumn<String> fromAccountName = GeneratedColumn<String>(
+      'from_account_name', aliasedName, false,
+      type: DriftSqlType.string,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(''));
+  static const VerificationMeta _currencyIdMeta =
+      const VerificationMeta('currencyId');
+  @override
+  late final GeneratedColumn<String> currencyId = GeneratedColumn<String>(
+      'currency_id', aliasedName, false,
+      type: DriftSqlType.string, requiredDuringInsert: true);
+  static const VerificationMeta _currencyCodeMeta =
+      const VerificationMeta('currencyCode');
+  @override
+  late final GeneratedColumn<String> currencyCode = GeneratedColumn<String>(
+      'currency_code', aliasedName, false,
+      type: DriftSqlType.string,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(''));
+  static const VerificationMeta _amountMeta = const VerificationMeta('amount');
+  @override
+  late final GeneratedColumn<double> amount = GeneratedColumn<double>(
+      'amount', aliasedName, false,
+      type: DriftSqlType.double,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(0.0));
+  static const VerificationMeta _rateToBaseMeta =
+      const VerificationMeta('rateToBase');
+  @override
+  late final GeneratedColumn<double> rateToBase = GeneratedColumn<double>(
+      'rate_to_base', aliasedName, false,
+      type: DriftSqlType.double,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(1.0));
+  static const VerificationMeta _rateToLocalMeta =
+      const VerificationMeta('rateToLocal');
+  @override
+  late final GeneratedColumn<double> rateToLocal = GeneratedColumn<double>(
+      'rate_to_local', aliasedName, false,
+      type: DriftSqlType.double,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(1.0));
+  static const VerificationMeta _referenceNoMeta =
+      const VerificationMeta('referenceNo');
+  @override
+  late final GeneratedColumn<String> referenceNo = GeneratedColumn<String>(
+      'reference_no', aliasedName, false,
+      type: DriftSqlType.string,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(''));
+  static const VerificationMeta _remarksMeta =
+      const VerificationMeta('remarks');
+  @override
+  late final GeneratedColumn<String> remarks = GeneratedColumn<String>(
+      'remarks', aliasedName, false,
+      type: DriftSqlType.string,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(''));
+  static const VerificationMeta _statusMeta = const VerificationMeta('status');
+  @override
+  late final GeneratedColumn<String> status = GeneratedColumn<String>(
+      'status', aliasedName, false,
+      type: DriftSqlType.string,
+      requiredDuringInsert: false,
+      defaultValue: const Constant('DRAFT'));
+  static const VerificationMeta _isDeletedMeta =
+      const VerificationMeta('isDeleted');
+  @override
+  late final GeneratedColumn<bool> isDeleted = GeneratedColumn<bool>(
+      'is_deleted', aliasedName, false,
+      type: DriftSqlType.bool,
+      requiredDuringInsert: false,
+      defaultConstraints:
+          GeneratedColumn.constraintIsAlways('CHECK ("is_deleted" IN (0, 1))'),
+      defaultValue: const Constant(false));
+  static const VerificationMeta _cachedAtMeta =
+      const VerificationMeta('cachedAt');
+  @override
+  late final GeneratedColumn<DateTime> cachedAt = GeneratedColumn<DateTime>(
+      'cached_at', aliasedName, true,
+      type: DriftSqlType.dateTime, requiredDuringInsert: false);
+  @override
+  List<GeneratedColumn> get $columns => [
+        clientId,
+        companyId,
+        transferNo,
+        transferDate,
+        fromLocationId,
+        fromLocationName,
+        toLocationId,
+        toLocationName,
+        fromAccountId,
+        fromAccountCode,
+        fromAccountName,
+        currencyId,
+        currencyCode,
+        amount,
+        rateToBase,
+        rateToLocal,
+        referenceNo,
+        remarks,
+        status,
+        isDeleted,
+        cachedAt
+      ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'cash_transfers_cache';
+  @override
+  VerificationContext validateIntegrity(
+      Insertable<CashTransferCacheEntry> instance,
+      {bool isInserting = false}) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('client_id')) {
+      context.handle(_clientIdMeta,
+          clientId.isAcceptableOrUnknown(data['client_id']!, _clientIdMeta));
+    } else if (isInserting) {
+      context.missing(_clientIdMeta);
+    }
+    if (data.containsKey('company_id')) {
+      context.handle(_companyIdMeta,
+          companyId.isAcceptableOrUnknown(data['company_id']!, _companyIdMeta));
+    } else if (isInserting) {
+      context.missing(_companyIdMeta);
+    }
+    if (data.containsKey('transfer_no')) {
+      context.handle(
+          _transferNoMeta,
+          transferNo.isAcceptableOrUnknown(
+              data['transfer_no']!, _transferNoMeta));
+    } else if (isInserting) {
+      context.missing(_transferNoMeta);
+    }
+    if (data.containsKey('transfer_date')) {
+      context.handle(
+          _transferDateMeta,
+          transferDate.isAcceptableOrUnknown(
+              data['transfer_date']!, _transferDateMeta));
+    } else if (isInserting) {
+      context.missing(_transferDateMeta);
+    }
+    if (data.containsKey('from_location_id')) {
+      context.handle(
+          _fromLocationIdMeta,
+          fromLocationId.isAcceptableOrUnknown(
+              data['from_location_id']!, _fromLocationIdMeta));
+    } else if (isInserting) {
+      context.missing(_fromLocationIdMeta);
+    }
+    if (data.containsKey('from_location_name')) {
+      context.handle(
+          _fromLocationNameMeta,
+          fromLocationName.isAcceptableOrUnknown(
+              data['from_location_name']!, _fromLocationNameMeta));
+    }
+    if (data.containsKey('to_location_id')) {
+      context.handle(
+          _toLocationIdMeta,
+          toLocationId.isAcceptableOrUnknown(
+              data['to_location_id']!, _toLocationIdMeta));
+    } else if (isInserting) {
+      context.missing(_toLocationIdMeta);
+    }
+    if (data.containsKey('to_location_name')) {
+      context.handle(
+          _toLocationNameMeta,
+          toLocationName.isAcceptableOrUnknown(
+              data['to_location_name']!, _toLocationNameMeta));
+    }
+    if (data.containsKey('from_account_id')) {
+      context.handle(
+          _fromAccountIdMeta,
+          fromAccountId.isAcceptableOrUnknown(
+              data['from_account_id']!, _fromAccountIdMeta));
+    } else if (isInserting) {
+      context.missing(_fromAccountIdMeta);
+    }
+    if (data.containsKey('from_account_code')) {
+      context.handle(
+          _fromAccountCodeMeta,
+          fromAccountCode.isAcceptableOrUnknown(
+              data['from_account_code']!, _fromAccountCodeMeta));
+    }
+    if (data.containsKey('from_account_name')) {
+      context.handle(
+          _fromAccountNameMeta,
+          fromAccountName.isAcceptableOrUnknown(
+              data['from_account_name']!, _fromAccountNameMeta));
+    }
+    if (data.containsKey('currency_id')) {
+      context.handle(
+          _currencyIdMeta,
+          currencyId.isAcceptableOrUnknown(
+              data['currency_id']!, _currencyIdMeta));
+    } else if (isInserting) {
+      context.missing(_currencyIdMeta);
+    }
+    if (data.containsKey('currency_code')) {
+      context.handle(
+          _currencyCodeMeta,
+          currencyCode.isAcceptableOrUnknown(
+              data['currency_code']!, _currencyCodeMeta));
+    }
+    if (data.containsKey('amount')) {
+      context.handle(_amountMeta,
+          amount.isAcceptableOrUnknown(data['amount']!, _amountMeta));
+    }
+    if (data.containsKey('rate_to_base')) {
+      context.handle(
+          _rateToBaseMeta,
+          rateToBase.isAcceptableOrUnknown(
+              data['rate_to_base']!, _rateToBaseMeta));
+    }
+    if (data.containsKey('rate_to_local')) {
+      context.handle(
+          _rateToLocalMeta,
+          rateToLocal.isAcceptableOrUnknown(
+              data['rate_to_local']!, _rateToLocalMeta));
+    }
+    if (data.containsKey('reference_no')) {
+      context.handle(
+          _referenceNoMeta,
+          referenceNo.isAcceptableOrUnknown(
+              data['reference_no']!, _referenceNoMeta));
+    }
+    if (data.containsKey('remarks')) {
+      context.handle(_remarksMeta,
+          remarks.isAcceptableOrUnknown(data['remarks']!, _remarksMeta));
+    }
+    if (data.containsKey('status')) {
+      context.handle(_statusMeta,
+          status.isAcceptableOrUnknown(data['status']!, _statusMeta));
+    }
+    if (data.containsKey('is_deleted')) {
+      context.handle(_isDeletedMeta,
+          isDeleted.isAcceptableOrUnknown(data['is_deleted']!, _isDeletedMeta));
+    }
+    if (data.containsKey('cached_at')) {
+      context.handle(_cachedAtMeta,
+          cachedAt.isAcceptableOrUnknown(data['cached_at']!, _cachedAtMeta));
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey =>
+      {clientId, companyId, transferNo, transferDate};
+  @override
+  CashTransferCacheEntry map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return CashTransferCacheEntry(
+      clientId: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}client_id'])!,
+      companyId: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}company_id'])!,
+      transferNo: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}transfer_no'])!,
+      transferDate: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}transfer_date'])!,
+      fromLocationId: attachedDatabase.typeMapping.read(
+          DriftSqlType.string, data['${effectivePrefix}from_location_id'])!,
+      fromLocationName: attachedDatabase.typeMapping.read(
+          DriftSqlType.string, data['${effectivePrefix}from_location_name'])!,
+      toLocationId: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}to_location_id'])!,
+      toLocationName: attachedDatabase.typeMapping.read(
+          DriftSqlType.string, data['${effectivePrefix}to_location_name'])!,
+      fromAccountId: attachedDatabase.typeMapping.read(
+          DriftSqlType.string, data['${effectivePrefix}from_account_id'])!,
+      fromAccountCode: attachedDatabase.typeMapping.read(
+          DriftSqlType.string, data['${effectivePrefix}from_account_code'])!,
+      fromAccountName: attachedDatabase.typeMapping.read(
+          DriftSqlType.string, data['${effectivePrefix}from_account_name'])!,
+      currencyId: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}currency_id'])!,
+      currencyCode: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}currency_code'])!,
+      amount: attachedDatabase.typeMapping
+          .read(DriftSqlType.double, data['${effectivePrefix}amount'])!,
+      rateToBase: attachedDatabase.typeMapping
+          .read(DriftSqlType.double, data['${effectivePrefix}rate_to_base'])!,
+      rateToLocal: attachedDatabase.typeMapping
+          .read(DriftSqlType.double, data['${effectivePrefix}rate_to_local'])!,
+      referenceNo: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}reference_no'])!,
+      remarks: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}remarks'])!,
+      status: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}status'])!,
+      isDeleted: attachedDatabase.typeMapping
+          .read(DriftSqlType.bool, data['${effectivePrefix}is_deleted'])!,
+      cachedAt: attachedDatabase.typeMapping
+          .read(DriftSqlType.dateTime, data['${effectivePrefix}cached_at']),
+    );
+  }
+
+  @override
+  $CashTransfersCacheTable createAlias(String alias) {
+    return $CashTransfersCacheTable(attachedDatabase, alias);
+  }
+}
+
+class CashTransferCacheEntry extends DataClass
+    implements Insertable<CashTransferCacheEntry> {
+  final String clientId;
+  final String companyId;
+  final String transferNo;
+  final String transferDate;
+  final String fromLocationId;
+  final String fromLocationName;
+  final String toLocationId;
+  final String toLocationName;
+  final String fromAccountId;
+  final String fromAccountCode;
+  final String fromAccountName;
+  final String currencyId;
+  final String currencyCode;
+  final double amount;
+  final double rateToBase;
+  final double rateToLocal;
+  final String referenceNo;
+  final String remarks;
+  final String status;
+  final bool isDeleted;
+  final DateTime? cachedAt;
+  const CashTransferCacheEntry(
+      {required this.clientId,
+      required this.companyId,
+      required this.transferNo,
+      required this.transferDate,
+      required this.fromLocationId,
+      required this.fromLocationName,
+      required this.toLocationId,
+      required this.toLocationName,
+      required this.fromAccountId,
+      required this.fromAccountCode,
+      required this.fromAccountName,
+      required this.currencyId,
+      required this.currencyCode,
+      required this.amount,
+      required this.rateToBase,
+      required this.rateToLocal,
+      required this.referenceNo,
+      required this.remarks,
+      required this.status,
+      required this.isDeleted,
+      this.cachedAt});
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['client_id'] = Variable<String>(clientId);
+    map['company_id'] = Variable<String>(companyId);
+    map['transfer_no'] = Variable<String>(transferNo);
+    map['transfer_date'] = Variable<String>(transferDate);
+    map['from_location_id'] = Variable<String>(fromLocationId);
+    map['from_location_name'] = Variable<String>(fromLocationName);
+    map['to_location_id'] = Variable<String>(toLocationId);
+    map['to_location_name'] = Variable<String>(toLocationName);
+    map['from_account_id'] = Variable<String>(fromAccountId);
+    map['from_account_code'] = Variable<String>(fromAccountCode);
+    map['from_account_name'] = Variable<String>(fromAccountName);
+    map['currency_id'] = Variable<String>(currencyId);
+    map['currency_code'] = Variable<String>(currencyCode);
+    map['amount'] = Variable<double>(amount);
+    map['rate_to_base'] = Variable<double>(rateToBase);
+    map['rate_to_local'] = Variable<double>(rateToLocal);
+    map['reference_no'] = Variable<String>(referenceNo);
+    map['remarks'] = Variable<String>(remarks);
+    map['status'] = Variable<String>(status);
+    map['is_deleted'] = Variable<bool>(isDeleted);
+    if (!nullToAbsent || cachedAt != null) {
+      map['cached_at'] = Variable<DateTime>(cachedAt);
+    }
+    return map;
+  }
+
+  CashTransfersCacheCompanion toCompanion(bool nullToAbsent) {
+    return CashTransfersCacheCompanion(
+      clientId: Value(clientId),
+      companyId: Value(companyId),
+      transferNo: Value(transferNo),
+      transferDate: Value(transferDate),
+      fromLocationId: Value(fromLocationId),
+      fromLocationName: Value(fromLocationName),
+      toLocationId: Value(toLocationId),
+      toLocationName: Value(toLocationName),
+      fromAccountId: Value(fromAccountId),
+      fromAccountCode: Value(fromAccountCode),
+      fromAccountName: Value(fromAccountName),
+      currencyId: Value(currencyId),
+      currencyCode: Value(currencyCode),
+      amount: Value(amount),
+      rateToBase: Value(rateToBase),
+      rateToLocal: Value(rateToLocal),
+      referenceNo: Value(referenceNo),
+      remarks: Value(remarks),
+      status: Value(status),
+      isDeleted: Value(isDeleted),
+      cachedAt: cachedAt == null && nullToAbsent
+          ? const Value.absent()
+          : Value(cachedAt),
+    );
+  }
+
+  factory CashTransferCacheEntry.fromJson(Map<String, dynamic> json,
+      {ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return CashTransferCacheEntry(
+      clientId: serializer.fromJson<String>(json['clientId']),
+      companyId: serializer.fromJson<String>(json['companyId']),
+      transferNo: serializer.fromJson<String>(json['transferNo']),
+      transferDate: serializer.fromJson<String>(json['transferDate']),
+      fromLocationId: serializer.fromJson<String>(json['fromLocationId']),
+      fromLocationName: serializer.fromJson<String>(json['fromLocationName']),
+      toLocationId: serializer.fromJson<String>(json['toLocationId']),
+      toLocationName: serializer.fromJson<String>(json['toLocationName']),
+      fromAccountId: serializer.fromJson<String>(json['fromAccountId']),
+      fromAccountCode: serializer.fromJson<String>(json['fromAccountCode']),
+      fromAccountName: serializer.fromJson<String>(json['fromAccountName']),
+      currencyId: serializer.fromJson<String>(json['currencyId']),
+      currencyCode: serializer.fromJson<String>(json['currencyCode']),
+      amount: serializer.fromJson<double>(json['amount']),
+      rateToBase: serializer.fromJson<double>(json['rateToBase']),
+      rateToLocal: serializer.fromJson<double>(json['rateToLocal']),
+      referenceNo: serializer.fromJson<String>(json['referenceNo']),
+      remarks: serializer.fromJson<String>(json['remarks']),
+      status: serializer.fromJson<String>(json['status']),
+      isDeleted: serializer.fromJson<bool>(json['isDeleted']),
+      cachedAt: serializer.fromJson<DateTime?>(json['cachedAt']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'clientId': serializer.toJson<String>(clientId),
+      'companyId': serializer.toJson<String>(companyId),
+      'transferNo': serializer.toJson<String>(transferNo),
+      'transferDate': serializer.toJson<String>(transferDate),
+      'fromLocationId': serializer.toJson<String>(fromLocationId),
+      'fromLocationName': serializer.toJson<String>(fromLocationName),
+      'toLocationId': serializer.toJson<String>(toLocationId),
+      'toLocationName': serializer.toJson<String>(toLocationName),
+      'fromAccountId': serializer.toJson<String>(fromAccountId),
+      'fromAccountCode': serializer.toJson<String>(fromAccountCode),
+      'fromAccountName': serializer.toJson<String>(fromAccountName),
+      'currencyId': serializer.toJson<String>(currencyId),
+      'currencyCode': serializer.toJson<String>(currencyCode),
+      'amount': serializer.toJson<double>(amount),
+      'rateToBase': serializer.toJson<double>(rateToBase),
+      'rateToLocal': serializer.toJson<double>(rateToLocal),
+      'referenceNo': serializer.toJson<String>(referenceNo),
+      'remarks': serializer.toJson<String>(remarks),
+      'status': serializer.toJson<String>(status),
+      'isDeleted': serializer.toJson<bool>(isDeleted),
+      'cachedAt': serializer.toJson<DateTime?>(cachedAt),
+    };
+  }
+
+  CashTransferCacheEntry copyWith(
+          {String? clientId,
+          String? companyId,
+          String? transferNo,
+          String? transferDate,
+          String? fromLocationId,
+          String? fromLocationName,
+          String? toLocationId,
+          String? toLocationName,
+          String? fromAccountId,
+          String? fromAccountCode,
+          String? fromAccountName,
+          String? currencyId,
+          String? currencyCode,
+          double? amount,
+          double? rateToBase,
+          double? rateToLocal,
+          String? referenceNo,
+          String? remarks,
+          String? status,
+          bool? isDeleted,
+          Value<DateTime?> cachedAt = const Value.absent()}) =>
+      CashTransferCacheEntry(
+        clientId: clientId ?? this.clientId,
+        companyId: companyId ?? this.companyId,
+        transferNo: transferNo ?? this.transferNo,
+        transferDate: transferDate ?? this.transferDate,
+        fromLocationId: fromLocationId ?? this.fromLocationId,
+        fromLocationName: fromLocationName ?? this.fromLocationName,
+        toLocationId: toLocationId ?? this.toLocationId,
+        toLocationName: toLocationName ?? this.toLocationName,
+        fromAccountId: fromAccountId ?? this.fromAccountId,
+        fromAccountCode: fromAccountCode ?? this.fromAccountCode,
+        fromAccountName: fromAccountName ?? this.fromAccountName,
+        currencyId: currencyId ?? this.currencyId,
+        currencyCode: currencyCode ?? this.currencyCode,
+        amount: amount ?? this.amount,
+        rateToBase: rateToBase ?? this.rateToBase,
+        rateToLocal: rateToLocal ?? this.rateToLocal,
+        referenceNo: referenceNo ?? this.referenceNo,
+        remarks: remarks ?? this.remarks,
+        status: status ?? this.status,
+        isDeleted: isDeleted ?? this.isDeleted,
+        cachedAt: cachedAt.present ? cachedAt.value : this.cachedAt,
+      );
+  CashTransferCacheEntry copyWithCompanion(CashTransfersCacheCompanion data) {
+    return CashTransferCacheEntry(
+      clientId: data.clientId.present ? data.clientId.value : this.clientId,
+      companyId: data.companyId.present ? data.companyId.value : this.companyId,
+      transferNo:
+          data.transferNo.present ? data.transferNo.value : this.transferNo,
+      transferDate: data.transferDate.present
+          ? data.transferDate.value
+          : this.transferDate,
+      fromLocationId: data.fromLocationId.present
+          ? data.fromLocationId.value
+          : this.fromLocationId,
+      fromLocationName: data.fromLocationName.present
+          ? data.fromLocationName.value
+          : this.fromLocationName,
+      toLocationId: data.toLocationId.present
+          ? data.toLocationId.value
+          : this.toLocationId,
+      toLocationName: data.toLocationName.present
+          ? data.toLocationName.value
+          : this.toLocationName,
+      fromAccountId: data.fromAccountId.present
+          ? data.fromAccountId.value
+          : this.fromAccountId,
+      fromAccountCode: data.fromAccountCode.present
+          ? data.fromAccountCode.value
+          : this.fromAccountCode,
+      fromAccountName: data.fromAccountName.present
+          ? data.fromAccountName.value
+          : this.fromAccountName,
+      currencyId:
+          data.currencyId.present ? data.currencyId.value : this.currencyId,
+      currencyCode: data.currencyCode.present
+          ? data.currencyCode.value
+          : this.currencyCode,
+      amount: data.amount.present ? data.amount.value : this.amount,
+      rateToBase:
+          data.rateToBase.present ? data.rateToBase.value : this.rateToBase,
+      rateToLocal:
+          data.rateToLocal.present ? data.rateToLocal.value : this.rateToLocal,
+      referenceNo:
+          data.referenceNo.present ? data.referenceNo.value : this.referenceNo,
+      remarks: data.remarks.present ? data.remarks.value : this.remarks,
+      status: data.status.present ? data.status.value : this.status,
+      isDeleted: data.isDeleted.present ? data.isDeleted.value : this.isDeleted,
+      cachedAt: data.cachedAt.present ? data.cachedAt.value : this.cachedAt,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('CashTransferCacheEntry(')
+          ..write('clientId: $clientId, ')
+          ..write('companyId: $companyId, ')
+          ..write('transferNo: $transferNo, ')
+          ..write('transferDate: $transferDate, ')
+          ..write('fromLocationId: $fromLocationId, ')
+          ..write('fromLocationName: $fromLocationName, ')
+          ..write('toLocationId: $toLocationId, ')
+          ..write('toLocationName: $toLocationName, ')
+          ..write('fromAccountId: $fromAccountId, ')
+          ..write('fromAccountCode: $fromAccountCode, ')
+          ..write('fromAccountName: $fromAccountName, ')
+          ..write('currencyId: $currencyId, ')
+          ..write('currencyCode: $currencyCode, ')
+          ..write('amount: $amount, ')
+          ..write('rateToBase: $rateToBase, ')
+          ..write('rateToLocal: $rateToLocal, ')
+          ..write('referenceNo: $referenceNo, ')
+          ..write('remarks: $remarks, ')
+          ..write('status: $status, ')
+          ..write('isDeleted: $isDeleted, ')
+          ..write('cachedAt: $cachedAt')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hashAll([
+        clientId,
+        companyId,
+        transferNo,
+        transferDate,
+        fromLocationId,
+        fromLocationName,
+        toLocationId,
+        toLocationName,
+        fromAccountId,
+        fromAccountCode,
+        fromAccountName,
+        currencyId,
+        currencyCode,
+        amount,
+        rateToBase,
+        rateToLocal,
+        referenceNo,
+        remarks,
+        status,
+        isDeleted,
+        cachedAt
+      ]);
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is CashTransferCacheEntry &&
+          other.clientId == this.clientId &&
+          other.companyId == this.companyId &&
+          other.transferNo == this.transferNo &&
+          other.transferDate == this.transferDate &&
+          other.fromLocationId == this.fromLocationId &&
+          other.fromLocationName == this.fromLocationName &&
+          other.toLocationId == this.toLocationId &&
+          other.toLocationName == this.toLocationName &&
+          other.fromAccountId == this.fromAccountId &&
+          other.fromAccountCode == this.fromAccountCode &&
+          other.fromAccountName == this.fromAccountName &&
+          other.currencyId == this.currencyId &&
+          other.currencyCode == this.currencyCode &&
+          other.amount == this.amount &&
+          other.rateToBase == this.rateToBase &&
+          other.rateToLocal == this.rateToLocal &&
+          other.referenceNo == this.referenceNo &&
+          other.remarks == this.remarks &&
+          other.status == this.status &&
+          other.isDeleted == this.isDeleted &&
+          other.cachedAt == this.cachedAt);
+}
+
+class CashTransfersCacheCompanion
+    extends UpdateCompanion<CashTransferCacheEntry> {
+  final Value<String> clientId;
+  final Value<String> companyId;
+  final Value<String> transferNo;
+  final Value<String> transferDate;
+  final Value<String> fromLocationId;
+  final Value<String> fromLocationName;
+  final Value<String> toLocationId;
+  final Value<String> toLocationName;
+  final Value<String> fromAccountId;
+  final Value<String> fromAccountCode;
+  final Value<String> fromAccountName;
+  final Value<String> currencyId;
+  final Value<String> currencyCode;
+  final Value<double> amount;
+  final Value<double> rateToBase;
+  final Value<double> rateToLocal;
+  final Value<String> referenceNo;
+  final Value<String> remarks;
+  final Value<String> status;
+  final Value<bool> isDeleted;
+  final Value<DateTime?> cachedAt;
+  final Value<int> rowid;
+  const CashTransfersCacheCompanion({
+    this.clientId = const Value.absent(),
+    this.companyId = const Value.absent(),
+    this.transferNo = const Value.absent(),
+    this.transferDate = const Value.absent(),
+    this.fromLocationId = const Value.absent(),
+    this.fromLocationName = const Value.absent(),
+    this.toLocationId = const Value.absent(),
+    this.toLocationName = const Value.absent(),
+    this.fromAccountId = const Value.absent(),
+    this.fromAccountCode = const Value.absent(),
+    this.fromAccountName = const Value.absent(),
+    this.currencyId = const Value.absent(),
+    this.currencyCode = const Value.absent(),
+    this.amount = const Value.absent(),
+    this.rateToBase = const Value.absent(),
+    this.rateToLocal = const Value.absent(),
+    this.referenceNo = const Value.absent(),
+    this.remarks = const Value.absent(),
+    this.status = const Value.absent(),
+    this.isDeleted = const Value.absent(),
+    this.cachedAt = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  CashTransfersCacheCompanion.insert({
+    required String clientId,
+    required String companyId,
+    required String transferNo,
+    required String transferDate,
+    required String fromLocationId,
+    this.fromLocationName = const Value.absent(),
+    required String toLocationId,
+    this.toLocationName = const Value.absent(),
+    required String fromAccountId,
+    this.fromAccountCode = const Value.absent(),
+    this.fromAccountName = const Value.absent(),
+    required String currencyId,
+    this.currencyCode = const Value.absent(),
+    this.amount = const Value.absent(),
+    this.rateToBase = const Value.absent(),
+    this.rateToLocal = const Value.absent(),
+    this.referenceNo = const Value.absent(),
+    this.remarks = const Value.absent(),
+    this.status = const Value.absent(),
+    this.isDeleted = const Value.absent(),
+    this.cachedAt = const Value.absent(),
+    this.rowid = const Value.absent(),
+  })  : clientId = Value(clientId),
+        companyId = Value(companyId),
+        transferNo = Value(transferNo),
+        transferDate = Value(transferDate),
+        fromLocationId = Value(fromLocationId),
+        toLocationId = Value(toLocationId),
+        fromAccountId = Value(fromAccountId),
+        currencyId = Value(currencyId);
+  static Insertable<CashTransferCacheEntry> custom({
+    Expression<String>? clientId,
+    Expression<String>? companyId,
+    Expression<String>? transferNo,
+    Expression<String>? transferDate,
+    Expression<String>? fromLocationId,
+    Expression<String>? fromLocationName,
+    Expression<String>? toLocationId,
+    Expression<String>? toLocationName,
+    Expression<String>? fromAccountId,
+    Expression<String>? fromAccountCode,
+    Expression<String>? fromAccountName,
+    Expression<String>? currencyId,
+    Expression<String>? currencyCode,
+    Expression<double>? amount,
+    Expression<double>? rateToBase,
+    Expression<double>? rateToLocal,
+    Expression<String>? referenceNo,
+    Expression<String>? remarks,
+    Expression<String>? status,
+    Expression<bool>? isDeleted,
+    Expression<DateTime>? cachedAt,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (clientId != null) 'client_id': clientId,
+      if (companyId != null) 'company_id': companyId,
+      if (transferNo != null) 'transfer_no': transferNo,
+      if (transferDate != null) 'transfer_date': transferDate,
+      if (fromLocationId != null) 'from_location_id': fromLocationId,
+      if (fromLocationName != null) 'from_location_name': fromLocationName,
+      if (toLocationId != null) 'to_location_id': toLocationId,
+      if (toLocationName != null) 'to_location_name': toLocationName,
+      if (fromAccountId != null) 'from_account_id': fromAccountId,
+      if (fromAccountCode != null) 'from_account_code': fromAccountCode,
+      if (fromAccountName != null) 'from_account_name': fromAccountName,
+      if (currencyId != null) 'currency_id': currencyId,
+      if (currencyCode != null) 'currency_code': currencyCode,
+      if (amount != null) 'amount': amount,
+      if (rateToBase != null) 'rate_to_base': rateToBase,
+      if (rateToLocal != null) 'rate_to_local': rateToLocal,
+      if (referenceNo != null) 'reference_no': referenceNo,
+      if (remarks != null) 'remarks': remarks,
+      if (status != null) 'status': status,
+      if (isDeleted != null) 'is_deleted': isDeleted,
+      if (cachedAt != null) 'cached_at': cachedAt,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  CashTransfersCacheCompanion copyWith(
+      {Value<String>? clientId,
+      Value<String>? companyId,
+      Value<String>? transferNo,
+      Value<String>? transferDate,
+      Value<String>? fromLocationId,
+      Value<String>? fromLocationName,
+      Value<String>? toLocationId,
+      Value<String>? toLocationName,
+      Value<String>? fromAccountId,
+      Value<String>? fromAccountCode,
+      Value<String>? fromAccountName,
+      Value<String>? currencyId,
+      Value<String>? currencyCode,
+      Value<double>? amount,
+      Value<double>? rateToBase,
+      Value<double>? rateToLocal,
+      Value<String>? referenceNo,
+      Value<String>? remarks,
+      Value<String>? status,
+      Value<bool>? isDeleted,
+      Value<DateTime?>? cachedAt,
+      Value<int>? rowid}) {
+    return CashTransfersCacheCompanion(
+      clientId: clientId ?? this.clientId,
+      companyId: companyId ?? this.companyId,
+      transferNo: transferNo ?? this.transferNo,
+      transferDate: transferDate ?? this.transferDate,
+      fromLocationId: fromLocationId ?? this.fromLocationId,
+      fromLocationName: fromLocationName ?? this.fromLocationName,
+      toLocationId: toLocationId ?? this.toLocationId,
+      toLocationName: toLocationName ?? this.toLocationName,
+      fromAccountId: fromAccountId ?? this.fromAccountId,
+      fromAccountCode: fromAccountCode ?? this.fromAccountCode,
+      fromAccountName: fromAccountName ?? this.fromAccountName,
+      currencyId: currencyId ?? this.currencyId,
+      currencyCode: currencyCode ?? this.currencyCode,
+      amount: amount ?? this.amount,
+      rateToBase: rateToBase ?? this.rateToBase,
+      rateToLocal: rateToLocal ?? this.rateToLocal,
+      referenceNo: referenceNo ?? this.referenceNo,
+      remarks: remarks ?? this.remarks,
+      status: status ?? this.status,
+      isDeleted: isDeleted ?? this.isDeleted,
+      cachedAt: cachedAt ?? this.cachedAt,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (clientId.present) {
+      map['client_id'] = Variable<String>(clientId.value);
+    }
+    if (companyId.present) {
+      map['company_id'] = Variable<String>(companyId.value);
+    }
+    if (transferNo.present) {
+      map['transfer_no'] = Variable<String>(transferNo.value);
+    }
+    if (transferDate.present) {
+      map['transfer_date'] = Variable<String>(transferDate.value);
+    }
+    if (fromLocationId.present) {
+      map['from_location_id'] = Variable<String>(fromLocationId.value);
+    }
+    if (fromLocationName.present) {
+      map['from_location_name'] = Variable<String>(fromLocationName.value);
+    }
+    if (toLocationId.present) {
+      map['to_location_id'] = Variable<String>(toLocationId.value);
+    }
+    if (toLocationName.present) {
+      map['to_location_name'] = Variable<String>(toLocationName.value);
+    }
+    if (fromAccountId.present) {
+      map['from_account_id'] = Variable<String>(fromAccountId.value);
+    }
+    if (fromAccountCode.present) {
+      map['from_account_code'] = Variable<String>(fromAccountCode.value);
+    }
+    if (fromAccountName.present) {
+      map['from_account_name'] = Variable<String>(fromAccountName.value);
+    }
+    if (currencyId.present) {
+      map['currency_id'] = Variable<String>(currencyId.value);
+    }
+    if (currencyCode.present) {
+      map['currency_code'] = Variable<String>(currencyCode.value);
+    }
+    if (amount.present) {
+      map['amount'] = Variable<double>(amount.value);
+    }
+    if (rateToBase.present) {
+      map['rate_to_base'] = Variable<double>(rateToBase.value);
+    }
+    if (rateToLocal.present) {
+      map['rate_to_local'] = Variable<double>(rateToLocal.value);
+    }
+    if (referenceNo.present) {
+      map['reference_no'] = Variable<String>(referenceNo.value);
+    }
+    if (remarks.present) {
+      map['remarks'] = Variable<String>(remarks.value);
+    }
+    if (status.present) {
+      map['status'] = Variable<String>(status.value);
+    }
+    if (isDeleted.present) {
+      map['is_deleted'] = Variable<bool>(isDeleted.value);
+    }
+    if (cachedAt.present) {
+      map['cached_at'] = Variable<DateTime>(cachedAt.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('CashTransfersCacheCompanion(')
+          ..write('clientId: $clientId, ')
+          ..write('companyId: $companyId, ')
+          ..write('transferNo: $transferNo, ')
+          ..write('transferDate: $transferDate, ')
+          ..write('fromLocationId: $fromLocationId, ')
+          ..write('fromLocationName: $fromLocationName, ')
+          ..write('toLocationId: $toLocationId, ')
+          ..write('toLocationName: $toLocationName, ')
+          ..write('fromAccountId: $fromAccountId, ')
+          ..write('fromAccountCode: $fromAccountCode, ')
+          ..write('fromAccountName: $fromAccountName, ')
+          ..write('currencyId: $currencyId, ')
+          ..write('currencyCode: $currencyCode, ')
+          ..write('amount: $amount, ')
+          ..write('rateToBase: $rateToBase, ')
+          ..write('rateToLocal: $rateToLocal, ')
+          ..write('referenceNo: $referenceNo, ')
+          ..write('remarks: $remarks, ')
+          ..write('status: $status, ')
+          ..write('isDeleted: $isDeleted, ')
+          ..write('cachedAt: $cachedAt, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
 abstract class _$AppDatabase extends GeneratedDatabase {
   _$AppDatabase(QueryExecutor e) : super(e);
   $AppDatabaseManager get managers => $AppDatabaseManager(this);
@@ -55879,6 +56869,8 @@ abstract class _$AppDatabase extends GeneratedDatabase {
       $BatchStockBalanceCacheTable(this);
   late final $SerialStockStatusCacheTable serialStockStatusCache =
       $SerialStockStatusCacheTable(this);
+  late final $CashTransfersCacheTable cashTransfersCache =
+      $CashTransfersCacheTable(this);
   @override
   Iterable<TableInfo<Table, Object?>> get allTables =>
       allSchemaEntities.whereType<TableInfo<Table, Object?>>();
@@ -55943,7 +56935,8 @@ abstract class _$AppDatabase extends GeneratedDatabase {
         expenseVoucherHeadersCache,
         expenseVoucherLinesCache,
         batchStockBalanceCache,
-        serialStockStatusCache
+        serialStockStatusCache,
+        cashTransfersCache
       ];
 }
 
@@ -80436,6 +81429,437 @@ typedef $$SerialStockStatusCacheTableProcessedTableManager
         ),
         SerialStockStatusCacheEntry,
         PrefetchHooks Function()>;
+typedef $$CashTransfersCacheTableCreateCompanionBuilder
+    = CashTransfersCacheCompanion Function({
+  required String clientId,
+  required String companyId,
+  required String transferNo,
+  required String transferDate,
+  required String fromLocationId,
+  Value<String> fromLocationName,
+  required String toLocationId,
+  Value<String> toLocationName,
+  required String fromAccountId,
+  Value<String> fromAccountCode,
+  Value<String> fromAccountName,
+  required String currencyId,
+  Value<String> currencyCode,
+  Value<double> amount,
+  Value<double> rateToBase,
+  Value<double> rateToLocal,
+  Value<String> referenceNo,
+  Value<String> remarks,
+  Value<String> status,
+  Value<bool> isDeleted,
+  Value<DateTime?> cachedAt,
+  Value<int> rowid,
+});
+typedef $$CashTransfersCacheTableUpdateCompanionBuilder
+    = CashTransfersCacheCompanion Function({
+  Value<String> clientId,
+  Value<String> companyId,
+  Value<String> transferNo,
+  Value<String> transferDate,
+  Value<String> fromLocationId,
+  Value<String> fromLocationName,
+  Value<String> toLocationId,
+  Value<String> toLocationName,
+  Value<String> fromAccountId,
+  Value<String> fromAccountCode,
+  Value<String> fromAccountName,
+  Value<String> currencyId,
+  Value<String> currencyCode,
+  Value<double> amount,
+  Value<double> rateToBase,
+  Value<double> rateToLocal,
+  Value<String> referenceNo,
+  Value<String> remarks,
+  Value<String> status,
+  Value<bool> isDeleted,
+  Value<DateTime?> cachedAt,
+  Value<int> rowid,
+});
+
+class $$CashTransfersCacheTableFilterComposer
+    extends Composer<_$AppDatabase, $CashTransfersCacheTable> {
+  $$CashTransfersCacheTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get clientId => $composableBuilder(
+      column: $table.clientId, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get companyId => $composableBuilder(
+      column: $table.companyId, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get transferNo => $composableBuilder(
+      column: $table.transferNo, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get transferDate => $composableBuilder(
+      column: $table.transferDate, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get fromLocationId => $composableBuilder(
+      column: $table.fromLocationId,
+      builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get fromLocationName => $composableBuilder(
+      column: $table.fromLocationName,
+      builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get toLocationId => $composableBuilder(
+      column: $table.toLocationId, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get toLocationName => $composableBuilder(
+      column: $table.toLocationName,
+      builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get fromAccountId => $composableBuilder(
+      column: $table.fromAccountId, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get fromAccountCode => $composableBuilder(
+      column: $table.fromAccountCode,
+      builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get fromAccountName => $composableBuilder(
+      column: $table.fromAccountName,
+      builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get currencyId => $composableBuilder(
+      column: $table.currencyId, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get currencyCode => $composableBuilder(
+      column: $table.currencyCode, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<double> get amount => $composableBuilder(
+      column: $table.amount, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<double> get rateToBase => $composableBuilder(
+      column: $table.rateToBase, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<double> get rateToLocal => $composableBuilder(
+      column: $table.rateToLocal, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get referenceNo => $composableBuilder(
+      column: $table.referenceNo, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get remarks => $composableBuilder(
+      column: $table.remarks, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get status => $composableBuilder(
+      column: $table.status, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<bool> get isDeleted => $composableBuilder(
+      column: $table.isDeleted, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<DateTime> get cachedAt => $composableBuilder(
+      column: $table.cachedAt, builder: (column) => ColumnFilters(column));
+}
+
+class $$CashTransfersCacheTableOrderingComposer
+    extends Composer<_$AppDatabase, $CashTransfersCacheTable> {
+  $$CashTransfersCacheTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get clientId => $composableBuilder(
+      column: $table.clientId, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get companyId => $composableBuilder(
+      column: $table.companyId, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get transferNo => $composableBuilder(
+      column: $table.transferNo, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get transferDate => $composableBuilder(
+      column: $table.transferDate,
+      builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get fromLocationId => $composableBuilder(
+      column: $table.fromLocationId,
+      builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get fromLocationName => $composableBuilder(
+      column: $table.fromLocationName,
+      builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get toLocationId => $composableBuilder(
+      column: $table.toLocationId,
+      builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get toLocationName => $composableBuilder(
+      column: $table.toLocationName,
+      builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get fromAccountId => $composableBuilder(
+      column: $table.fromAccountId,
+      builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get fromAccountCode => $composableBuilder(
+      column: $table.fromAccountCode,
+      builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get fromAccountName => $composableBuilder(
+      column: $table.fromAccountName,
+      builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get currencyId => $composableBuilder(
+      column: $table.currencyId, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get currencyCode => $composableBuilder(
+      column: $table.currencyCode,
+      builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<double> get amount => $composableBuilder(
+      column: $table.amount, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<double> get rateToBase => $composableBuilder(
+      column: $table.rateToBase, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<double> get rateToLocal => $composableBuilder(
+      column: $table.rateToLocal, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get referenceNo => $composableBuilder(
+      column: $table.referenceNo, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get remarks => $composableBuilder(
+      column: $table.remarks, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get status => $composableBuilder(
+      column: $table.status, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<bool> get isDeleted => $composableBuilder(
+      column: $table.isDeleted, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<DateTime> get cachedAt => $composableBuilder(
+      column: $table.cachedAt, builder: (column) => ColumnOrderings(column));
+}
+
+class $$CashTransfersCacheTableAnnotationComposer
+    extends Composer<_$AppDatabase, $CashTransfersCacheTable> {
+  $$CashTransfersCacheTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get clientId =>
+      $composableBuilder(column: $table.clientId, builder: (column) => column);
+
+  GeneratedColumn<String> get companyId =>
+      $composableBuilder(column: $table.companyId, builder: (column) => column);
+
+  GeneratedColumn<String> get transferNo => $composableBuilder(
+      column: $table.transferNo, builder: (column) => column);
+
+  GeneratedColumn<String> get transferDate => $composableBuilder(
+      column: $table.transferDate, builder: (column) => column);
+
+  GeneratedColumn<String> get fromLocationId => $composableBuilder(
+      column: $table.fromLocationId, builder: (column) => column);
+
+  GeneratedColumn<String> get fromLocationName => $composableBuilder(
+      column: $table.fromLocationName, builder: (column) => column);
+
+  GeneratedColumn<String> get toLocationId => $composableBuilder(
+      column: $table.toLocationId, builder: (column) => column);
+
+  GeneratedColumn<String> get toLocationName => $composableBuilder(
+      column: $table.toLocationName, builder: (column) => column);
+
+  GeneratedColumn<String> get fromAccountId => $composableBuilder(
+      column: $table.fromAccountId, builder: (column) => column);
+
+  GeneratedColumn<String> get fromAccountCode => $composableBuilder(
+      column: $table.fromAccountCode, builder: (column) => column);
+
+  GeneratedColumn<String> get fromAccountName => $composableBuilder(
+      column: $table.fromAccountName, builder: (column) => column);
+
+  GeneratedColumn<String> get currencyId => $composableBuilder(
+      column: $table.currencyId, builder: (column) => column);
+
+  GeneratedColumn<String> get currencyCode => $composableBuilder(
+      column: $table.currencyCode, builder: (column) => column);
+
+  GeneratedColumn<double> get amount =>
+      $composableBuilder(column: $table.amount, builder: (column) => column);
+
+  GeneratedColumn<double> get rateToBase => $composableBuilder(
+      column: $table.rateToBase, builder: (column) => column);
+
+  GeneratedColumn<double> get rateToLocal => $composableBuilder(
+      column: $table.rateToLocal, builder: (column) => column);
+
+  GeneratedColumn<String> get referenceNo => $composableBuilder(
+      column: $table.referenceNo, builder: (column) => column);
+
+  GeneratedColumn<String> get remarks =>
+      $composableBuilder(column: $table.remarks, builder: (column) => column);
+
+  GeneratedColumn<String> get status =>
+      $composableBuilder(column: $table.status, builder: (column) => column);
+
+  GeneratedColumn<bool> get isDeleted =>
+      $composableBuilder(column: $table.isDeleted, builder: (column) => column);
+
+  GeneratedColumn<DateTime> get cachedAt =>
+      $composableBuilder(column: $table.cachedAt, builder: (column) => column);
+}
+
+class $$CashTransfersCacheTableTableManager extends RootTableManager<
+    _$AppDatabase,
+    $CashTransfersCacheTable,
+    CashTransferCacheEntry,
+    $$CashTransfersCacheTableFilterComposer,
+    $$CashTransfersCacheTableOrderingComposer,
+    $$CashTransfersCacheTableAnnotationComposer,
+    $$CashTransfersCacheTableCreateCompanionBuilder,
+    $$CashTransfersCacheTableUpdateCompanionBuilder,
+    (
+      CashTransferCacheEntry,
+      BaseReferences<_$AppDatabase, $CashTransfersCacheTable,
+          CashTransferCacheEntry>
+    ),
+    CashTransferCacheEntry,
+    PrefetchHooks Function()> {
+  $$CashTransfersCacheTableTableManager(
+      _$AppDatabase db, $CashTransfersCacheTable table)
+      : super(TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$CashTransfersCacheTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$CashTransfersCacheTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$CashTransfersCacheTableAnnotationComposer(
+                  $db: db, $table: table),
+          updateCompanionCallback: ({
+            Value<String> clientId = const Value.absent(),
+            Value<String> companyId = const Value.absent(),
+            Value<String> transferNo = const Value.absent(),
+            Value<String> transferDate = const Value.absent(),
+            Value<String> fromLocationId = const Value.absent(),
+            Value<String> fromLocationName = const Value.absent(),
+            Value<String> toLocationId = const Value.absent(),
+            Value<String> toLocationName = const Value.absent(),
+            Value<String> fromAccountId = const Value.absent(),
+            Value<String> fromAccountCode = const Value.absent(),
+            Value<String> fromAccountName = const Value.absent(),
+            Value<String> currencyId = const Value.absent(),
+            Value<String> currencyCode = const Value.absent(),
+            Value<double> amount = const Value.absent(),
+            Value<double> rateToBase = const Value.absent(),
+            Value<double> rateToLocal = const Value.absent(),
+            Value<String> referenceNo = const Value.absent(),
+            Value<String> remarks = const Value.absent(),
+            Value<String> status = const Value.absent(),
+            Value<bool> isDeleted = const Value.absent(),
+            Value<DateTime?> cachedAt = const Value.absent(),
+            Value<int> rowid = const Value.absent(),
+          }) =>
+              CashTransfersCacheCompanion(
+            clientId: clientId,
+            companyId: companyId,
+            transferNo: transferNo,
+            transferDate: transferDate,
+            fromLocationId: fromLocationId,
+            fromLocationName: fromLocationName,
+            toLocationId: toLocationId,
+            toLocationName: toLocationName,
+            fromAccountId: fromAccountId,
+            fromAccountCode: fromAccountCode,
+            fromAccountName: fromAccountName,
+            currencyId: currencyId,
+            currencyCode: currencyCode,
+            amount: amount,
+            rateToBase: rateToBase,
+            rateToLocal: rateToLocal,
+            referenceNo: referenceNo,
+            remarks: remarks,
+            status: status,
+            isDeleted: isDeleted,
+            cachedAt: cachedAt,
+            rowid: rowid,
+          ),
+          createCompanionCallback: ({
+            required String clientId,
+            required String companyId,
+            required String transferNo,
+            required String transferDate,
+            required String fromLocationId,
+            Value<String> fromLocationName = const Value.absent(),
+            required String toLocationId,
+            Value<String> toLocationName = const Value.absent(),
+            required String fromAccountId,
+            Value<String> fromAccountCode = const Value.absent(),
+            Value<String> fromAccountName = const Value.absent(),
+            required String currencyId,
+            Value<String> currencyCode = const Value.absent(),
+            Value<double> amount = const Value.absent(),
+            Value<double> rateToBase = const Value.absent(),
+            Value<double> rateToLocal = const Value.absent(),
+            Value<String> referenceNo = const Value.absent(),
+            Value<String> remarks = const Value.absent(),
+            Value<String> status = const Value.absent(),
+            Value<bool> isDeleted = const Value.absent(),
+            Value<DateTime?> cachedAt = const Value.absent(),
+            Value<int> rowid = const Value.absent(),
+          }) =>
+              CashTransfersCacheCompanion.insert(
+            clientId: clientId,
+            companyId: companyId,
+            transferNo: transferNo,
+            transferDate: transferDate,
+            fromLocationId: fromLocationId,
+            fromLocationName: fromLocationName,
+            toLocationId: toLocationId,
+            toLocationName: toLocationName,
+            fromAccountId: fromAccountId,
+            fromAccountCode: fromAccountCode,
+            fromAccountName: fromAccountName,
+            currencyId: currencyId,
+            currencyCode: currencyCode,
+            amount: amount,
+            rateToBase: rateToBase,
+            rateToLocal: rateToLocal,
+            referenceNo: referenceNo,
+            remarks: remarks,
+            status: status,
+            isDeleted: isDeleted,
+            cachedAt: cachedAt,
+            rowid: rowid,
+          ),
+          withReferenceMapper: (p0) => p0
+              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .toList(),
+          prefetchHooksCallback: null,
+        ));
+}
+
+typedef $$CashTransfersCacheTableProcessedTableManager = ProcessedTableManager<
+    _$AppDatabase,
+    $CashTransfersCacheTable,
+    CashTransferCacheEntry,
+    $$CashTransfersCacheTableFilterComposer,
+    $$CashTransfersCacheTableOrderingComposer,
+    $$CashTransfersCacheTableAnnotationComposer,
+    $$CashTransfersCacheTableCreateCompanionBuilder,
+    $$CashTransfersCacheTableUpdateCompanionBuilder,
+    (
+      CashTransferCacheEntry,
+      BaseReferences<_$AppDatabase, $CashTransfersCacheTable,
+          CashTransferCacheEntry>
+    ),
+    CashTransferCacheEntry,
+    PrefetchHooks Function()>;
 
 class $AppDatabaseManager {
   final _$AppDatabase _db;
@@ -80607,4 +82031,6 @@ class $AppDatabaseManager {
   $$SerialStockStatusCacheTableTableManager get serialStockStatusCache =>
       $$SerialStockStatusCacheTableTableManager(
           _db, _db.serialStockStatusCache);
+  $$CashTransfersCacheTableTableManager get cashTransfersCache =>
+      $$CashTransfersCacheTableTableManager(_db, _db.cashTransfersCache);
 }

@@ -204,6 +204,31 @@ class PrintFieldRegistry {
     PrintFieldDef('totals.net_payable_display', 'Net Payable to Supplier (pre-formatted)'),
   ];
 
+  static const _cashTransferScalarFields = [
+    PrintFieldDef('header.doc_no', 'Transfer No'),
+    PrintFieldDef('header.doc_date', 'Transfer Date'),
+    PrintFieldDef('header.status', 'Status'),
+    PrintFieldDef('header.from_location', 'From Location'),
+    PrintFieldDef('header.to_location', 'To Location'),
+    PrintFieldDef('header.account', 'Paid From (Cash/Bank)'),
+    PrintFieldDef('header.amount_display', 'Amount with Currency (pre-formatted)'),
+    PrintFieldDef('header.reference_no', 'Reference No'),
+    PrintFieldDef('header.remarks', 'Remarks'),
+  ];
+
+  static const _cashTransferReceiptScalarFields = [
+    PrintFieldDef('header.doc_no', 'Receipt No'),
+    PrintFieldDef('header.doc_date', 'Receipt Date'),
+    PrintFieldDef('header.status', 'Status'),
+    PrintFieldDef('header.source_transfer_no', 'Against Transfer No'),
+    PrintFieldDef('header.from_location', 'From Location'),
+    PrintFieldDef('header.to_location', 'Received At'),
+    PrintFieldDef('header.account', 'Received Into (Cash/Bank)'),
+    PrintFieldDef('header.amount_display', 'Amount with Currency (pre-formatted)'),
+    PrintFieldDef('header.reference_no', 'Reference No'),
+    PrintFieldDef('header.remarks', 'Remarks'),
+  ];
+
   static const _voucherScalarFields = [
     PrintFieldDef('header.voucher_type_label', 'Voucher Type'),
     PrintFieldDef('header.voucher_no', 'Voucher No'),
@@ -618,6 +643,8 @@ class PrintFieldRegistry {
       'PURCHASE_INVOICE'        => _purchaseInvoiceScalarFields,
       'PURCHASE_RETURN'         => _purchaseReturnScalarFields,
       'EXPENSE_VOUCHER'         => _expenseVoucherScalarFields,
+      'CASH_TRANSFER'           => _cashTransferScalarFields,
+      'CASH_TRANSFER_RECEIPT'   => _cashTransferReceiptScalarFields,
       'VOUCHER'                 => _voucherScalarFields,
       'JOURNAL_VOUCHER'         => _journalVoucherScalarFields,
       'MATERIAL_REQUISITION'    => _materialRequisitionScalarFields,
@@ -718,6 +745,7 @@ class PrintFieldRegistry {
     'MATERIAL_REQUISITION', 'MATERIAL_ISSUE', 'STOCK_TRANSFER_REQUEST', 'STOCK_TRANSFER', 'STOCK_RECEIPT',
     'STOCK_ADJUSTMENT', 'OPENING_STOCK', 'STOCK_COUNT', 'STOCK_COUNT_REVIEW', 'PRICE_MASTER',
     'SALES_INVOICE', 'SALES_RETURN', 'SALES_DELIVERY', 'CASH_RECEIPT', 'EXPENSE_VOUCHER',
+    'CASH_TRANSFER', 'CASH_TRANSFER_RECEIPT',
     'POS_RECEIPT', 'POS_RETURN_RECEIPT',
   ];
 
@@ -729,6 +757,8 @@ class PrintFieldRegistry {
     'PURCHASE_INVOICE'        => 'Purchase Bill',
     'PURCHASE_RETURN'         => 'Purchase Return',
     'EXPENSE_VOUCHER'         => 'Expense Voucher',
+    'CASH_TRANSFER'           => 'Cash Transfer',
+    'CASH_TRANSFER_RECEIPT'   => 'Cash Transfer Receipt',
     'VOUCHER'                 => 'Finance Voucher',
     'JOURNAL_VOUCHER'         => 'Journal Voucher',
     'MATERIAL_REQUISITION'    => 'Material Requisition',

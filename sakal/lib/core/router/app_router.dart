@@ -99,6 +99,10 @@ import '../../features/finance/presentation/screens/contra_voucher_entry_screen.
 import '../../features/finance/presentation/screens/contra_voucher_list_screen.dart';
 import '../../features/finance/presentation/screens/expense_voucher_entry_screen.dart';
 import '../../features/finance/presentation/screens/expense_voucher_list_screen.dart';
+import '../../features/finance/presentation/screens/cash_transfer_entry_screen.dart';
+import '../../features/finance/presentation/screens/cash_transfer_list_screen.dart';
+import '../../features/finance/presentation/screens/cash_transfer_receipt_entry_screen.dart';
+import '../../features/finance/presentation/screens/cash_transfer_receipt_list_screen.dart';
 import '../../features/finance/presentation/screens/bank_statement_format_screen.dart';
 import '../../features/finance/presentation/screens/bank_accounts_screen.dart';
 import '../../features/finance/presentation/screens/bank_statement_list_screen.dart';
@@ -698,6 +702,20 @@ final appRouter = GoRouter(
               editTransNo: extra?['transNo'] as String?,
             );
           },
+        ),
+        GoRoute(path: RouteNames.cashTransferList, builder: (c, s) => const CashTransferListScreen()),
+        GoRoute(
+          path: RouteNames.cashTransferEntry,
+          builder: (c, s) => CashTransferEntryScreen(
+            editTransferNo: (s.extra as Map<String, dynamic>?)?['transferNo'] as String?,
+          ),
+        ),
+        GoRoute(path: RouteNames.cashTransferReceiptList, builder: (c, s) => const CashTransferReceiptListScreen()),
+        GoRoute(
+          path: RouteNames.cashTransferReceiptEntry,
+          builder: (c, s) => CashTransferReceiptEntryScreen(
+            editReceiptNo: (s.extra as Map<String, dynamic>?)?['receiptNo'] as String?,
+          ),
         ),
         GoRoute(
           path: RouteNames.report,

@@ -125,6 +125,10 @@ class RouteNames {
   static const String contraVoucherEntry = '/finance/contra-entry';
   static const String expenseVoucherList  = '/finance/expense-vouchers';
   static const String expenseVoucherEntry = '/finance/expense-voucher-entry';
+  static const String cashTransferList    = '/finance/cash-transfers';
+  static const String cashTransferEntry   = '/finance/cash-transfer-entry';
+  static const String cashTransferReceiptList  = '/finance/cash-transfer-receipts';
+  static const String cashTransferReceiptEntry = '/finance/cash-transfer-receipt-entry';
   static const String bankStatementFormats = '/finance/bank-statement-formats';
   static const String bankAccounts         = '/finance/bank-accounts';
   static const String bankStatements       = '/finance/bank-statements';
