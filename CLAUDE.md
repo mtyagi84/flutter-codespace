@@ -122,6 +122,12 @@ INTER_ENTITY
     supplier_account_id  — payable   (CR when this group sells TO others)
 ```
 
+`ric_companies.inter_entity_transfer_posting` (migration 242, INTER_ENTITY companies only): `INVOICE` (default,
+behaviour above) or `STOCK_ONLY` — cross-group transfers then post like same-group ones (stock-in-transit at cost,
+no Sales/COGS), so a company-wide P&L needs no elimination while each group keeps its own P&L. Decided once in
+`fn_approve_stock_transfer` and stamped on the transfer as `posting_mode`; the Receipt follows the stamp. Locked in
+the Company screen together with `inter_location_model`.
+
 **CRITICAL rules for all transaction screens:**
 - NEVER restrict any location from doing any external transaction (PO, Sales Invoice, GRN etc.)
 - Groups ONLY determine how internal movements between the company's OWN locations are treated

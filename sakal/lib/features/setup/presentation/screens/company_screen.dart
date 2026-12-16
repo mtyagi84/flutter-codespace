@@ -84,6 +84,8 @@ class _CompanyScreenState extends ConsumerState<CompanyScreen>
 
   // Inter-location model
   String _interLocationModel = 'SIMPLE';
+  // INVOICE = cross-entity transfers post Sales+COGS; STOCK_ONLY = stock moves only (migration 242).
+  String _interEntityTransferPosting = 'INVOICE';
   bool   _hasTransactions     = false; // true = model is locked
 
   // Quantity entry mode (Pack + Loose on PO/GRN/Sales/Transfer line entry)
@@ -251,6 +253,7 @@ class _CompanyScreenState extends ConsumerState<CompanyScreen>
     _enableBarcode    = d['enable_barcode']     as bool? ?? false;
     _enablePartNumber = d['enable_part_number'] as bool? ?? false;
     _interLocationModel = d['inter_location_model'] as String? ?? 'SIMPLE';
+    _interEntityTransferPosting = d['inter_entity_transfer_posting'] as String? ?? 'INVOICE';
     _qtyEntryMode        = d['qty_entry_mode']        as String? ?? 'PACK_AND_LOOSE';
     _numberFormat        = d['number_format']         as String? ?? 'INTERNATIONAL';
     _quickInvoiceDispatchStock = d['quick_invoice_dispatch_stock'] as bool? ?? true;
@@ -324,6 +327,7 @@ class _CompanyScreenState extends ConsumerState<CompanyScreen>
           if (!_hasProducts) 'enable_barcode':     _enableBarcode,
           if (!_hasProducts) 'enable_part_number': _enablePartNumber,
           if (!_hasTransactions) 'inter_location_model': _interLocationModel,
+          if (!_hasTransactions) 'inter_entity_transfer_posting': _interEntityTransferPosting,
           'qty_entry_mode':     _qtyEntryMode,
           'number_format':      _numberFormat,
           'quick_invoice_dispatch_stock': _quickInvoiceDispatchStock,
@@ -808,7 +812,8 @@ class _CompanyScreenState extends ConsumerState<CompanyScreen>
             ),
           ),
         _buildInterLocationOption(
-          value: 'SIMPLE',
+          selected: _interLocationModel == 'SIMPLE',
+          onSelect: () => setState(() => _interLocationModel = 'SIMPLE'),
           title: 'Simple',
           description: 'All locations share one Profit & Loss and Balance Sheet. '
               'Internal stock movements are pure transfers — no financial posting. '
@@ -816,25 +821,44 @@ class _CompanyScreenState extends ConsumerState<CompanyScreen>
         ),
         const SizedBox(height: 12),
         _buildInterLocationOption(
-          value: 'INTER_ENTITY',
+          selected: _interLocationModel == 'INTER_ENTITY',
+          onSelect: () => setState(() => _interLocationModel = 'INTER_ENTITY'),
           title: 'Independent Entities',
-          description: 'Each location group is its own entity with its own P&L and Balance Sheet. '
-              'Stock moved between different groups is posted as an inter-entity invoice.',
+          description: 'Each location group is its own entity with its own P&L and Balance Sheet.',
         ),
+        if (_interLocationModel == 'INTER_ENTITY') ...[
+          const SizedBox(height: 16),
+          const Text('Stock transfers between entities',
+              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: AppColors.textPrimary)),
+          const SizedBox(height: 8),
+          _buildInterLocationOption(
+            selected: _interEntityTransferPosting == 'INVOICE',
+            onSelect: () => setState(() => _interEntityTransferPosting = 'INVOICE'),
+            title: 'Post as an inter-entity sale',
+            description: 'The sending entity books Sales and Cost of Sales at the transfer price; '
+                'the receiving entity books a payable to it.',
+          ),
+          const SizedBox(height: 8),
+          _buildInterLocationOption(
+            selected: _interEntityTransferPosting == 'STOCK_ONLY',
+            onSelect: () => setState(() => _interEntityTransferPosting = 'STOCK_ONLY'),
+            title: 'Move stock only',
+            description: 'Stock moves at cost with no sale. Each entity still has its own P&L, '
+                'and the company-wide P&L adds up without double-counting.',
+          ),
+        ],
       ],
     );
   }
 
   Widget _buildInterLocationOption({
-    required String value,
+    required bool selected,
+    required VoidCallback onSelect,
     required String title,
     required String description,
   }) {
-    final selected = _interLocationModel == value;
     return InkWell(
-      onTap: _hasTransactions
-          ? null
-          : () => setState(() => _interLocationModel = value),
+      onTap: _hasTransactions ? null : onSelect,
       borderRadius: BorderRadius.circular(8),
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),

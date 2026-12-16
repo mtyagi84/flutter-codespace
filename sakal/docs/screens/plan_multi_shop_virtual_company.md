@@ -1,6 +1,7 @@
 Status: Approved 2026-12-14; all open questions resolved 2026-12-15. Build step 1 (data isolation) implemented
 2026-12-16 — migration 241 applied to the dev DB, 24/24 pgTAP + 9/9 browser/API e2e (`e2e/loc_isolation_e2e.js`).
-Steps 2–6 not started.
+Step 2 (transfer posting toggle) implemented 2026-12-16 — migration 242 applied to dev, 8/8 pgTAP, existing
+transfer suite 24/24, Company screen checked in the browser. Steps 3–6 not started.
 
 # New Client Requirement: Multi-Shop "Virtual Company" Architecture
 
