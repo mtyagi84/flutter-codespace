@@ -328,6 +328,24 @@ abstract class SalesInvoiceRepository {
     required List<Map<String, dynamic>> invoices,
     required String userId,
     bool approve = true,
+    bool enforceCostCheck = true,
+    bool creditInvoiceScreen = false,
+  });
+
+  /// Approves every DRAFT invoice of one split sale together (migration 247).
+  Future<List<Map<String, dynamic>>> approveSplit({
+    required String clientId,
+    required String companyId,
+    required String splitGroupId,
+    required String approvedBy,
+  });
+
+  /// The invoices of one split sale: invoice_no, invoice_date, status and
+  /// currency code, in invoice-number order.
+  Future<List<Map<String, dynamic>>> getSplitInvoices({
+    required String clientId,
+    required String companyId,
+    required String splitGroupId,
   });
 
   /// Caches an invoice locally for offline read-back/print. Called after

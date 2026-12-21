@@ -63,6 +63,12 @@ class _InvoiceLineRow {
   String? taxGroupName;
   final TextEditingController remarksCtrl = TextEditingController();
 
+  // Product Master "Always Invoice In" (migration 246). When it differs from
+  // the invoice currency the line goes on a second invoice, priced and
+  // totalled in this currency.
+  String? forcedCurrencyId;
+  String? forcedCurrencyCode;
+
   // Keyboard-only entry chaining: Enter on Disc% moves focus here; the (+)
   // button itself requests focus onto the NEXT row's productFocusNode once
   // that row exists.
@@ -358,6 +364,20 @@ class _CreditSalesInvoiceEntryScreenState extends ConsumerState<CreditSalesInvoi
 
   double _grossTotal = 0, _discountTotal = 0, _taxTotal = 0, _grandTotal = 0;
 
+  // Forced-currency split (migrations 246/247). _grossTotal.._grandTotal
+  // above cover only the invoice-currency invoice once a split exists.
+  String? _splitCurrencyId;
+  String? _splitCurrencyCode;
+  double _splitRateToBase = 1, _splitRateToLocal = 1;
+  double _splitGross = 0, _splitDiscount = 0, _splitTax = 0, _splitGrand = 0;
+  /// Share of header charges carried by the split invoice, by item value.
+  double _splitChargeFraction = 0;
+  /// Split-currency amount x this = invoice-currency amount.
+  double _splitToMain = 1;
+  /// Set when the loaded invoice belongs to a split sale.
+  String? _splitGroupId;
+  List<Map<String, dynamic>> _splitInvoices = const [];
+
   @override
   void initState() {
     super.initState();
@@ -652,6 +672,11 @@ class _CreditSalesInvoiceEntryScreenState extends ConsumerState<CreditSalesInvoi
     if (_dispatchStock && _lines.any((l) => l.isBatchTracked || l.isSerialTracked)) {
       await _restoreBatchSerialAllocations(ds, session);
     }
+
+    _splitGroupId = header['split_group_id'] as String?;
+    _splitInvoices = _splitGroupId == null
+        ? const []
+        : await ds.getSplitInvoices(clientId: session.clientId, companyId: session.companyId, splitGroupId: _splitGroupId!);
 
     if (mounted) setState(() { _loading = false; });
     if (_status == 'APPROVED') unawaited(_loadPostedVoucherLines(ds, session));
@@ -1092,6 +1117,10 @@ class _CreditSalesInvoiceEntryScreenState extends ConsumerState<CreditSalesInvoi
   Future<void> _onProductSelected(_InvoiceLineRow row, Map<String, dynamic> product) async {
     final ds = ref.read(salesInvoiceRepositoryProvider);
     final session = ref.read(sessionProvider)!;
+    if (!await _applyForcedCurrency(row, product['force_invoice_currency_id'] as String?)) {
+      if (mounted) setState(() {});
+      return;
+    }
     row.productId = product['id'] as String;
     row.productDisplay = '[${product['product_code']}] ${product['product_name']}';
     row.trackingType = product['tracking_type'] as String? ?? 'NONE';
@@ -1110,12 +1139,67 @@ class _CreditSalesInvoiceEntryScreenState extends ConsumerState<CreditSalesInvoi
     }
   }
 
+  bool _isSplitLine(_InvoiceLineRow l) =>
+      _invoiceMode == 'DIRECT' && l.forcedCurrencyId != null && l.forcedCurrencyId != _invoiceCurrencyId;
+
+  bool get _hasSplit => _lines.any((l) => l.productId != null && _isSplitLine(l));
+
+  /// Products flagged "Always Invoice In" go on their own invoice when that
+  /// currency differs from this invoice's. Direct mode only, one such
+  /// currency per invoice, and only on a new invoice (a saved draft is one).
+  Future<bool> _applyForcedCurrency(_InvoiceLineRow row, String? forcedId) async {
+    row.forcedCurrencyId = null;
+    row.forcedCurrencyCode = null;
+    if (forcedId == null || _invoiceMode != 'DIRECT') return true;
+    final currencies = await ref.read(currenciesProvider.future);
+    final code = currencies.firstWhere((c) => c['id'] == forcedId, orElse: () => const {})['currency_id'] as String?;
+    if (code == null) return true;
+    if (forcedId != _invoiceCurrencyId) {
+      final otherSplit = _lines.any((l) => l != row && l.productId != null && _isSplitLine(l) && l.forcedCurrencyId != forcedId);
+      if (otherSplit) {
+        _showSnack('This invoice already has items that must be invoiced in $_splitCurrencyCode. Bill the $code items on a separate invoice.',
+            color: AppColors.negative);
+        return false;
+      }
+      if (_invoiceNo != null) {
+        _showSnack('This item must be invoiced in $code. A saved draft cannot be split — bill it on a new invoice.', color: AppColors.negative);
+        return false;
+      }
+      if (_splitCurrencyId != forcedId) await _resolveSplitRates(forcedId, code);
+    }
+    row.forcedCurrencyId = forcedId;
+    row.forcedCurrencyCode = code;
+    return true;
+  }
+
+  Future<void> _resolveSplitRates(String currencyId, String code) async {
+    final session = ref.read(sessionProvider)!;
+    final ds = ref.read(salesInvoiceRepositoryProvider);
+    if (_baseCurrency.isEmpty) _baseCurrency = await ref.read(baseCurrencyProvider.future);
+    if (_localCurrency.isEmpty) _localCurrency = await ref.read(localCurrencyProvider.future);
+    Future<double?> rateTo(String to) async => code == to
+        ? 1
+        : await ds.getExchangeRate(
+            companyId: session.companyId, locationId: _locationId ?? '', fromCurrency: code,
+            toCurrency: to, rateDate: _fmtDate(_invoiceDate),
+          );
+    final toBase = await rateTo(_baseCurrency);
+    final toLocal = await rateTo(_localCurrency);
+    _splitCurrencyId = currencyId;
+    _splitCurrencyCode = code;
+    _splitRateToBase = toBase ?? 0;
+    _splitRateToLocal = toLocal ?? 0;
+    if (toBase == null || toLocal == null) {
+      _showSnack('No exchange rate found for $code — set one up before saving this invoice.', color: Colors.orange);
+    }
+  }
+
   Future<void> _resolvePrice(_InvoiceLineRow row, dynamic ds, dynamic session) async {
     if (row.productId == null || row.uomId == null || _customerId == null || _invoiceCurrencyCode == null) return;
     final price = await ds.getActivePrice(
       clientId: session.clientId, companyId: session.companyId, locationId: _locationId ?? '',
       productId: row.productId!, uomId: row.uomId!, customerId: _customerId!,
-      asOfDate: _fmtDate(_invoiceDate), currencyCode: _invoiceCurrencyCode!,
+      asOfDate: _fmtDate(_invoiceDate), currencyCode: row.forcedCurrencyCode ?? _invoiceCurrencyCode!,
     );
     // The cashier may have already typed their own rate while this lookup
     // was in flight (the Rate field is editable pre-resolution whenever
@@ -1338,7 +1422,7 @@ class _CreditSalesInvoiceEntryScreenState extends ConsumerState<CreditSalesInvoi
   // ── Computed totals ──────────────────────────────────────────────────────
 
   void _recompute() {
-    double subtotalBeforeCharges = 0;
+    double mainSubtotal = 0, splitSubtotal = 0;
     for (final l in _lines) {
       l.baseQty = _isAgainstSource ? (double.tryParse(l.qtyPackCtrl.text) ?? 0) : (double.tryParse(l.qtyPackCtrl.text) ?? 0) * l.uomConversionFactor + (double.tryParse(l.qtyLooseCtrl.text) ?? 0);
       final rate = double.tryParse(l.rateCtrl.text) ?? 0;
@@ -1349,8 +1433,14 @@ class _CreditSalesInvoiceEntryScreenState extends ConsumerState<CreditSalesInvoi
       final ratePct = l.taxGroupId != null ? (_taxGroupRatePct[l.taxGroupId] ?? 0) : 0;
       l.taxAmount = l.taxableAmount * ratePct / 100;
       l.finalAmount = l.taxableAmount + l.taxAmount;
-      subtotalBeforeCharges += l.taxableAmount;
+      if (_isSplitLine(l)) { splitSubtotal += l.taxableAmount; } else { mainSubtotal += l.taxableAmount; }
     }
+    // Header charges are entered in the invoice currency and spread over both
+    // invoices by item value; split lines are converted through base.
+    final mainRateToBase = double.tryParse(_rateToBaseCtrl.text) ?? 1;
+    _splitToMain = splitSubtotal > 0 && mainRateToBase > 0 && _splitRateToBase > 0 ? _splitRateToBase / mainRateToBase : 1;
+    final subtotalBeforeCharges = mainSubtotal + splitSubtotal * _splitToMain;
+    _splitChargeFraction = subtotalBeforeCharges > 0 ? splitSubtotal * _splitToMain / subtotalBeforeCharges : 0;
     // AGAINST_QUOTATION/AGAINST_ORDER: _charges is a read-only display of
     // what the server will copy verbatim from the source document — still
     // recomputed the same way so the on-screen total matches what posts.
@@ -1369,10 +1459,18 @@ class _CreditSalesInvoiceEntryScreenState extends ConsumerState<CreditSalesInvoi
       l.chargeAmount = share;
       l.landedAmount = l.finalAmount + l.chargeAmount;
     }
-    _grossTotal = _lines.fold(0.0, (s, l) => s + l.grossAmount);
-    _discountTotal = _lines.fold(0.0, (s, l) => s + l.discountAmount);
-    _taxTotal = _lines.fold(0.0, (s, l) => s + l.taxAmount);
-    _grandTotal = _lines.fold(0.0, (s, l) => s + l.finalAmount) + _chargesTotal + _chargeTaxTotal;
+    final mainLines = _lines.where((l) => !_isSplitLine(l));
+    final splitLines = _lines.where(_isSplitLine);
+    final mainShare = 1 - _splitChargeFraction;
+    _grossTotal = mainLines.fold(0.0, (s, l) => s + l.grossAmount);
+    _discountTotal = mainLines.fold(0.0, (s, l) => s + l.discountAmount);
+    _taxTotal = mainLines.fold(0.0, (s, l) => s + l.taxAmount);
+    _grandTotal = mainLines.fold(0.0, (s, l) => s + l.finalAmount) + (_chargesTotal + _chargeTaxTotal) * mainShare;
+    _splitGross = splitLines.fold(0.0, (s, l) => s + l.grossAmount);
+    _splitDiscount = splitLines.fold(0.0, (s, l) => s + l.discountAmount);
+    _splitTax = splitLines.fold(0.0, (s, l) => s + l.taxAmount);
+    _splitGrand = splitLines.fold(0.0, (s, l) => s + l.finalAmount) +
+        (_chargesTotal + _chargeTaxTotal) * _splitChargeFraction / _splitToMain;
   }
 
   double get _chargesTotal   => _charges.fold(0.0, (s, c) => s + (c.nature == 'DEDUCT' ? -c.amount : c.amount));
@@ -1498,10 +1596,25 @@ class _CreditSalesInvoiceEntryScreenState extends ConsumerState<CreditSalesInvoi
     // happens later via the Payment/Receipt Voucher screen, against this
     // invoice's own posted bill).
 
+    final hasSplit = _hasSplit;
+    if (hasSplit) {
+      if (_invoiceNo != null) {
+        _showSnack('A saved draft cannot be split — bill the $_splitCurrencyCode items on a new invoice.', color: AppColors.negative);
+        return false;
+      }
+      if (_splitRateToBase <= 0 || _splitRateToLocal <= 0) {
+        _showSnack('No exchange rate found for $_splitCurrencyCode — set one up before saving this invoice.', color: AppColors.negative);
+        return false;
+      }
+    }
+
     setState(() { _saving = true; _actionError = null; });
     final session = ref.read(sessionProvider)!;
     try {
-      final header = {
+      final mainRateToBase = double.tryParse(_rateToBaseCtrl.text) ?? 1;
+      final mainRateToLocal = double.tryParse(_rateToLocalCtrl.text) ?? 1;
+      final mainShare = 1 - _splitChargeFraction;
+      final mainHeader = <String, dynamic>{
         'client_id': session.clientId,
         'company_id': session.companyId,
         'location_id': _locationId,
@@ -1516,17 +1629,31 @@ class _CreditSalesInvoiceEntryScreenState extends ConsumerState<CreditSalesInvoi
         'customer_id': _customerId,
         'sales_person_id': _salesPersonId,
         'invoice_currency_id': _invoiceCurrencyId,
-        'rate_to_base': double.tryParse(_rateToBaseCtrl.text) ?? 1,
-        'rate_to_local': double.tryParse(_rateToLocalCtrl.text) ?? 1,
+        'rate_to_base': mainRateToBase,
+        'rate_to_local': mainRateToLocal,
         'discount_percent': double.tryParse(_headerDiscountPctCtrl.text) ?? 0,
         'gross_amount': _grossTotal,
         'discount_amount': _discountTotal,
-        'charges_amount': _chargesTotal,
-        'tax_amount': _taxTotal + _chargeTaxTotal,
+        'charges_amount': _chargesTotal * mainShare,
+        'tax_amount': _taxTotal + _chargeTaxTotal * mainShare,
         'grand_total': _grandTotal,
         'remarks': _remarksCtrl.text.trim(),
       };
-      final lines = validLines.asMap().entries.map((e) => {
+      final splitShare = _splitChargeFraction / _splitToMain;
+      final splitHeader = <String, dynamic>{
+        ...mainHeader,
+        'invoice_currency_id': _splitCurrencyId,
+        'rate_to_base': _splitRateToBase,
+        'rate_to_local': _splitRateToLocal,
+        'gross_amount': _splitGross,
+        'discount_amount': _splitDiscount,
+        'charges_amount': _chargesTotal * splitShare,
+        'tax_amount': _splitTax + _chargeTaxTotal * splitShare,
+        'grand_total': _splitGrand,
+      };
+
+      List<Map<String, dynamic>> buildLines(List<_InvoiceLineRow> rows, double rateToBase, double rateToLocal) =>
+          rows.asMap().entries.map((e) => <String, dynamic>{
         'serial_no': e.key + 1,
         'product_id': e.value.productId,
         'item_description': e.value.descCtrl.text.trim(),
@@ -1545,13 +1672,16 @@ class _CreditSalesInvoiceEntryScreenState extends ConsumerState<CreditSalesInvoi
         'tax_group_id': e.value.taxGroupId,
         'tax_amount': e.value.taxAmount,
         'final_amount': e.value.finalAmount,
-        'base_amount': e.value.finalAmount * (double.tryParse(_rateToBaseCtrl.text) ?? 1),
-        'local_amount': e.value.finalAmount * (double.tryParse(_rateToLocalCtrl.text) ?? 1),
+        'base_amount': e.value.finalAmount * rateToBase,
+        'local_amount': e.value.finalAmount * rateToLocal,
         'charge_amount': e.value.chargeAmount,
         'landed_amount': e.value.landedAmount,
         'remarks': e.value.remarksCtrl.text.trim(),
       }).toList();
-      final charges = _charges.where((c) => c.chargeId != null).toList().asMap().entries.map((e) => {
+      // share = this invoice's part of each header charge, already in its
+      // own currency (1 when there is no split).
+      List<Map<String, dynamic>> buildCharges(double share) =>
+          _charges.where((c) => c.chargeId != null).toList().asMap().entries.map((e) => <String, dynamic>{
         'serial_no':          e.key + 1,
         'charge_id':          e.value.chargeId,
         'charge_name':        e.value.chargeName,
@@ -1561,28 +1691,90 @@ class _CreditSalesInvoiceEntryScreenState extends ConsumerState<CreditSalesInvoi
         'gl_account_id':      e.value.glAccountId,
         'amount_or_percent':  e.value.amountOrPercent,
         'percent':            e.value.amountOrPercent == 'PERCENT' ? e.value.value : null,
-        'amount':             e.value.amount,
-        'tax_amount':         e.value.taxAmount,
+        'amount':             e.value.amount * share,
+        'tax_amount':         e.value.taxAmount * share,
         'allocation_factor':  e.value.allocationFactor,
       }).toList();
-
-      final batches = <Map<String, dynamic>>[];
-      final serials = <Map<String, dynamic>>[];
-      for (final e in validLines.asMap().entries) {
-        final lineSerial = e.key + 1;
-        final row = e.value;
-        if (row.isBatchTracked) {
-          for (final b in row.batchCandidates.where((b) => b.allocatedQty > 0)) {
-            batches.add({'line_serial': lineSerial, 'batch_no': b.batchNo, 'expiry_date': b.expiryDate, 'qty_pack': b.allocatedQty, 'qty_loose': 0, 'base_qty': b.allocatedQty});
-          }
-        } else if (row.isSerialTracked) {
-          for (final s in row.serialCandidates.where((s) => s.selected)) {
-            serials.add({'line_serial': lineSerial, 'serial_no': s.serialNo});
+      List<List<Map<String, dynamic>>> buildTracking(List<_InvoiceLineRow> rows) {
+        final batches = <Map<String, dynamic>>[];
+        final serials = <Map<String, dynamic>>[];
+        for (final e in rows.asMap().entries) {
+          final lineSerial = e.key + 1;
+          final row = e.value;
+          if (row.isBatchTracked) {
+            for (final b in row.batchCandidates.where((b) => b.allocatedQty > 0)) {
+              batches.add({'line_serial': lineSerial, 'batch_no': b.batchNo, 'expiry_date': b.expiryDate, 'qty_pack': b.allocatedQty, 'qty_loose': 0, 'base_qty': b.allocatedQty});
+            }
+          } else if (row.isSerialTracked) {
+            for (final s in row.serialCandidates.where((s) => s.selected)) {
+              serials.add({'line_serial': lineSerial, 'serial_no': s.serialNo});
+            }
           }
         }
+        return [batches, serials];
+      }
+      Map<String, dynamic> buildInvoice(int i, List<_InvoiceLineRow> rows) {
+        final split = i == 1;
+        final tracking = buildTracking(rows);
+        return {
+          'header': split ? splitHeader : mainHeader,
+          'lines': split ? buildLines(rows, _splitRateToBase, _splitRateToLocal) : buildLines(rows, mainRateToBase, mainRateToLocal),
+          'charges': buildCharges(split ? splitShare : mainShare),
+          'batches': tracking[0],
+          'serials': tracking[1],
+        };
       }
 
+      final mainRows = validLines.where((l) => !_isSplitLine(l)).toList();
+      final splitRows = validLines.where(_isSplitLine).toList();
+      final invoices = [
+        if (mainRows.isNotEmpty) buildInvoice(0, mainRows),
+        if (splitRows.isNotEmpty) buildInvoice(1, splitRows),
+      ];
       final ds = ref.read(salesInvoiceRepositoryProvider);
+
+      if (invoices.length > 1) {
+        if (session.offlineMode) {
+          final localId = generateLocalId();
+          await ref.read(syncEngineProvider).enqueue(
+            documentType: 'SALES_INVOICE_SPLIT',
+            documentId: localId,
+            endpoint: '/rpc/fn_save_split_sales_invoices',
+            payload: {
+              'p_invoices': invoices, 'p_user_id': session.userId, 'p_approve': false,
+              'p_enforce_cost_check': false, 'p_credit_invoice_screen': true,
+            },
+          );
+          for (var i = 0; i < invoices.length; i++) {
+            await ds.cacheInvoiceLocally(
+              effectiveInvoiceNo: '$localId-${i + 1}',
+              header: invoices[i]['header'] as Map<String, dynamic>,
+              lines: invoices[i]['lines'] as List<Map<String, dynamic>>,
+            );
+          }
+          if (mounted) {
+            setState(() { _invoiceNo = '$localId-1'; _status = 'DRAFT'; _saving = false; });
+            _showSnack('Saved offline as two invoices ($localId-1, $localId-2) — they sync when online, then wait for approval.',
+                color: AppColors.secondary);
+          }
+          return true;
+        }
+        final saved = await ds.saveSplit(invoices: invoices, userId: session.userId, approve: false, creditInvoiceScreen: true);
+        await _loadExisting(saved.first['invoice_no'] as String, saved.first['invoice_date'] as String?);
+        if (mounted) {
+          setState(() => _saving = false);
+          _showSnack('Saved as two draft invoices, ${saved.map((e) => e['invoice_no']).join(' and ')}. Approve posts both.',
+              color: AppColors.positive);
+        }
+        return true;
+      }
+
+      final inv = invoices.single;
+      final header = inv['header'] as Map<String, dynamic>;
+      final lines = inv['lines'] as List<Map<String, dynamic>>;
+      final charges = inv['charges'] as List<Map<String, dynamic>>;
+      final batches = inv['batches'] as List<Map<String, dynamic>>;
+      final serials = inv['serials'] as List<Map<String, dynamic>>;
       if (session.offlineMode) {
         if (_isAgainstSource) throw StateError('Against-Quotation/Order invoices require an online connection.');
         final localId = generateLocalId();
@@ -1637,7 +1829,21 @@ class _CreditSalesInvoiceEntryScreenState extends ConsumerState<CreditSalesInvoi
     setState(() { _approving = true; _actionError = null; });
     final session = ref.read(sessionProvider)!;
     try {
-      await ref.read(salesInvoiceRepositoryProvider).approve(
+      final ds = ref.read(salesInvoiceRepositoryProvider);
+      // A split sale's drafts post together (migration 247) — both or neither.
+      if (_splitGroupId != null && _splitInvoices.length > 1) {
+        final approved = await ds.approveSplit(
+          clientId: session.clientId, companyId: session.companyId,
+          splitGroupId: _splitGroupId!, approvedBy: session.userId,
+        );
+        await _loadExisting(_invoiceNo!, _fmtDate(_invoiceDate));
+        if (mounted) {
+          setState(() => _approving = false);
+          _showSnack('Credit Sales Invoices ${approved.map((e) => e['invoice_no']).join(' and ')} approved.', color: AppColors.positive);
+        }
+        return true;
+      }
+      await ds.approve(
         clientId: session.clientId, companyId: session.companyId,
         invoiceNo: _invoiceNo!, invoiceDate: _fmtDate(_invoiceDate), approvedBy: session.userId,
       );
@@ -1743,8 +1949,8 @@ class _CreditSalesInvoiceEntryScreenState extends ConsumerState<CreditSalesInvoi
       'totals': {
         'gross_amount': _grossTotal,
         'discount_amount': _discountTotal,
-        'charges_amount': _chargesTotal,
-        'tax_amount': _taxTotal + _chargeTaxTotal,
+        'charges_amount': _chargesTotal * (1 - _splitChargeFraction),
+        'tax_amount': _taxTotal + _chargeTaxTotal * (1 - _splitChargeFraction),
         'grand_total': _grandTotal,
       },
       // Not rendered by this document's own default receipt template
@@ -1939,6 +2145,7 @@ class _CreditSalesInvoiceEntryScreenState extends ConsumerState<CreditSalesInvoi
                       sliver: SliverToBoxAdapter(
                         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                           const SizedBox(height: 4),
+                          if (_hasSplit || _splitInvoices.length > 1) ...[_buildSplitBanner(), const SizedBox(height: 12)],
                           _buildChargesCard(locked, isMobile),
                           const SizedBox(height: 16),
                           if (_collectCash) ...[_buildPaymentCard(locked, isMobile), const SizedBox(height: 16)],
@@ -2324,7 +2531,10 @@ class _CreditSalesInvoiceEntryScreenState extends ConsumerState<CreditSalesInvoi
           onFieldSubmitted: (_) => row.addButtonFocusNode.requestFocus()),
     );
     final taxField = SakalFieldCard.readOnly(label: 'Tax', value: row.taxGroupName ?? '—', showLabel: isMobile);
-    final amountField = SakalFieldCard.readOnly(label: 'Amount', value: AppNumberFormat.amount(row.finalAmount, numberFormat), numeric: true, showLabel: isMobile);
+    final amountField = SakalFieldCard.readOnly(
+        label: 'Amount',
+        value: '${_isSplitLine(row) ? '${row.forcedCurrencyCode} ' : ''}${AppNumberFormat.amount(row.finalAmount, numberFormat)}',
+        numeric: true, showLabel: isMobile);
 
     final showActions = !locked && !_isAgainstSource;
     final overrideVisible = !locked && !_isAgainstSource && !row.priceResolved && _canOverridePrice;
@@ -2597,15 +2807,65 @@ class _CreditSalesInvoiceEntryScreenState extends ConsumerState<CreditSalesInvoi
   // yet), since a solid-color card is the one place a preset swap is most
   // visually obvious.
   Widget _buildTotalsCard() {
-    return SakalFinancialSummaryCard(
+    final mainShare = 1 - _splitChargeFraction;
+    final main = SakalFinancialSummaryCard(
+      eyebrow: _hasSplit ? 'INVOICE 1 · ${_invoiceCurrencyCode ?? ''}' : 'FINANCIAL SUMMARY',
       currencyCode: _invoiceCurrencyCode ?? '',
       total: _grandTotal,
       rows: [
         SakalSummaryRow(label: 'Subtotal', value: _grossTotal),
         SakalSummaryRow(label: 'Discount', value: -_discountTotal, isNegative: true),
-        SakalSummaryRow(label: 'Tax', value: _taxTotal + _chargeTaxTotal),
-        SakalSummaryRow(label: 'Charges', value: _chargesTotal),
+        SakalSummaryRow(label: 'Tax', value: _taxTotal + _chargeTaxTotal * mainShare),
+        SakalSummaryRow(label: 'Charges', value: _chargesTotal * mainShare),
       ],
+    );
+    if (!_hasSplit) return main;
+    final splitShare = _splitChargeFraction / _splitToMain;
+    final split = SakalFinancialSummaryCard(
+      eyebrow: 'INVOICE 2 · ${_splitCurrencyCode ?? ''}',
+      currencyCode: _splitCurrencyCode ?? '',
+      total: _splitGrand,
+      rows: [
+        SakalSummaryRow(label: 'Subtotal', value: _splitGross),
+        SakalSummaryRow(label: 'Discount', value: -_splitDiscount, isNegative: true),
+        SakalSummaryRow(label: 'Tax', value: _splitTax + _chargeTaxTotal * splitShare),
+        SakalSummaryRow(label: 'Charges', value: _chargesTotal * splitShare),
+      ],
+    );
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [main, const SizedBox(height: 12), split]);
+  }
+
+  /// Before saving: tells the user this invoice will be saved as two and
+  /// which items go on the forced-currency one. After saving: names the
+  /// other invoice(s) of the split sale.
+  Widget _buildSplitBanner() {
+    final String text;
+    if (_hasSplit) {
+      final items = _lines.where((l) => l.productId != null && _isSplitLine(l)).toList();
+      final names = items.map((l) => l.productDisplay.contains('] ') ? l.productDisplay.split('] ').last : l.productDisplay).join(', ');
+      text = 'This will be saved as two invoices. ${items.length} item${items.length == 1 ? '' : 's'} must be invoiced in '
+          '$_splitCurrencyCode ($names); the rest stay in ${_invoiceCurrencyCode ?? ''}. Header charges are shared by item value.';
+    } else {
+      final others = _splitInvoices.where((e) => e['invoice_no'] != _invoiceNo).map((e) {
+        final ccy = (e['currency'] as Map<String, dynamic>?)?['currency_id'] ?? '';
+        return '${e['invoice_no']} ($ccy, ${e['status']})';
+      }).join(', ');
+      text = _status == 'DRAFT'
+          ? 'Part of a split sale with $others. Approve posts all of them together.'
+          : 'Part of a split sale with $others.';
+    }
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: AppColors.secondary.withValues(alpha: 0.10),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: AppColors.secondary.withValues(alpha: 0.5)),
+      ),
+      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        const Icon(Icons.call_split, size: 20, color: AppColors.secondary),
+        const SizedBox(width: 10),
+        Expanded(child: Text(text, style: const TextStyle(fontSize: 13, color: AppColors.textPrimary))),
+      ]),
     );
   }
 

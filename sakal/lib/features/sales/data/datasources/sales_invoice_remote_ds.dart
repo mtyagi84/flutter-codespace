@@ -1058,11 +1058,45 @@ class SalesInvoiceRemoteDs {
     required List<Map<String, dynamic>> invoices,
     required String userId,
     bool approve = true,
+    bool enforceCostCheck = true,
+    bool creditInvoiceScreen = false,
   }) async {
     final res = await _dio.post('/rpc/fn_save_split_sales_invoices', data: {
-      'p_invoices': invoices,
-      'p_user_id':  userId,
-      'p_approve':  approve,
+      'p_invoices':              invoices,
+      'p_user_id':               userId,
+      'p_approve':               approve,
+      'p_enforce_cost_check':    enforceCostCheck,
+      'p_credit_invoice_screen': creditInvoiceScreen,
+    });
+    return (res.data as List).cast<Map<String, dynamic>>();
+  }
+
+  Future<List<Map<String, dynamic>>> approveSplit({
+    required String clientId,
+    required String companyId,
+    required String splitGroupId,
+    required String approvedBy,
+  }) async {
+    final res = await _dio.post('/rpc/fn_approve_split_sales_invoices', data: {
+      'p_client_id':      clientId,
+      'p_company_id':     companyId,
+      'p_split_group_id': splitGroupId,
+      'p_approved_by':    approvedBy,
+    });
+    return (res.data as List).cast<Map<String, dynamic>>();
+  }
+
+  Future<List<Map<String, dynamic>>> getSplitInvoices({
+    required String clientId,
+    required String companyId,
+    required String splitGroupId,
+  }) async {
+    final res = await _dio.get('/rih_sales_invoices', queryParameters: {
+      'select':         'invoice_no,invoice_date,status,grand_total,currency:rim_currencies!invoice_currency_id(currency_id)',
+      'client_id':      'eq.$clientId',
+      'company_id':     'eq.$companyId',
+      'split_group_id': 'eq.$splitGroupId',
+      'order':          'invoice_no.asc',
     });
     return (res.data as List).cast<Map<String, dynamic>>();
   }

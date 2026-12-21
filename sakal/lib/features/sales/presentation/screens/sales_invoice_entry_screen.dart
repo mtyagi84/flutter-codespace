@@ -1953,7 +1953,9 @@ class _SalesInvoiceEntryScreenState extends ConsumerState<SalesInvoiceEntryScree
         documentType: 'SALES_INVOICE_SPLIT',
         documentId: localId,
         endpoint: '/rpc/fn_save_split_sales_invoices',
-        payload: {'p_invoices': invoices, 'p_user_id': session.userId, 'p_approve': false},
+        // No live database offline to check cost history against — the
+        // drafts are reviewed (and cost-checked) online at approval.
+        payload: {'p_invoices': invoices, 'p_user_id': session.userId, 'p_approve': false, 'p_enforce_cost_check': false},
       );
       for (var i = 0; i < invoices.length; i++) {
         await ds.cacheInvoiceLocally(

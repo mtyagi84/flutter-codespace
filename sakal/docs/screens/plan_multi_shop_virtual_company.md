@@ -12,7 +12,10 @@ save → bank payment → approve, BRV with reference, invoice fully settled; sc
 "Always Invoice In"; Drift v29; Quick Invoice split (banner, two totals, by-currency payment allocation, one-call
 save, offline as one queue item); Sales widget tests 101/101; e2e 3/3 (`e2e/split_invoice_e2e.js`: API pair, banner
 + two totals on screen, real Save from the screen giving CDF 10,000 paid in CDF + USD 25 paid in USD as two linked
-approved invoices). All six build steps are done. Not covered: POS and the other sales screens do not split yet.
+approved invoices). Extended to Credit Sales Invoice 2026-12-21 — migration 247 applied to dev, 5/5 pgTAP (246
+suite still 7/7): Save Draft creates two linked credit drafts, the reopened draft names its partner, and one Approve
+posts both in one transaction (`fn_approve_split_sales_invoices`); e2e 4/4 (`e2e/credit_split_invoice_e2e.js`).
+All six build steps are done. Decided 2026-12-21: POS will NOT get the split; other sales screens do not split.
 
 **Correction to Finding 4 (verified 2026-12-16 against the live fn_approve_sales_invoice):** cash in two currencies is
 NOT blended. Sales invoices already carry `collected_amount_local` and `collected_amount_base`, posted to separate
