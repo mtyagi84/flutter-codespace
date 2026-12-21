@@ -17,19 +17,24 @@ abstract class ExchangeRateRepository {
 
   Future<void> saveRates(List<Map<String, dynamic>> payload);
 
-  Future<int> replicateToAllLocations({
+  /// Every live rate for [rateDate] across all locations — lets the copy
+  /// dialog show what each location already has.
+  Future<List<ExchangeRateModel>> getRatesForDate({
     required String clientId,
     required String companyId,
-    required String fromLocationId,
     required String rateDate,
-    required String userId,
   });
 
-  Future<int> replicateToNewLocationsOnly({
+  /// Copies [fromLocationId]'s rates for [rateDate] to [toLocationIds]
+  /// (migration 250). [skipExisting] leaves a pair the target already has.
+  /// Returns {locations, written, skipped}.
+  Future<Map<String, dynamic>> copyToLocations({
     required String clientId,
     required String companyId,
     required String fromLocationId,
     required String rateDate,
+    required List<String> toLocationIds,
+    required bool skipExisting,
     required String userId,
   });
 }

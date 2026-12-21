@@ -61,37 +61,25 @@ class ExchangeRateRepositoryImpl implements ExchangeRateRepository {
   Future<void> saveRates(List<Map<String, dynamic>> payload) =>
       _remote.saveRates(payload);
 
-  // Always remote — button is hidden when offline
   @override
-  Future<int> replicateToAllLocations({
+  Future<List<ExchangeRateModel>> getRatesForDate({
     required String clientId,
     required String companyId,
-    required String fromLocationId,
     required String rateDate,
-    required String userId,
-  }) =>
-      _remote.replicateToAllLocations(
-        clientId:       clientId,
-        companyId:      companyId,
-        fromLocationId: fromLocationId,
-        rateDate:       rateDate,
-        userId:         userId,
-      );
+  }) => _remote.getRatesForDate(clientId: clientId, companyId: companyId, rateDate: rateDate);
 
-  // Always remote — button is hidden when offline
+  // Always remote — the copy action is hidden when offline
   @override
-  Future<int> replicateToNewLocationsOnly({
+  Future<Map<String, dynamic>> copyToLocations({
     required String clientId,
     required String companyId,
     required String fromLocationId,
     required String rateDate,
+    required List<String> toLocationIds,
+    required bool skipExisting,
     required String userId,
-  }) =>
-      _remote.replicateToNewLocationsOnly(
-        clientId:       clientId,
-        companyId:      companyId,
-        fromLocationId: fromLocationId,
-        rateDate:       rateDate,
-        userId:         userId,
+  }) => _remote.copyToLocations(
+        clientId: clientId, companyId: companyId, fromLocationId: fromLocationId, rateDate: rateDate,
+        toLocationIds: toLocationIds, skipExisting: skipExisting, userId: userId,
       );
 }

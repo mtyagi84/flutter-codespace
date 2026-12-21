@@ -81,6 +81,10 @@ supplier bridge accounts. Automated coverage already in place is noted per item;
       chosen (Post as an inter-entity sale / Move stock only); both lock once transactions exist
 - [ ] Location groups created with responsible user + customer/supplier bridge accounts; locations assigned to groups
 - [ ] Users: one HO user with "Access to all locations", one shop user assigned to ONE shop only
+- [ ] Exchange rates (per location!): enter the day's rate at one location, then "Copy to Locations…" (migration 250)
+      — dialog shows each location's existing rate; "Keep rates a location already has" fills only gaps; unticking it
+      overwrites; first save for a date offers the same dialog with only rate-less locations ticked. Automated:
+      pgTAP 9/9, `e2e/exchange_rate_copy_e2e.js` 3/3
 
 **Step 1 — Shop data isolation (241)** — automated: pgTAP 24/24, `e2e/loc_isolation_e2e.js` 9/9
 - [ ] Shop user sees only their own location in every location picker (transactions, reports)

@@ -1,12 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../../core/errors/error_presenter.dart';
 import '../../../../core/layout/screen_header.dart';
 import '../../../../core/models/menu_models.dart';
 import '../../../../core/providers/master_cache_providers.dart';
 import '../../../../core/providers/session_provider.dart';
 import '../../../../core/router/route_names.dart';
 import '../../../../core/theme/app_colors.dart';
+import '../../../../core/utils/app_logger.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/widgets/offline_banner.dart';
 import '../../../../core/widgets/sakal_header_action_button.dart';
@@ -113,6 +115,8 @@ class _ExchangeRateScreenState extends ConsumerState<ExchangeRateScreen>
   // the currently-loaded rows were fetched — used to decide whether a
   // successful _save() is this location's first-ever rate for that date.
   bool    _hadExistingRatesForDate = false;
+  // Add/edit rights on this screen — the copy RPC re-checks them (migration 250).
+  bool    _canCopyToLocations = false;
 
   @override
   void initState() {
@@ -276,8 +280,8 @@ class _ExchangeRateScreenState extends ConsumerState<ExchangeRateScreen>
           content: Text('Exchange rates saved.'),
           backgroundColor: AppColors.positive,
         ));
-        if (wasFirstEverForDate && _locations.length > 1) {
-          await _promptReplicateToNewLocations(session);
+        if (wasFirstEverForDate && _locations.length > 1 && _canCopyToLocations) {
+          await _openCopyDialog(afterFirstSave: true);
         }
       }
     } catch (e) {
@@ -288,102 +292,80 @@ class _ExchangeRateScreenState extends ConsumerState<ExchangeRateScreen>
     }
   }
 
-  // ── Prompt: replicate a first-ever rate to locations with none yet ────────
+  // ── Copy this date's rates to chosen locations (migration 250) ───────────
 
-  Future<void> _promptReplicateToNewLocations(UserSession session) async {
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: const Text('Replicate to Other Locations?'),
-        content: const Text(
-            'This is the first rate saved for this date. Apply the same rate to '
-            'every other location that does not already have one for this date? '
-            'Locations that already have a rate for this date will be left unchanged.'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(dialogContext, rootNavigator: true).pop(false),
-            child: const Text('No'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(dialogContext, rootNavigator: true).pop(true),
-            child: const Text('Yes, Replicate'),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true || !mounted) return;
-
-    setState(() => _replicating = true);
-    try {
-      final count = await ref.read(exchangeRateRepositoryProvider).replicateToNewLocationsOnly(
-        clientId:       session.clientId,
-        companyId:      session.companyId,
-        fromLocationId: _locationId!,
-        rateDate:       _fmt(_rateDate),
-        userId:         session.userId,
-      );
-      if (mounted) {
-        setState(() => _replicating = false);
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text('Rate applied to $count location(s) with no prior rate for this date.'),
-          backgroundColor: AppColors.positive,
-        ));
-      }
-    } catch (e) {
-      if (mounted) { setState(() {
-        _replicating = false;
-        _saveError   = 'Replication failed: $e';
-      }); }
-    }
-  }
-
-  // ── Replicate to all locations ────────────────────────────────────────────
-
-  Future<void> _copyToAllLocations() async {
+  /// After a date's first save it pre-ticks only the locations with no rate for
+  /// that date; from the button it pre-ticks every other location. Either way
+  /// rates a location already has are kept unless the user unticks that option.
+  Future<void> _openCopyDialog({required bool afterFirstSave}) async {
     if (_locationId == null) return;
     final session = ref.read(sessionProvider)!;
+    final rateDate = _fmt(_rateDate);
+    final List<ExchangeRateModel> existing;
+    try {
+      existing = await ref.read(exchangeRateRepositoryProvider).getRatesForDate(
+        clientId: session.clientId, companyId: session.companyId, rateDate: rateDate,
+      );
+    } catch (e, st) {
+      AppLogger.error('ExchangeRateCopyLoad', e, st);
+      if (mounted) setState(() => _saveError = ErrorPresenter.format(e, action: 'load the other locations\' rates'));
+      return;
+    }
+    if (!mounted) return;
 
-    final confirmed = await showDialog<bool>(
+    final byLocation = <String, List<ExchangeRateModel>>{};
+    for (final r in existing) {
+      byLocation.putIfAbsent(r.locationId, () => []).add(r);
+    }
+    final targets = _locations.where((l) => l['id'] != _locationId).toList();
+    final fromName = _locations.firstWhere((l) => l['id'] == _locationId, orElse: () => const {})['location_name'] as String? ?? '';
+    final initial = afterFirstSave
+        ? targets.where((l) => (byLocation[l['id']] ?? const []).isEmpty).map((l) => l['id'] as String).toSet()
+        : targets.map((l) => l['id'] as String).toSet();
+    if (afterFirstSave && initial.isEmpty) return; // every other location already has a rate for this date
+
+    final choice = await showDialog<_CopyChoice>(
       context: context,
-      builder: (_) => AlertDialog(
-        title: const Text('Copy to All Locations'),
-        content: const Text(
-            'This will overwrite rates for this date at all other locations. Continue?'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context, rootNavigator: true).pop(false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(context, rootNavigator: true).pop(true),
-            child: const Text('Copy'),
-          ),
-        ],
+      builder: (_) => _CopyRatesDialog(
+        dateLabel: '${_rateDate.day} ${_monthAbbr(_rateDate.month)} ${_rateDate.year}',
+        fromName: fromName,
+        targets: targets,
+        existingByLocation: byLocation,
+        initiallySelected: initial,
+        fmtRate: _fmtRate,
       ),
     );
-    if (confirmed != true) return;
+    if (choice == null || choice.locationIds.isEmpty || !mounted) return;
 
     setState(() { _replicating = true; _saveError = null; });
     try {
-      final count = await ref.read(exchangeRateRepositoryProvider).replicateToAllLocations(
-        clientId:       session.clientId,
-        companyId:      session.companyId,
+      final result = await ref.read(exchangeRateRepositoryProvider).copyToLocations(
+        clientId: session.clientId,
+        companyId: session.companyId,
         fromLocationId: _locationId!,
-        rateDate:       _fmt(_rateDate),
-        userId:         session.userId,
+        rateDate: rateDate,
+        toLocationIds: choice.locationIds.toList(),
+        skipExisting: choice.keepExisting,
+        userId: session.userId,
       );
+      if (!mounted) return;
+      setState(() => _replicating = false);
+      final written = result['written'] ?? 0;
+      final skipped = result['skipped'] ?? 0;
+      final locations = result['locations'] ?? 0;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text('Copied to $locations location${locations == 1 ? '' : 's'}: $written rate${written == 1 ? '' : 's'} written'
+            '${skipped > 0 ? ', $skipped kept as they were' : ''}.'),
+        backgroundColor: AppColors.positive,
+      ));
+    } catch (e, st) {
+      AppLogger.error('ExchangeRateCopy', e, st);
       if (mounted) {
-        setState(() => _replicating = false);
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text('Rates copied to $count location(s).'),
-          backgroundColor: AppColors.positive,
-        ));
+        setState(() {
+          _replicating = false;
+          _saveError   = ErrorPresenter.format(e, action: 'copy the rates');
+        });
       }
-    } catch (e) {
-      if (mounted) { setState(() {
-        _replicating = false;
-        _saveError   = 'Replication failed: $e';
-      }); }
     }
   }
 
@@ -446,7 +428,9 @@ class _ExchangeRateScreenState extends ConsumerState<ExchangeRateScreen>
     }
 
     final canCopy = feature.addAllowed || feature.editAllowed;
-    final canBulk = feature.approveAllowed;
+    // Copying to other locations is saving the rate there too — same right as
+    // Save (migration 250 re-checks it server-side).
+    _canCopyToLocations = canCopy && !isOffline;
 
     // Title + subtitle + Save button now live in the shared TopBar via
     // ScreenHeaderMixin (see CLAUDE.md's "Screen header" pattern) — not
@@ -519,7 +503,7 @@ class _ExchangeRateScreenState extends ConsumerState<ExchangeRateScreen>
         const SizedBox(height: 12),
 
         // ── Action buttons ───────────────────────────────────────────────────
-        if (!isOffline && (canCopy || canBulk))
+        if (!isOffline && canCopy)
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 24),
             child: Wrap(spacing: 8, runSpacing: 8, children: [
@@ -529,14 +513,14 @@ class _ExchangeRateScreenState extends ConsumerState<ExchangeRateScreen>
                   label: const Text('Copy from Previous Date'),
                   onPressed: _loading ? null : _copyFromPrevious,
                 ),
-              if (canBulk && _locations.length > 1)
+              if (_canCopyToLocations && _locations.length > 1)
                 OutlinedButton.icon(
                   icon: _replicating
                       ? const SizedBox(width: 14, height: 14,
                           child: CircularProgressIndicator(strokeWidth: 2))
                       : const Icon(Icons.sync_outlined, size: 15),
-                  label: const Text('Copy to All Locations'),
-                  onPressed: (_loading || _replicating) ? null : _copyToAllLocations,
+                  label: const Text('Copy to Locations…'),
+                  onPressed: (_loading || _replicating) ? null : () => _openCopyDialog(afterFirstSave: false),
                 ),
             ]),
           ),
@@ -789,6 +773,121 @@ class _ExchangeRateScreenState extends ConsumerState<ExchangeRateScreen>
         Text(msg, textAlign: TextAlign.center,
             style: const TextStyle(color: Color(0xFF6B7280), fontSize: 14)),
       ]),
+    );
+  }
+}
+
+// ── Copy-to-locations dialog ──────────────────────────────────────────────────
+
+class _CopyChoice {
+  final Set<String> locationIds;
+  final bool keepExisting;
+  const _CopyChoice(this.locationIds, this.keepExisting);
+}
+
+class _CopyRatesDialog extends StatefulWidget {
+  final String dateLabel;
+  final String fromName;
+  final List<Map<String, dynamic>> targets;
+  final Map<String, List<ExchangeRateModel>> existingByLocation;
+  final Set<String> initiallySelected;
+  final String Function(double) fmtRate;
+
+  const _CopyRatesDialog({
+    required this.dateLabel,
+    required this.fromName,
+    required this.targets,
+    required this.existingByLocation,
+    required this.initiallySelected,
+    required this.fmtRate,
+  });
+
+  @override
+  State<_CopyRatesDialog> createState() => _CopyRatesDialogState();
+}
+
+class _CopyRatesDialogState extends State<_CopyRatesDialog> {
+  late final Set<String> _selected = {...widget.initiallySelected};
+  bool _keepExisting = true;
+
+  String _existingSummary(String locationId) {
+    final rates = widget.existingByLocation[locationId] ?? const [];
+    if (rates.isEmpty) return 'No rate for this date yet';
+    return 'Has: ${rates.map((r) => '${r.toCurrency} ${widget.fmtRate(r.exchangeRate)}').join(' · ')}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final count = _selected.length;
+    return AlertDialog(
+      title: const Text('Copy Rates to Other Locations'),
+      content: SizedBox(
+        width: 460,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text('Copies the rates saved at ${widget.fromName} for ${widget.dateLabel}.',
+                style: const TextStyle(fontSize: 13, color: AppColors.textSecondary)),
+            const SizedBox(height: 8),
+            Wrap(spacing: 8, children: [
+              TextButton(
+                onPressed: () => setState(() => _selected
+                  ..clear()
+                  ..addAll(widget.targets.map((l) => l['id'] as String))),
+                child: const Text('Select all'),
+              ),
+              TextButton(onPressed: () => setState(_selected.clear), child: const Text('Clear')),
+            ]),
+            Flexible(
+              child: ListView(
+                shrinkWrap: true,
+                children: [
+                  for (final l in widget.targets)
+                    CheckboxListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      controlAffinity: ListTileControlAffinity.leading,
+                      value: _selected.contains(l['id']),
+                      onChanged: (v) => setState(() {
+                        if (v == true) { _selected.add(l['id'] as String); } else { _selected.remove(l['id']); }
+                      }),
+                      title: Text(l['location_name'] as String? ?? ''),
+                      subtitle: Text(_existingSummary(l['id'] as String), style: const TextStyle(fontSize: 12)),
+                    ),
+                ],
+              ),
+            ),
+            const Divider(),
+            CheckboxListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              controlAffinity: ListTileControlAffinity.leading,
+              value: _keepExisting,
+              onChanged: (v) => setState(() => _keepExisting = v ?? true),
+              title: const Text('Keep rates a location already has'),
+              subtitle: Text(
+                _keepExisting
+                    ? 'Only currencies missing at a location are filled in.'
+                    : 'Rates already entered at the chosen locations for this date will be replaced.',
+                style: const TextStyle(fontSize: 12),
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context, rootNavigator: true).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: count == 0
+              ? null
+              : () => Navigator.of(context, rootNavigator: true).pop(_CopyChoice(_selected, _keepExisting)),
+          child: Text(count == 0 ? 'Copy' : 'Copy to $count location${count == 1 ? '' : 's'}'),
+        ),
+      ],
     );
   }
 }
