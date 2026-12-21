@@ -27,6 +27,11 @@ void main() {
       await verifier.patch('rim_users', {'id': 'eq.${row['id']}'},
           {'is_deleted': true, 'is_active': false, 'username': 'qa_crud_test_stale_${row['id']}'});
     }
+    final staleUlsUsers = await verifier.get('rim_users', {'username': 'eq.qa_crud_uls'}, select: 'id');
+    for (final row in staleUlsUsers) {
+      await verifier.patch('rim_users', {'id': 'eq.${row['id']}'},
+          {'is_deleted': true, 'is_active': false, 'username': 'qa_crud_uls_stale_${row['id']}'});
+    }
     final staleLocations = await verifier.get('ric_locations', {'location_name': 'eq.QA CRUD Test Location'}, select: 'id');
     for (final row in staleLocations) {
       await verifier.patch('ric_locations', {'id': 'eq.${row['id']}'}, {'is_deleted': true, 'is_active': false});
@@ -95,6 +100,20 @@ void main() {
       select: 'id',
     );
 
+    // Location access is for restricted users only (migration 241): a user
+    // with "Access to all locations" — the QA admin — has no rows, and
+    // granting them one is refused.
+    final ulsUserId = await verifier.rpc('fn_create_user', {
+      'p_client_id': verifier.clientId,
+      'p_company_id': verifier.companyId,
+      'p_location_id': TestTenantConfig.locationId,
+      'p_username': 'qa_crud_uls',
+      'p_full_name': 'QA CRUD Location User',
+      'p_password': 'QaCrudUls#2026',
+      'p_must_change_password': false,
+      'p_created_by': verifier.userId,
+    }) as String;
+
     // Create a throwaway second location rather than reusing
     // CommonRefs.loadOrCreateSecondLocation() — avoids interacting with
     // any other test file's own use of that shared fixture location.
@@ -104,8 +123,21 @@ void main() {
       'is_active': true,
     });
 
+    var adminRefused = false;
+    try {
+      await verifier.insert('ric_user_location_access', {
+        'user_id': adminUser['id'],
+        'location_id': location['id'],
+        'is_default': false,
+        'is_active': true,
+      });
+    } catch (e) {
+      adminRefused = e.toString().contains('USER_HAS_ALL_LOCATIONS');
+    }
+    expect(adminRefused, isTrue, reason: 'an all-locations user must not get per-location rows');
+
     final created = await verifier.insert('ric_user_location_access', {
-      'user_id': adminUser['id'],
+      'user_id': ulsUserId,
       'location_id': location['id'],
       'is_default': false,
       'is_active': true,
@@ -126,6 +158,11 @@ void main() {
       select: 'is_active',
     );
     expect(afterRevoke['is_active'], isFalse);
+
+    // Leave no active throwaway location behind: reports that value stock per
+    // location need an exchange rate for every active location, and this one
+    // has none.
+    await verifier.patch('ric_locations', {'id': 'eq.${location['id']}'}, {'is_deleted': true, 'is_active': false});
   });
 
   test('AD-MST Master Menu: read seeded feature list, toggle a feature active flag', () async {

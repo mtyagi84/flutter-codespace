@@ -95,6 +95,7 @@ class BackendVerifier {
     required String locationShort,
     required String locationType,
     required String adminName,
+    String? adminEmail,
     required String username,
     required String password,
   }) async {
@@ -113,6 +114,9 @@ class BackendVerifier {
         'p_location_short': locationShort,
         'p_location_type':  locationType,
         'p_admin_name':     adminName,
+        // Required since the admin got their own email (fn_register_client's
+        // 16-argument form); the contact email is a safe default for tests.
+        'p_admin_email':    adminEmail ?? email,
         'p_username':       username,
         'p_password':       password,
       });

@@ -174,15 +174,36 @@ class ScenarioHelpers {
 
   /// Reads rim_product_location for TestTenantConfig.productId at
   /// [locationId] and returns (currentStock, costPrice).
+  /// The location's latest base->local rate (USD->CDF on the QA tenant), the
+  /// same row fn_get_exchange_rate reads. A cash receipt collected in local
+  /// notes against a base-currency bill must be the bill amount x this rate
+  /// to settle it in full.
+  static Future<double> baseToLocalRate(BackendVerifier verifier) async {
+    final rows = await verifier.get('rim_exchange_rates', {
+      'location_id': 'eq.${TestTenantConfig.locationId}',
+      'from_currency': 'eq.USD',
+      'to_currency': 'eq.CDF',
+      'is_deleted': 'eq.false',
+      'order': 'rate_date.desc',
+      'limit': '1',
+    }, select: 'exchange_rate');
+    if (rows.isEmpty) throw StateError('No USD->CDF exchange rate at the QA location — seed one first.');
+    return (rows.first['exchange_rate'] as num).toDouble();
+  }
+
   static Future<({double currentStock, double costPrice})> stockAt(
     BackendVerifier verifier,
     String locationId,
   ) async {
-    final row = await verifier.getOne(
+    // A location the product never moved through has no row yet — that is
+    // zero stock, not an error (a freshly seeded tenant hits this).
+    final rows = await verifier.get(
       'rim_product_location',
       {'product_id': 'eq.${TestTenantConfig.productId}', 'location_id': 'eq.$locationId'},
       select: 'current_stock,cost_price',
     );
+    if (rows.isEmpty) return (currentStock: 0.0, costPrice: 0.0);
+    final row = rows.single;
     return (
       currentStock: (row['current_stock'] as num).toDouble(),
       costPrice: (row['cost_price'] as num).toDouble(),
@@ -618,8 +639,10 @@ class ScenarioHelpers {
       'p_approved_by': verifier.userId,
     });
 
-    // Collect the net balance (sellGross - returnGross) in local currency.
+    // Collect the net balance (sellGross - returnGross, a USD bill) in local
+    // currency notes — the CDF equivalent at the location's own rate.
     final netDue = sellGross - returnGross;
+    final netDueLocal = netDue * await baseToLocalRate(verifier);
     final pendingBill = await verifier.getOne(
       'rid_finance_lines',
       {
@@ -638,7 +661,7 @@ class ScenarioHelpers {
         'receipt_no': null,
         'receipt_date': today,
         'customer_id': TestTenantConfig.customerId,
-        'local_amount': netDue,
+        'local_amount': netDueLocal,
         'base_amount': 0,
         'remarks': 'QA scenario test',
       },
@@ -647,7 +670,7 @@ class ScenarioHelpers {
           'inv_bill_no': pendingBill['inv_bill_no'],
           'inv_bill_date': pendingBill['inv_bill_date'],
           'bill_currency': pendingBill['trans_currency'],
-          'applied_amount_local': netDue,
+          'applied_amount_local': netDueLocal,
         },
       ],
       'p_user_id': verifier.userId,

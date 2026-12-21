@@ -70,6 +70,63 @@ and `00_INDEX.md` for the per-screen test case tables themselves.
 ## Phase 8 — Non-Functional / Go-Live Readiness
 - [ ] Revisit `PHASE_D_NONFUNCTIONAL_CHECKLIST.md` as the final gate
 
+## Phase 9 — Multi-Shop "Virtual Company" (migrations 241-247, added 2026-12-21)
+Built for a client with 1 company, several shops and a central store, each shop run like its own sub-company. Design
+and decisions: `docs/screens/plan_multi_shop_virtual_company.md`. Test on a FRESH tenant set up as INTER_ENTITY with
+at least two location groups (e.g. Store group + Shop A group + Shop B group), each group with its own customer and
+supplier bridge accounts. Automated coverage already in place is noted per item; the boxes are for the manual pass.
+
+**Setup**
+- [ ] Company: Inter-location model = Independent Entities (INTER_ENTITY), "Stock transfers between entities" option
+      chosen (Post as an inter-entity sale / Move stock only); both lock once transactions exist
+- [ ] Location groups created with responsible user + customer/supplier bridge accounts; locations assigned to groups
+- [ ] Users: one HO user with "Access to all locations", one shop user assigned to ONE shop only
+
+**Step 1 — Shop data isolation (241)** — automated: pgTAP 24/24, `e2e/loc_isolation_e2e.js` 9/9
+- [ ] Shop user sees only their own location in every location picker (transactions, reports)
+- [ ] Shop user's lists/reports show no other shop's documents or stock
+- [ ] Shop user cannot save/approve against another shop (direct URL / stale screen) — friendly "no access" message
+- [ ] User with no location assigned and no "all locations" flag cannot log in (clear message)
+- [ ] HO user sees and posts everywhere; company-wide reports unchanged
+- [ ] Stock Transfer: "From" limited to own locations, "To" may be any location
+
+**Step 2 — Inter-entity transfer posting (242)** — automated: pgTAP 8/8, `e2e/inter_entity_transfer_setting_e2e.js`
+- [ ] "Post as an inter-entity sale": cross-group transfer posts Sales + Cost of Sales at the sender and a payable at
+      the receiver; same-group transfer stays a plain stock transfer
+- [ ] "Move stock only": cross-group transfer posts stock-in-transit at cost, no Sales/COGS; company-wide P&L adds up
+- [ ] Transfer price at cost (enter cost as the price) gives zero inter-entity margin
+- [ ] Option locked on the Company screen once transactions exist
+
+**Step 3 — Shop-wise Gross Profit (243)** — automated: `e2e/gp_location_group_filter_e2e.js`
+- [ ] Item / Invoice / Customer GP + Salesperson Performance: "Location Group" filter gives each shop's own figures
+- [ ] Group totals add up to the company total; P&L and Balance Sheet per location group still correct
+
+**Step 4 — Cash Transfer + Cash Transfer Receipt (244)** — automated: pgTAP 16/16, `e2e/cash_transfer_e2e.js` 4/4
+- [ ] CASH_IN_TRANSIT_ACCOUNT company link configured (Account Link Setup)
+- [ ] Shop sends cash (any currency): Dr Cash in Transit / Cr shop cash; Save Draft → Approve; prints
+- [ ] Receiving location (HO or another shop) receives it: exact amount, same currency, one receipt per transfer
+- [ ] Transit account nets to zero after the receipt; pending transfers list shows only unreceived ones
+- [ ] Cash Transfer draft saves offline (native build); receipt is online-only
+
+**Step 5 — Quick Invoice bank payment (245)** — automated: pgTAP 8/8, `e2e/quick_invoice_bank_e2e.js` 3/3
+- [ ] "Already paid into the bank": bank account list comes from Bank Accounts setup, reference required
+- [ ] Mixed payment (cash local + cash base + bank) settles the invoice in full; BRV carries the reference
+- [ ] Partial payment still refused; bank option hidden on credit sales and offline
+
+**Step 6 — Forced-currency invoice split (246/247)** — automated: pgTAP 7/7 + 5/5,
+`e2e/split_invoice_e2e.js` 3/3, `e2e/credit_split_invoice_e2e.js` 4/4
+- [ ] Product Master "Always Invoice In" saves and reloads (blank = invoice currency)
+- [ ] Quick Invoice: mixed cart shows the split banner + two totals; Save creates two linked approved invoices
+- [ ] Header charges/discount shared by item value; item discounts stay on their own line
+- [ ] Payments applied by currency (USD → USD invoice first, local → local invoice, excess converted, bank last);
+      partial payment across the pair refused
+- [ ] "Print both invoices now?" prints both
+- [ ] Credit Sales Invoice: Save Draft gives two linked drafts; reopened draft names its partner; one Approve posts both
+- [ ] A second forced currency in the same cart is refused; a saved draft cannot gain a split item
+- [ ] All-forced cart saves as ONE invoice in the forced currency
+- [ ] Offline Quick Invoice split queues as one item and syncs as two drafts (native build)
+- [ ] POS does NOT split (by decision, 2026-12-21)
+
 ---
 
 **Not in scope** (unbuilt placeholders, per `00_INDEX.md`): Supplier

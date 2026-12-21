@@ -38,9 +38,9 @@ LANGUAGE plpgsql
 SECURITY DEFINER
 AS $$
 DECLARE
-    -- ── QA Automation Co tenant, seeded 2026-09-12 ──────────────────────
-    v_client_id  UUID := 'd2189b7a-ac5a-4322-935b-be3d8e68d37b';
-    v_company_id UUID := 'e7c73bdc-93c9-4bb1-bff2-e5e3ba133abe';
+    -- ── QA Backend Tests tenant (SK-53784), seeded 2026-12-21 by e2e/seed_backend_tenant.js ──
+    v_client_id  UUID := '2de20d8e-435f-4828-9cdf-3e77d86b029a';
+    v_company_id UUID := 'a3876bf8-be22-46a3-bb17-3abf9d72bd6d';
 BEGIN
 
     -- 1. Cross-module dependency — must go first

@@ -265,3 +265,36 @@ Beyond migration 188's root-table fix above, built `multi_tenant_isolation_scena
 Full backend suite is now **72 tests** (71 + this one), all passing together.
 
 Phase B is now fully complete: both the root-cause fix (migration 188) and the full live end-to-end registration+transaction+isolation proof are done.
+
+## 2026-12-21 — Suite moved to a new dedicated tenant (SK-53784), 71/71 green
+
+The original suite tenant "QA Automation Co" (SK-65503) was purged with the rest of the dev-DB test tenants on
+2026-12-21. Replaced by **SK-53784 "QA Backend Tests"**, created by `e2e/seed_backend_tenant.js` through the same
+registration RPCs the wizard uses (INDIAN chart, as the suite looks accounts up by INDIAN codes) and set up as the user
+asked: INTER_ENTITY, inter-entity transfers posted as a sale, barcodes enabled; groups STORE (Main Store + QA
+Warehouse 2) and SHOPA (Shop A), each with bridge and inter-entity Sales/COGS accounts. Login + IDs live in the
+gitignored `e2e/.backend_tenant.json`; `e2e/run_backend_tests.js` runs the suite with them. `fn_reset_qa_tenant`
+repointed to the new IDs.
+
+First run on the fresh tenant: 56 passed / 15 failed. Every failure traced and fixed:
+- **11 × PRICE_NOT_CONFIGURED** — the old admin had price-override rights given by hand; now seeded.
+- **2 tests pre-dated location isolation (241)**: the permission-denial scenario's restricted user could not log in
+  (no location, no "all locations") — now assigned the main location; AD-ULS granted a location to the
+  all-locations admin — now uses its own restricted user and also asserts that granting one to an all-locations user
+  is refused (`USER_HAS_ALL_LOCATIONS`).
+- **Stock transfer chain** picked Shop A (another group → would post an inter-entity sale on an INTER_ENTITY company)
+  and crashed reading stock at a location with no stock row yet. `loadOrCreateSecondLocation` now always returns a
+  SAME-group location; `stockAt` treats a missing row as zero.
+- **3 receipt scenarios** collected a USD bill with the same figure in CDF (1:1). The app correctly settled only the
+  CDF equivalent (240 CDF = 0.085 USD at 2825). Tests now collect `amount × the location's own USD→CDF rate`.
+- **Reports smoke** — two causes: (1) **REAL APP BUG, fixed in migration 249**: expanding a voucher group in the Day
+  Book Register queried `v_finance_voucher_lines` with a `date` column filter the view did not have (HTTP 400) —
+  migration 233 had set the filter's `param_target` to `date` for the grouped summary function only; the view now
+  exposes `date` (= trans_date). The smoke test now runs BOTH a grouped report's level-1 summary function and its
+  detail source, the way the app does, so this class of bug is caught. (2) Stock Value by Location needs a rate at
+  EVERY location (rates are per location in `fn_get_exchange_rate`) — all three locations now seeded with rates, and
+  AD-ULS deactivates its throwaway location afterwards.
+- Also: `BackendVerifier.registerNewTenant` now sends `p_admin_email` (fn_register_client gained it), and the
+  isolation scenario that registers a permanent tenant is opt-in (`--dart-define=RUN_TENANT_REGISTRATION=true`).
+
+Final: **71 passed, 1 skipped (opt-in tenant registration), 0 failed.**

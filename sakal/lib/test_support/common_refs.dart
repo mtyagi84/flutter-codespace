@@ -95,11 +95,18 @@ class CommonRefs {
   /// `group_id: null` location is correct — no location-group setup needed
   /// for a same-book stock transfer. Idempotent, persists across runs
   /// (`resetQaTenant()` never touches master/setup tables).
+  ///
+  /// Always a location in the SAME location group as the main one, so a
+  /// transfer between the two is a plain same-book stock transfer even on an
+  /// INTER_ENTITY company (a different group would post an inter-entity sale).
   static Future<String> loadOrCreateSecondLocation(BackendVerifier verifier) async {
-    final existing = await verifier.get(
-      'ric_locations',
-      {'id': 'neq.${TestTenantConfig.locationId}', 'limit': '1'},
-    );
+    final main = await verifier.getOne('ric_locations', {'id': 'eq.${TestTenantConfig.locationId}'}, select: 'group_id');
+    final groupId = main['group_id'] as String?;
+    final existing = await verifier.get('ric_locations', {
+      'id': 'neq.${TestTenantConfig.locationId}',
+      'group_id': groupId == null ? 'is.null' : 'eq.$groupId',
+      'limit': '1',
+    });
     if (existing.isNotEmpty) {
       return existing.first['id'] as String;
     }
@@ -107,6 +114,7 @@ class CommonRefs {
       'location_name': 'QA Warehouse 2',
       'location_short': 'QAWH2',
       'location_type': 'WAREHOUSE',
+      'group_id': groupId,
       'is_active': true,
       'is_negative_stock_allowed': false,
       'is_issue_allowed': true,

@@ -101,71 +101,83 @@ void main() {
     for (final def in defs) {
       if (knownBrokenPendingMigration186.contains(def['report_key'])) continue;
       final reportKey = def['report_key'] as String;
-      final sourceType = def['source_type'] as String;
-      final sourceObject = def['source_object'] as String;
-      final path = sourceType == 'FUNCTION' ? '/rpc/$sourceObject' : '/$sourceObject';
+      final filters = await verifier.get(
+        'ric_report_filters',
+        {'report_id': 'eq.${def['id']}', 'is_active': 'eq.true'},
+        select: '*',
+      );
+      // A grouped report's main grid comes from its level-1 summary FUNCTION;
+      // expanding a group then reads detail rows from the report's own source
+      // with the SAME filters (report_data_controller.dart). Run both, as the
+      // app does — the detail path is what migration 249 fixed for Day Book.
+      final levels = await verifier.get(
+        'ric_report_group_levels',
+        {'report_id': 'eq.${def['id']}', 'level_no': 'eq.1'},
+        select: 'summary_source_object',
+      );
+      final sources = <(String, String)>[
+        (def['source_type'] as String, def['source_object'] as String),
+        if (levels.isNotEmpty) ('FUNCTION', levels.first['summary_source_object'] as String),
+      ];
 
-      try {
-        final filters = await verifier.get(
-          'ric_report_filters',
-          {'report_id': 'eq.${def['id']}', 'is_active': 'eq.true'},
-          select: '*',
-        );
-
-        final params = <String, dynamic>{'select': '*', 'limit': '5'};
-        if (sourceType == 'FUNCTION') {
-          params['p_client_id'] = verifier.clientId;
-          params['p_company_id'] = verifier.companyId;
-        }
-
-        for (final f in filters) {
-          final filterType = f['filter_type'] as String;
-          final paramTarget = f['param_target'] as String;
-          final required = f['required'] as bool;
-          final prefix = sourceType == 'FUNCTION' ? 'p_' : '';
-
-          switch (filterType) {
-            case 'DATE_RANGE':
-              // Wide, fixed range rather than parsing the default_value
-              // token (THIS_MONTH/etc.) — maximizes the chance of matching
-              // real fixture data regardless of when this suite runs.
-              if (sourceType == 'FUNCTION') {
-                params['$prefix${paramTarget}_from'] = '2000-01-01';
-                params['$prefix${paramTarget}_to'] = '2099-12-31';
-              } else {
-                params[paramTarget] = ['gte.2000-01-01', 'lte.2099-12-31'];
-              }
-              break;
-            case 'DATE':
-              final today = DateTime.now().toIso8601String().split('T').first;
-              params['$prefix$paramTarget'] = sourceType == 'FUNCTION' ? today : 'eq.$today';
-              break;
-            case 'PRODUCT_PICKER':
-              params['$prefix$paramTarget'] =
-                  sourceType == 'FUNCTION' ? TestTenantConfig.productId : 'eq.${TestTenantConfig.productId}';
-              break;
-            case 'ACCOUNT_PICKER':
-              params['$prefix$paramTarget'] =
-                  sourceType == 'FUNCTION' ? anyAccount['id'] : 'eq.${anyAccount['id']}';
-              break;
-            case 'DROPDOWN_LOOKUP':
-              if (required && f['lookup_source'] != null) {
-                final id = await firstIdFrom(f['lookup_source'] as String);
-                if (id != null) {
-                  params['$prefix$paramTarget'] = sourceType == 'FUNCTION' ? id : 'eq.$id';
-                }
-              }
-              break;
-            // TEXT / DROPDOWN_STATIC / BOOLEAN: leave unfiltered — every
-            // report's own SQL is expected to treat a missing optional
-            // filter as "no restriction", same as the real UI's own
-            // "Run Report" with that filter left blank.
+      for (final (sourceType, sourceObject) in sources) {
+        final path = sourceType == 'FUNCTION' ? '/rpc/$sourceObject' : '/$sourceObject';
+        try {
+          final params = <String, dynamic>{'select': '*', 'limit': '5'};
+          if (sourceType == 'FUNCTION') {
+            params['p_client_id'] = verifier.clientId;
+            params['p_company_id'] = verifier.companyId;
           }
-        }
 
-        await verifier.rawGet(path, params);
-      } catch (e) {
-        failures.add('$reportKey ($sourceType $sourceObject): $e');
+          for (final f in filters) {
+            final filterType = f['filter_type'] as String;
+            final paramTarget = f['param_target'] as String;
+            final required = f['required'] as bool;
+            final prefix = sourceType == 'FUNCTION' ? 'p_' : '';
+
+            switch (filterType) {
+              case 'DATE_RANGE':
+                // Wide, fixed range rather than parsing the default_value
+                // token (THIS_MONTH/etc.) — maximizes the chance of matching
+                // real fixture data regardless of when this suite runs.
+                if (sourceType == 'FUNCTION') {
+                  params['$prefix${paramTarget}_from'] = '2000-01-01';
+                  params['$prefix${paramTarget}_to'] = '2099-12-31';
+                } else {
+                  params[paramTarget] = ['gte.2000-01-01', 'lte.2099-12-31'];
+                }
+                break;
+              case 'DATE':
+                final today = DateTime.now().toIso8601String().split('T').first;
+                params['$prefix$paramTarget'] = sourceType == 'FUNCTION' ? today : 'eq.$today';
+                break;
+              case 'PRODUCT_PICKER':
+                params['$prefix$paramTarget'] =
+                    sourceType == 'FUNCTION' ? TestTenantConfig.productId : 'eq.${TestTenantConfig.productId}';
+                break;
+              case 'ACCOUNT_PICKER':
+                params['$prefix$paramTarget'] =
+                    sourceType == 'FUNCTION' ? anyAccount['id'] : 'eq.${anyAccount['id']}';
+                break;
+              case 'DROPDOWN_LOOKUP':
+                if (required && f['lookup_source'] != null) {
+                  final id = await firstIdFrom(f['lookup_source'] as String);
+                  if (id != null) {
+                    params['$prefix$paramTarget'] = sourceType == 'FUNCTION' ? id : 'eq.$id';
+                  }
+                }
+                break;
+              // TEXT / DROPDOWN_STATIC / BOOLEAN: leave unfiltered — every
+              // report's own SQL is expected to treat a missing optional
+              // filter as "no restriction", same as the real UI's own
+              // "Run Report" with that filter left blank.
+            }
+          }
+
+          await verifier.rawGet(path, params);
+        } catch (e) {
+          failures.add('$reportKey ($sourceType $sourceObject): $e');
+        }
       }
     }
 

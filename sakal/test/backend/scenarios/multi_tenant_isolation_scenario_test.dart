@@ -14,11 +14,18 @@ import 'package:sakal/test_support/test_tenant_config.dart';
 /// rows. Complements (does not replace) tenancy_rls_probe_test.dart, which
 /// checks the 3 root tables against the QA tenant's own long-lived data.
 ///
-/// NOTE: fn_register_client has no corresponding delete function in this
-/// schema (confirmed via a full grep) — the tenant created here is
-/// PERMANENT. This was a deliberate, confirmed tradeoff (same DB as QA
-/// testing, using already-active access) rather than an oversight.
+/// NOTE: the tenant created here is PERMANENT from the app's side — the only
+/// way to remove it is the postgres-only ops tool fn_delete_client_permanently
+/// (migration 229), which is deliberately not reachable through PostgREST.
+/// So this test is OPT-IN: it only runs with
+/// --dart-define=RUN_TENANT_REGISTRATION=true (purge the tenant afterwards).
 void main() {
+  if (!const bool.fromEnvironment('RUN_TENANT_REGISTRATION')) {
+    test('multi-tenant isolation (registers a new permanent tenant)', () {},
+        skip: 'Opt-in: pass --dart-define=RUN_TENANT_REGISTRATION=true, then purge the '
+            'registered tenant with fn_delete_client_permanently.');
+    return;
+  }
   late BackendVerifier qaVerifier;
   late BackendVerifier newTenantVerifier;
   late String newClientId;

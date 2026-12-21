@@ -100,6 +100,20 @@ void main() {
     }) as String;
     expect(restrictedUserId, isNotNull);
 
+    // Since migration 241 a user needs either "Access to all locations" or at
+    // least one assigned location to log in at all — assign the main one, as
+    // an admin would on User Location Setup.
+    final access = await verifier.get('ric_user_location_access',
+        {'user_id': 'eq.$restrictedUserId', 'location_id': 'eq.${TestTenantConfig.locationId}'}, select: 'id');
+    if (access.isEmpty) {
+      await verifier.insert('ric_user_location_access', {
+        'user_id': restrictedUserId,
+        'location_id': TestTenantConfig.locationId,
+        'is_default': true,
+        'is_active': true,
+      });
+    }
+
     final restrictedVerifier = BackendVerifier();
     await restrictedVerifier.loginAs('qa_crud_restricted', 'QaCrudRestricted#2026');
 

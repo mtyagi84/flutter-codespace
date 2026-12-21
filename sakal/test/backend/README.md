@@ -16,20 +16,26 @@ so business-logic correctness is verified by calling the exact same
 files in parallel (`flutter test`'s default) races two resets/saves against
 each other and produces spurious 400s. Confirmed live 2026-09-14.
 
+The suite runs against its own dedicated tenant, **SK-53784 "QA Backend Tests"**
+(INTER_ENTITY, inter-entity transfers posted as a sale, barcodes on; groups
+STORE = Main Store + QA Warehouse 2, SHOPA = Shop A). It was created by
+`e2e/seed_backend_tenant.js`, which writes the login and fixture IDs to the
+gitignored `e2e/.backend_tenant.json`. Run through the wrapper, which passes
+them as `--dart-define`s so no password lives in a committed file:
+
 ```powershell
-flutter test test/backend/ --concurrency=1 `
-  --dart-define=QA_CLIENT_NO=SK-65503 `
-  --dart-define=QA_USERNAME=qa_admin `
-  --dart-define="QA_PASSWORD=QaPilot#2026" `
-  --dart-define=QA_LOCATION_ID=21f72ec3-ec4e-4908-9e1d-da65e95c296e `
-  --dart-define=QA_PRODUCT_ID=303fa046-0f10-41d4-8cf7-c1d3db2a4e87 `
-  --dart-define=QA_CUSTOMER_ID=5cf031ca-690d-47e3-8947-f573b42008a8 `
-  --dart-define=QA_SUPPLIER_ID=baa9589b-0d8a-41cf-81ac-8e1952f78c6c `
-  --dart-define=QA_STOCK_ACCOUNT_ID=dd6e70e3-fb74-4174-ab97-e494f2d0747d
+cd e2e
+node run_backend_tests.js                                  # whole suite
+node run_backend_tests.js test/backend/grn_backend_test.dart   # one file
 ```
 
-To run a single file, target it directly (no concurrency concern with just
-one file): `flutter test test/backend/grn_backend_test.dart --dart-define=...`.
+`fn_reset_qa_tenant()` (`backend/scripts/create_qa_reset_function.sql`) wipes
+transactions for THIS tenant only — its client/company IDs are hard-coded on
+purpose. If the tenant is ever re-seeded, update those two IDs and re-apply the
+script. `scenarios/multi_tenant_isolation_scenario_test.dart` registers a new,
+permanent tenant, so it only runs with `--dart-define=RUN_TENANT_REGISTRATION=true`
+(purge that tenant afterwards with `fn_delete_client_permanently`).
+
 
 ## Pattern for a new screen's test file
 

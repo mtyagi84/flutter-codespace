@@ -112,6 +112,8 @@ void main() {
       select: 'inv_bill_no,inv_bill_date,trans_currency',
     );
 
+    // 300 USD collected in local notes: the CDF equivalent at the location's rate.
+    final collectedLocal = 300 * await ScenarioHelpers.baseToLocalRate(verifier);
     final receiptNo = await verifier.rpc('fn_save_cash_receipt', {
       'p_header': {
         'client_id': verifier.clientId,
@@ -120,7 +122,7 @@ void main() {
         'receipt_no': null,
         'receipt_date': today,
         'customer_id': TestTenantConfig.customerId,
-        'local_amount': 300,
+        'local_amount': collectedLocal,
         'base_amount': 0,
         'remarks': 'QA scenario test',
       },
@@ -129,7 +131,7 @@ void main() {
           'inv_bill_no': pendingBill['inv_bill_no'],
           'inv_bill_date': pendingBill['inv_bill_date'],
           'bill_currency': pendingBill['trans_currency'],
-          'applied_amount_local': 300,
+          'applied_amount_local': collectedLocal,
         },
       ],
       'p_user_id': verifier.userId,
