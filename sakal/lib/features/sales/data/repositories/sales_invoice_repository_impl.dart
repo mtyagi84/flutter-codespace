@@ -535,6 +535,13 @@ class SalesInvoiceRepositoryImpl implements SalesInvoiceRepository {
       );
 
   @override
+  Future<List<Map<String, dynamic>>> saveSplit({
+    required List<Map<String, dynamic>> invoices,
+    required String userId,
+    bool approve = true,
+  }) => _remote.saveSplit(invoices: invoices, userId: userId, approve: approve);
+
+  @override
   Future<void> cacheInvoiceLocally({
     required String effectiveInvoiceNo,
     required Map<String, dynamic> header,

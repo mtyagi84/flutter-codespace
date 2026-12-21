@@ -4594,6 +4594,12 @@ class $ProductsCacheTable extends ProductsCache
   late final GeneratedColumn<String> costCurrencyId = GeneratedColumn<String>(
       'cost_currency_id', aliasedName, true,
       type: DriftSqlType.string, requiredDuringInsert: false);
+  static const VerificationMeta _forceInvoiceCurrencyIdMeta =
+      const VerificationMeta('forceInvoiceCurrencyId');
+  @override
+  late final GeneratedColumn<String> forceInvoiceCurrencyId =
+      GeneratedColumn<String>('force_invoice_currency_id', aliasedName, true,
+          type: DriftSqlType.string, requiredDuringInsert: false);
   static const VerificationMeta _salesTaxGroupIdMeta =
       const VerificationMeta('salesTaxGroupId');
   @override
@@ -4720,6 +4726,7 @@ class $ProductsCacheTable extends ProductsCache
         lastPurchaseCost,
         allowedCostVariance,
         costCurrencyId,
+        forceInvoiceCurrencyId,
         salesTaxGroupId,
         purchaseTaxGroupId,
         hsnSacCode,
@@ -4862,6 +4869,12 @@ class $ProductsCacheTable extends ProductsCache
           costCurrencyId.isAcceptableOrUnknown(
               data['cost_currency_id']!, _costCurrencyIdMeta));
     }
+    if (data.containsKey('force_invoice_currency_id')) {
+      context.handle(
+          _forceInvoiceCurrencyIdMeta,
+          forceInvoiceCurrencyId.isAcceptableOrUnknown(
+              data['force_invoice_currency_id']!, _forceInvoiceCurrencyIdMeta));
+    }
     if (data.containsKey('sales_tax_group_id')) {
       context.handle(
           _salesTaxGroupIdMeta,
@@ -4986,6 +4999,9 @@ class $ProductsCacheTable extends ProductsCache
           data['${effectivePrefix}allowed_cost_variance'])!,
       costCurrencyId: attachedDatabase.typeMapping.read(
           DriftSqlType.string, data['${effectivePrefix}cost_currency_id']),
+      forceInvoiceCurrencyId: attachedDatabase.typeMapping.read(
+          DriftSqlType.string,
+          data['${effectivePrefix}force_invoice_currency_id']),
       salesTaxGroupId: attachedDatabase.typeMapping.read(
           DriftSqlType.string, data['${effectivePrefix}sales_tax_group_id']),
       purchaseTaxGroupId: attachedDatabase.typeMapping.read(
@@ -5045,6 +5061,7 @@ class ProductCacheEntry extends DataClass
   final double lastPurchaseCost;
   final double allowedCostVariance;
   final String? costCurrencyId;
+  final String? forceInvoiceCurrencyId;
   final String? salesTaxGroupId;
   final String? purchaseTaxGroupId;
   final String? hsnSacCode;
@@ -5080,6 +5097,7 @@ class ProductCacheEntry extends DataClass
       required this.lastPurchaseCost,
       required this.allowedCostVariance,
       this.costCurrencyId,
+      this.forceInvoiceCurrencyId,
       this.salesTaxGroupId,
       this.purchaseTaxGroupId,
       this.hsnSacCode,
@@ -5136,6 +5154,10 @@ class ProductCacheEntry extends DataClass
     map['allowed_cost_variance'] = Variable<double>(allowedCostVariance);
     if (!nullToAbsent || costCurrencyId != null) {
       map['cost_currency_id'] = Variable<String>(costCurrencyId);
+    }
+    if (!nullToAbsent || forceInvoiceCurrencyId != null) {
+      map['force_invoice_currency_id'] =
+          Variable<String>(forceInvoiceCurrencyId);
     }
     if (!nullToAbsent || salesTaxGroupId != null) {
       map['sales_tax_group_id'] = Variable<String>(salesTaxGroupId);
@@ -5210,6 +5232,9 @@ class ProductCacheEntry extends DataClass
       costCurrencyId: costCurrencyId == null && nullToAbsent
           ? const Value.absent()
           : Value(costCurrencyId),
+      forceInvoiceCurrencyId: forceInvoiceCurrencyId == null && nullToAbsent
+          ? const Value.absent()
+          : Value(forceInvoiceCurrencyId),
       salesTaxGroupId: salesTaxGroupId == null && nullToAbsent
           ? const Value.absent()
           : Value(salesTaxGroupId),
@@ -5266,6 +5291,8 @@ class ProductCacheEntry extends DataClass
       allowedCostVariance:
           serializer.fromJson<double>(json['allowedCostVariance']),
       costCurrencyId: serializer.fromJson<String?>(json['costCurrencyId']),
+      forceInvoiceCurrencyId:
+          serializer.fromJson<String?>(json['forceInvoiceCurrencyId']),
       salesTaxGroupId: serializer.fromJson<String?>(json['salesTaxGroupId']),
       purchaseTaxGroupId:
           serializer.fromJson<String?>(json['purchaseTaxGroupId']),
@@ -5307,6 +5334,8 @@ class ProductCacheEntry extends DataClass
       'lastPurchaseCost': serializer.toJson<double>(lastPurchaseCost),
       'allowedCostVariance': serializer.toJson<double>(allowedCostVariance),
       'costCurrencyId': serializer.toJson<String?>(costCurrencyId),
+      'forceInvoiceCurrencyId':
+          serializer.toJson<String?>(forceInvoiceCurrencyId),
       'salesTaxGroupId': serializer.toJson<String?>(salesTaxGroupId),
       'purchaseTaxGroupId': serializer.toJson<String?>(purchaseTaxGroupId),
       'hsnSacCode': serializer.toJson<String?>(hsnSacCode),
@@ -5345,6 +5374,7 @@ class ProductCacheEntry extends DataClass
           double? lastPurchaseCost,
           double? allowedCostVariance,
           Value<String?> costCurrencyId = const Value.absent(),
+          Value<String?> forceInvoiceCurrencyId = const Value.absent(),
           Value<String?> salesTaxGroupId = const Value.absent(),
           Value<String?> purchaseTaxGroupId = const Value.absent(),
           Value<String?> hsnSacCode = const Value.absent(),
@@ -5381,6 +5411,9 @@ class ProductCacheEntry extends DataClass
         allowedCostVariance: allowedCostVariance ?? this.allowedCostVariance,
         costCurrencyId:
             costCurrencyId.present ? costCurrencyId.value : this.costCurrencyId,
+        forceInvoiceCurrencyId: forceInvoiceCurrencyId.present
+            ? forceInvoiceCurrencyId.value
+            : this.forceInvoiceCurrencyId,
         salesTaxGroupId: salesTaxGroupId.present
             ? salesTaxGroupId.value
             : this.salesTaxGroupId,
@@ -5442,6 +5475,9 @@ class ProductCacheEntry extends DataClass
       costCurrencyId: data.costCurrencyId.present
           ? data.costCurrencyId.value
           : this.costCurrencyId,
+      forceInvoiceCurrencyId: data.forceInvoiceCurrencyId.present
+          ? data.forceInvoiceCurrencyId.value
+          : this.forceInvoiceCurrencyId,
       salesTaxGroupId: data.salesTaxGroupId.present
           ? data.salesTaxGroupId.value
           : this.salesTaxGroupId,
@@ -5497,6 +5533,7 @@ class ProductCacheEntry extends DataClass
           ..write('lastPurchaseCost: $lastPurchaseCost, ')
           ..write('allowedCostVariance: $allowedCostVariance, ')
           ..write('costCurrencyId: $costCurrencyId, ')
+          ..write('forceInvoiceCurrencyId: $forceInvoiceCurrencyId, ')
           ..write('salesTaxGroupId: $salesTaxGroupId, ')
           ..write('purchaseTaxGroupId: $purchaseTaxGroupId, ')
           ..write('hsnSacCode: $hsnSacCode, ')
@@ -5537,6 +5574,7 @@ class ProductCacheEntry extends DataClass
         lastPurchaseCost,
         allowedCostVariance,
         costCurrencyId,
+        forceInvoiceCurrencyId,
         salesTaxGroupId,
         purchaseTaxGroupId,
         hsnSacCode,
@@ -5576,6 +5614,7 @@ class ProductCacheEntry extends DataClass
           other.lastPurchaseCost == this.lastPurchaseCost &&
           other.allowedCostVariance == this.allowedCostVariance &&
           other.costCurrencyId == this.costCurrencyId &&
+          other.forceInvoiceCurrencyId == this.forceInvoiceCurrencyId &&
           other.salesTaxGroupId == this.salesTaxGroupId &&
           other.purchaseTaxGroupId == this.purchaseTaxGroupId &&
           other.hsnSacCode == this.hsnSacCode &&
@@ -5613,6 +5652,7 @@ class ProductsCacheCompanion extends UpdateCompanion<ProductCacheEntry> {
   final Value<double> lastPurchaseCost;
   final Value<double> allowedCostVariance;
   final Value<String?> costCurrencyId;
+  final Value<String?> forceInvoiceCurrencyId;
   final Value<String?> salesTaxGroupId;
   final Value<String?> purchaseTaxGroupId;
   final Value<String?> hsnSacCode;
@@ -5649,6 +5689,7 @@ class ProductsCacheCompanion extends UpdateCompanion<ProductCacheEntry> {
     this.lastPurchaseCost = const Value.absent(),
     this.allowedCostVariance = const Value.absent(),
     this.costCurrencyId = const Value.absent(),
+    this.forceInvoiceCurrencyId = const Value.absent(),
     this.salesTaxGroupId = const Value.absent(),
     this.purchaseTaxGroupId = const Value.absent(),
     this.hsnSacCode = const Value.absent(),
@@ -5686,6 +5727,7 @@ class ProductsCacheCompanion extends UpdateCompanion<ProductCacheEntry> {
     this.lastPurchaseCost = const Value.absent(),
     this.allowedCostVariance = const Value.absent(),
     this.costCurrencyId = const Value.absent(),
+    this.forceInvoiceCurrencyId = const Value.absent(),
     this.salesTaxGroupId = const Value.absent(),
     this.purchaseTaxGroupId = const Value.absent(),
     this.hsnSacCode = const Value.absent(),
@@ -5727,6 +5769,7 @@ class ProductsCacheCompanion extends UpdateCompanion<ProductCacheEntry> {
     Expression<double>? lastPurchaseCost,
     Expression<double>? allowedCostVariance,
     Expression<String>? costCurrencyId,
+    Expression<String>? forceInvoiceCurrencyId,
     Expression<String>? salesTaxGroupId,
     Expression<String>? purchaseTaxGroupId,
     Expression<String>? hsnSacCode,
@@ -5765,6 +5808,8 @@ class ProductsCacheCompanion extends UpdateCompanion<ProductCacheEntry> {
       if (allowedCostVariance != null)
         'allowed_cost_variance': allowedCostVariance,
       if (costCurrencyId != null) 'cost_currency_id': costCurrencyId,
+      if (forceInvoiceCurrencyId != null)
+        'force_invoice_currency_id': forceInvoiceCurrencyId,
       if (salesTaxGroupId != null) 'sales_tax_group_id': salesTaxGroupId,
       if (purchaseTaxGroupId != null)
         'purchase_tax_group_id': purchaseTaxGroupId,
@@ -5805,6 +5850,7 @@ class ProductsCacheCompanion extends UpdateCompanion<ProductCacheEntry> {
       Value<double>? lastPurchaseCost,
       Value<double>? allowedCostVariance,
       Value<String?>? costCurrencyId,
+      Value<String?>? forceInvoiceCurrencyId,
       Value<String?>? salesTaxGroupId,
       Value<String?>? purchaseTaxGroupId,
       Value<String?>? hsnSacCode,
@@ -5841,6 +5887,8 @@ class ProductsCacheCompanion extends UpdateCompanion<ProductCacheEntry> {
       lastPurchaseCost: lastPurchaseCost ?? this.lastPurchaseCost,
       allowedCostVariance: allowedCostVariance ?? this.allowedCostVariance,
       costCurrencyId: costCurrencyId ?? this.costCurrencyId,
+      forceInvoiceCurrencyId:
+          forceInvoiceCurrencyId ?? this.forceInvoiceCurrencyId,
       salesTaxGroupId: salesTaxGroupId ?? this.salesTaxGroupId,
       purchaseTaxGroupId: purchaseTaxGroupId ?? this.purchaseTaxGroupId,
       hsnSacCode: hsnSacCode ?? this.hsnSacCode,
@@ -5923,6 +5971,10 @@ class ProductsCacheCompanion extends UpdateCompanion<ProductCacheEntry> {
     if (costCurrencyId.present) {
       map['cost_currency_id'] = Variable<String>(costCurrencyId.value);
     }
+    if (forceInvoiceCurrencyId.present) {
+      map['force_invoice_currency_id'] =
+          Variable<String>(forceInvoiceCurrencyId.value);
+    }
     if (salesTaxGroupId.present) {
       map['sales_tax_group_id'] = Variable<String>(salesTaxGroupId.value);
     }
@@ -5994,6 +6046,7 @@ class ProductsCacheCompanion extends UpdateCompanion<ProductCacheEntry> {
           ..write('lastPurchaseCost: $lastPurchaseCost, ')
           ..write('allowedCostVariance: $allowedCostVariance, ')
           ..write('costCurrencyId: $costCurrencyId, ')
+          ..write('forceInvoiceCurrencyId: $forceInvoiceCurrencyId, ')
           ..write('salesTaxGroupId: $salesTaxGroupId, ')
           ..write('purchaseTaxGroupId: $purchaseTaxGroupId, ')
           ..write('hsnSacCode: $hsnSacCode, ')
@@ -59024,6 +59077,7 @@ typedef $$ProductsCacheTableCreateCompanionBuilder = ProductsCacheCompanion
   Value<double> lastPurchaseCost,
   Value<double> allowedCostVariance,
   Value<String?> costCurrencyId,
+  Value<String?> forceInvoiceCurrencyId,
   Value<String?> salesTaxGroupId,
   Value<String?> purchaseTaxGroupId,
   Value<String?> hsnSacCode,
@@ -59062,6 +59116,7 @@ typedef $$ProductsCacheTableUpdateCompanionBuilder = ProductsCacheCompanion
   Value<double> lastPurchaseCost,
   Value<double> allowedCostVariance,
   Value<String?> costCurrencyId,
+  Value<String?> forceInvoiceCurrencyId,
   Value<String?> salesTaxGroupId,
   Value<String?> purchaseTaxGroupId,
   Value<String?> hsnSacCode,
@@ -59149,6 +59204,10 @@ class $$ProductsCacheTableFilterComposer
 
   ColumnFilters<String> get costCurrencyId => $composableBuilder(
       column: $table.costCurrencyId,
+      builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get forceInvoiceCurrencyId => $composableBuilder(
+      column: $table.forceInvoiceCurrencyId,
       builder: (column) => ColumnFilters(column));
 
   ColumnFilters<String> get salesTaxGroupId => $composableBuilder(
@@ -59271,6 +59330,10 @@ class $$ProductsCacheTableOrderingComposer
       column: $table.costCurrencyId,
       builder: (column) => ColumnOrderings(column));
 
+  ColumnOrderings<String> get forceInvoiceCurrencyId => $composableBuilder(
+      column: $table.forceInvoiceCurrencyId,
+      builder: (column) => ColumnOrderings(column));
+
   ColumnOrderings<String> get salesTaxGroupId => $composableBuilder(
       column: $table.salesTaxGroupId,
       builder: (column) => ColumnOrderings(column));
@@ -59389,6 +59452,9 @@ class $$ProductsCacheTableAnnotationComposer
   GeneratedColumn<String> get costCurrencyId => $composableBuilder(
       column: $table.costCurrencyId, builder: (column) => column);
 
+  GeneratedColumn<String> get forceInvoiceCurrencyId => $composableBuilder(
+      column: $table.forceInvoiceCurrencyId, builder: (column) => column);
+
   GeneratedColumn<String> get salesTaxGroupId => $composableBuilder(
       column: $table.salesTaxGroupId, builder: (column) => column);
 
@@ -59478,6 +59544,7 @@ class $$ProductsCacheTableTableManager extends RootTableManager<
             Value<double> lastPurchaseCost = const Value.absent(),
             Value<double> allowedCostVariance = const Value.absent(),
             Value<String?> costCurrencyId = const Value.absent(),
+            Value<String?> forceInvoiceCurrencyId = const Value.absent(),
             Value<String?> salesTaxGroupId = const Value.absent(),
             Value<String?> purchaseTaxGroupId = const Value.absent(),
             Value<String?> hsnSacCode = const Value.absent(),
@@ -59515,6 +59582,7 @@ class $$ProductsCacheTableTableManager extends RootTableManager<
             lastPurchaseCost: lastPurchaseCost,
             allowedCostVariance: allowedCostVariance,
             costCurrencyId: costCurrencyId,
+            forceInvoiceCurrencyId: forceInvoiceCurrencyId,
             salesTaxGroupId: salesTaxGroupId,
             purchaseTaxGroupId: purchaseTaxGroupId,
             hsnSacCode: hsnSacCode,
@@ -59552,6 +59620,7 @@ class $$ProductsCacheTableTableManager extends RootTableManager<
             Value<double> lastPurchaseCost = const Value.absent(),
             Value<double> allowedCostVariance = const Value.absent(),
             Value<String?> costCurrencyId = const Value.absent(),
+            Value<String?> forceInvoiceCurrencyId = const Value.absent(),
             Value<String?> salesTaxGroupId = const Value.absent(),
             Value<String?> purchaseTaxGroupId = const Value.absent(),
             Value<String?> hsnSacCode = const Value.absent(),
@@ -59589,6 +59658,7 @@ class $$ProductsCacheTableTableManager extends RootTableManager<
             lastPurchaseCost: lastPurchaseCost,
             allowedCostVariance: allowedCostVariance,
             costCurrencyId: costCurrencyId,
+            forceInvoiceCurrencyId: forceInvoiceCurrencyId,
             salesTaxGroupId: salesTaxGroupId,
             purchaseTaxGroupId: purchaseTaxGroupId,
             hsnSacCode: hsnSacCode,

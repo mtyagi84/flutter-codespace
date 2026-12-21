@@ -109,7 +109,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.forTesting(super.executor);
 
   @override
-  int get schemaVersion => 28;
+  int get schemaVersion => 29;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -298,6 +298,9 @@ class AppDatabase extends _$AppDatabase {
           // v28: Cash Transfer (244) — offline DRAFT save for a shop's
           // day-close remittance; Approve and the receipt side stay online.
           if (from < 28) await m.createTable(cashTransfersCache);
+          // v29: "Always invoice in currency" (246) — Quick Invoice splits a
+          // cart offline too, so the product cache must carry it.
+          if (from < 29) await m.addColumn(productsCache, productsCache.forceInvoiceCurrencyId);
         },
       );
 }

@@ -27,6 +27,8 @@ class ProductModel {
   final double  lastPurchaseCost;
   final double  allowedCostVariance;
   final String? costCurrencyId; // "Maintain Price In" currency
+  // Always billed in this currency on Quick Invoice (migration 246); null = normal.
+  final String? forceInvoiceCurrencyId;
 
   // Taxation
   final String? salesTaxGroupId;
@@ -91,6 +93,7 @@ class ProductModel {
     this.lastPurchaseCost     = 0,
     this.allowedCostVariance  = 0,
     this.costCurrencyId,
+    this.forceInvoiceCurrencyId,
     this.salesTaxGroupId,
     this.purchaseTaxGroupId,
     this.hsnSacCode,
@@ -143,6 +146,7 @@ class ProductModel {
       lastPurchaseCost:     _toDouble(j['last_purchase_cost']),
       allowedCostVariance:  _toDouble(j['allowed_cost_variance']),
       costCurrencyId:       j['cost_currency_id']       as String?,
+      forceInvoiceCurrencyId: j['force_invoice_currency_id'] as String?,
       salesTaxGroupId:      j['sales_tax_group_id']     as String?,
       purchaseTaxGroupId:   j['purchase_tax_group_id']  as String?,
       hsnSacCode:           j['hsn_sac_code']           as String?,
@@ -189,6 +193,7 @@ class ProductModel {
         'standard_cost':              standardCost,
         'allowed_cost_variance':      allowedCostVariance,
         if (costCurrencyId != null)   'cost_currency_id':      costCurrencyId,
+        'force_invoice_currency_id': forceInvoiceCurrencyId,
         if (salesTaxGroupId != null)  'sales_tax_group_id':    salesTaxGroupId,
         if (purchaseTaxGroupId != null) 'purchase_tax_group_id': purchaseTaxGroupId,
         if (hsnSacCode != null)       'hsn_sac_code':          hsnSacCode,

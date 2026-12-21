@@ -27,6 +27,7 @@ class ProductsCache extends Table {
   RealColumn get lastPurchaseCost    => real().withDefault(const Constant(0))();
   RealColumn get allowedCostVariance => real().withDefault(const Constant(0))();
   TextColumn get costCurrencyId      => text().nullable()();
+  TextColumn get forceInvoiceCurrencyId => text().nullable()();
 
   // Tax
   TextColumn get salesTaxGroupId    => text().nullable()();

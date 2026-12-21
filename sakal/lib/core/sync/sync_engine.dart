@@ -107,6 +107,23 @@ class SyncEngine {
         // plain string — re-key the local cache row from the temporary
         // LOCAL-... id to that real number so the cache doesn't keep living
         // under a placeholder forever, disconnected from the real record.
+        // A currency-split sale (migration 246) is one queue item holding
+        // several invoices, cached as <localId>-1, <localId>-2, ...; the RPC
+        // returns [{invoice_no, invoice_date}] in the same order.
+        if (doc.documentType == 'SALES_INVOICE_SPLIT' && res.data is List) {
+          final invoices = payloadMap['p_invoices'] as List? ?? const [];
+          final header = invoices.isEmpty ? const {} : (invoices.first as Map)['header'] as Map? ?? const {};
+          final saved = res.data as List;
+          for (var k = 0; k < saved.length; k++) {
+            final realNo = (saved[k] as Map)['invoice_no'] as String?;
+            if (realNo == null) continue;
+            await _renameLocalDocument(
+              'SALES_INVOICE', '${doc.documentId}-${k + 1}', realNo,
+              header['client_id'] as String? ?? '',
+              header['company_id'] as String? ?? '',
+            );
+          }
+        }
         final newId = res.data is String ? res.data as String : null;
         if (newId != null && newId != doc.documentId) {
           final header = payloadMap['p_header'] as Map<String, dynamic>? ?? const {};

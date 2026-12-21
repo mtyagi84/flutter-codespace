@@ -320,6 +320,16 @@ abstract class SalesInvoiceRepository {
     bool creditInvoiceScreen = false,
   });
 
+  /// Saves (and, when [approve], approves) two or more invoices for one
+  /// cart that had to split by currency (migration 246), in one database
+  /// transaction. Each entry: {header, lines, charges, batches, serials,
+  /// bank}. Returns [{invoice_no, invoice_date}] in the same order.
+  Future<List<Map<String, dynamic>>> saveSplit({
+    required List<Map<String, dynamic>> invoices,
+    required String userId,
+    bool approve = true,
+  });
+
   /// Caches an invoice locally for offline read-back/print. Called after
   /// every online save and on every offline save (Direct mode only —
   /// before enqueue).

@@ -42,6 +42,7 @@ class SalesInvoiceLocalDs {
         'tracking_type': p.trackingType,
         'sales_tax_group_id': p.salesTaxGroupId,
         'cost_currency_id': p.costCurrencyId,
+        'force_invoice_currency_id': p.forceInvoiceCurrencyId,
         'uom': {'description': uomRow?['description']},
       });
     }

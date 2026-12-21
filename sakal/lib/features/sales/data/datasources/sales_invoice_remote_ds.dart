@@ -830,7 +830,7 @@ class SalesInvoiceRemoteDs {
       'company_id': 'eq.$companyId',
       'is_deleted': 'eq.false',
       'is_active':  'eq.true',
-      'select':     'id,product_code,product_name,base_uom_id,tracking_type,sales_tax_group_id,'
+      'select':     'id,product_code,product_name,base_uom_id,tracking_type,sales_tax_group_id,force_invoice_currency_id,'
           'cost_currency_id,min_selling_price,flags,category_id,barcode,'
           'uom:rim_common_masters!base_uom_id(description)',
       'order':      'product_code.asc',
@@ -863,7 +863,7 @@ class SalesInvoiceRemoteDs {
       'select':     'uom_id,conversion_factor,'
           'uom:rim_common_masters!uom_id(description),'
           'product:rim_products!product_id(id,product_code,product_name,base_uom_id,'
-          'tracking_type,sales_tax_group_id,is_active,is_deleted,min_selling_price,flags,category_id)',
+          'tracking_type,sales_tax_group_id,force_invoice_currency_id,is_active,is_deleted,min_selling_price,flags,category_id)',
       'limit':      '1',
     });
     final list = res.data as List;
@@ -896,7 +896,7 @@ class SalesInvoiceRemoteDs {
       'barcode':    'eq.$code',
       'is_deleted': 'eq.false',
       'is_active':  'eq.true',
-      'select':     'id,product_code,product_name,base_uom_id,tracking_type,sales_tax_group_id,'
+      'select':     'id,product_code,product_name,base_uom_id,tracking_type,sales_tax_group_id,force_invoice_currency_id,'
           'min_selling_price,flags,category_id,uom:rim_common_masters!base_uom_id(description)',
       'limit':      '1',
     });
@@ -920,7 +920,7 @@ class SalesInvoiceRemoteDs {
       'part_number': 'eq.$code',
       'is_deleted':  'eq.false',
       'is_active':   'eq.true',
-      'select':      'id,product_code,product_name,base_uom_id,tracking_type,sales_tax_group_id,category_id,'
+      'select':      'id,product_code,product_name,base_uom_id,tracking_type,sales_tax_group_id,force_invoice_currency_id,category_id,'
           'uom:rim_common_masters!base_uom_id(description)',
       'limit':       '1',
     });
@@ -1053,6 +1053,19 @@ class SalesInvoiceRemoteDs {
   }
 
   // ── Save / Approve / Cancel ────────────────────────────────────────────────
+
+  Future<List<Map<String, dynamic>>> saveSplit({
+    required List<Map<String, dynamic>> invoices,
+    required String userId,
+    bool approve = true,
+  }) async {
+    final res = await _dio.post('/rpc/fn_save_split_sales_invoices', data: {
+      'p_invoices': invoices,
+      'p_user_id':  userId,
+      'p_approve':  approve,
+    });
+    return (res.data as List).cast<Map<String, dynamic>>();
+  }
 
   Future<String> save({
     required Map<String, dynamic> header,

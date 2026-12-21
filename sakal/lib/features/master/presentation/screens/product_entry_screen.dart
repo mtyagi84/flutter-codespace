@@ -101,6 +101,7 @@ class _ProductEntryScreenState extends ConsumerState<ProductEntryScreen>
   // allowed regardless — only editing/deleting an EXISTING one locks.
   bool    _baseUomLocked = false;
   String? _costCurrencyId;
+  String? _forceInvoiceCurrencyId;
   String? _salesTaxId;
   String? _purchTaxId;
 
@@ -307,6 +308,7 @@ class _ProductEntryScreenState extends ConsumerState<ProductEntryScreen>
     _itemColorDisplay   = _colors.where((c) => c.id == p.itemColorId).firstOrNull?.description;
     _baseUomId          = p.baseUomId;
     _costCurrencyId     = p.costCurrencyId;
+    _forceInvoiceCurrencyId = p.forceInvoiceCurrencyId;
     _salesTaxId         = p.salesTaxGroupId;
     _purchTaxId         = p.purchaseTaxGroupId;
 
@@ -369,6 +371,8 @@ class _ProductEntryScreenState extends ConsumerState<ProductEntryScreen>
         'standard_cost': double.tryParse(_stdCostCtrl.text) ?? 0,
         'allowed_cost_variance': double.tryParse(_varCtrl.text) ?? 0,
         if (_costCurrencyId != null) 'cost_currency_id':      _costCurrencyId,
+        // Always sent, so clearing it really clears it.
+        'force_invoice_currency_id': _forceInvoiceCurrencyId,
         if (_salesTaxId != null)    'sales_tax_group_id':    _salesTaxId,
         if (_purchTaxId != null)    'purchase_tax_group_id': _purchTaxId,
         if (_hsnCtrl.text.isNotEmpty) 'hsn_sac_code': _hsnCtrl.text.trim(),
@@ -1030,6 +1034,33 @@ class _ProductEntryScreenState extends ConsumerState<ProductEntryScreen>
             ),
             const SizedBox(height: 4),
             const Text('Optional: procurement reference currency',
+                style: TextStyle(fontSize: 11, color: AppColors.textSecondary)),
+          ]),
+        ]),
+        const SizedBox(height: 16),
+        SakalFieldRow(isMobile: mobile, children: [
+          Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            SakalFieldCard(
+              label:    'Always Invoice In',
+              editable: true,
+              child: DropdownButtonFormField<String?>(
+                key: ValueKey('force-ccy-$_forceInvoiceCurrencyId'),
+                initialValue: _currencies.any((c) => c['id'] == _forceInvoiceCurrencyId) ? _forceInvoiceCurrencyId : null,
+                isExpanded: true, isDense: true, itemHeight: null,
+                style: _fieldStyle,
+                decoration: _bare(),
+                items: [
+                  const DropdownMenuItem(value: null, child: Text('— Invoice currency —')),
+                  ..._currencies.map((c) => DropdownMenuItem(
+                      value: c['id'] as String,
+                      child: Text('${c['currency_id']} — ${c['currency_name']}',
+                          overflow: TextOverflow.ellipsis))),
+                ],
+                onChanged: (id) => setState(() => _forceInvoiceCurrencyId = id),
+              ),
+            ),
+            const SizedBox(height: 4),
+            const Text('Optional: Quick Invoice bills this product on a separate invoice in this currency',
                 style: TextStyle(fontSize: 11, color: AppColors.textSecondary)),
           ]),
         ]),

@@ -8,8 +8,11 @@ Transfer + Cash Transfer Receipt) implemented 2026-12-16 — migration 244 appli
 4/4 (`e2e/cash_transfer_e2e.js`: shop sends, Main Store receives, ledger checked). Cash Transfer saves drafts
 offline; the receipt is online-only. Step 5 (Quick Invoice bank payment) implemented 2026-12-16 — migration 245
 applied to dev, 8/8 pgTAP + existing Sales Invoice suite 20/20, e2e 3/3 (`e2e/quick_invoice_bank_e2e.js`: real-token
-save → bank payment → approve, BRV with reference, invoice fully settled; screen shows the Bank section). Step 6 not
-started.
+save → bank payment → approve, BRV with reference, invoice fully settled; screen shows the Bank section). Step 6 (forced-currency split) implemented 2026-12-21 — migration 246 applied to dev, 7/7 pgTAP; Product Master
+"Always Invoice In"; Drift v29; Quick Invoice split (banner, two totals, by-currency payment allocation, one-call
+save, offline as one queue item); Sales widget tests 101/101; e2e 3/3 (`e2e/split_invoice_e2e.js`: API pair, banner
++ two totals on screen, real Save from the screen giving CDF 10,000 paid in CDF + USD 25 paid in USD as two linked
+approved invoices). All six build steps are done. Not covered: POS and the other sales screens do not split yet.
 
 **Correction to Finding 4 (verified 2026-12-16 against the live fn_approve_sales_invoice):** cash in two currencies is
 NOT blended. Sales invoices already carry `collected_amount_local` and `collected_amount_base`, posted to separate
@@ -355,3 +358,19 @@ discounts/charges are split across the two invoices in proportion to each invoic
   reference for reprint/returns/reports. Two receipts print. Offline queues the pair as one item.
 - **Payment split: currency-wise.** USD tenders settle the USD invoice first, ZMW tenders settle the
   ZMW invoice first; any excess converts and applies to the other invoice; Bank fills whatever remains.
+- **UI (decided 2026-12-16):** banner + two totals; the line grid is unchanged.
+- **Flag (decided 2026-12-16): Product Master only** — `rim_products.force_invoice_currency_id`, a currency picker
+  labelled "Always invoice in currency", blank = normal. Not a USD checkbox, so nothing is hardcoded.
+
+### Step 6 build design (2026-12-16)
+- Migration 246: the product field; `rih_sales_invoices.split_group_id` linking the pair;
+  `fn_save_split_sales_invoices(p_invoices jsonb, p_user_id, p_approve)` saving (and optionally approving) every
+  invoice of a split sale in ONE transaction via the unchanged `fn_save_sales_invoice` /
+  `fn_set_sales_invoice_bank_collection` / `fn_approve_sales_invoice`.
+- Product lookups and the offline product cache carry the field, so a split also happens offline (offline queues the
+  wrapper with `p_approve = false` as one item).
+- Quick Invoice, DIRECT mode only (AGAINST_* copy lines from the source document): a line is "split" when its
+  product's forced currency differs from the invoice currency; it is priced (`fn_get_active_price` target currency)
+  and totalled in its own currency. One forced currency per cart. Charges split by each invoice's item value; the
+  header discount already fans out per line. Payment allocation as above. Save confirms both numbers and prints both.
+- Known scope limit: the rule is applied by Quick Invoice; POS and the other sales screens do not split yet.
