@@ -625,6 +625,14 @@ Real bug caught live: migration 054 re-run failed with `trigger "trg_rih_purchas
 
 Both need an explicit `DROP FUNCTION IF EXISTS fn_name(<old arg types>)` immediately before the `CREATE OR REPLACE`, same shape as the trigger/policy fix above. Both caught live in migration 080 (manufacturing_date retrofit): #1 widening `fn_compute_stock_count_variance`'s `RETURNS TABLE`, #2 appending `fn_post_stock_movement`'s new parameter.
 
+### New client-scoped table — add it to the tenant purge list in the same migration
+`fn_delete_client_permanently` (229, latest 248) deletes from an explicit `v_tables` array under
+`session_replication_role = replica`, so a table missing from that array is silently ORPHANED, never a loud error.
+Missed twice (238's `ric_outbound_emails` → fixed in 239; 244's Cash Transfer tables → fixed in 248). Any migration
+that creates a table with a `client_id` column must also re-issue that function with the new name added (copy the
+latest definition). Check: every `information_schema.columns` table with `client_id` appears in
+`pg_get_functiondef('fn_delete_client_permanently(uuid,text,text)'::regprocedure)`.
+
 ### New function names — check the LIVE database for the name first, every time
 `CREATE OR REPLACE FUNCTION` with a name AND parameter-type list that already exist silently REPLACES that function,
 even when it belongs to a different module. Real incident (2026-12-16, migration 244): a new Cash Transfer
