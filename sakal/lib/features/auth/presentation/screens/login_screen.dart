@@ -17,6 +17,8 @@ import '../../../../core/services/offline_session_cache.dart';
 import '../../../../core/sync/master_data_sync_service.dart';
 import '../../../../core/sync/sync_engine.dart';
 import '../../../../core/theme/app_colors.dart';
+import '../../../../core/utils/responsive.dart';
+import 'phone_auth.dart';
 
 class LoginScreen extends ConsumerStatefulWidget {
   const LoginScreen({super.key});
@@ -279,6 +281,39 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
 
   @override
   Widget build(BuildContext context) {
+    if (Responsive.isMobile(context)) {
+      return PhoneSignIn(
+        formKey: _formKey,
+        email: _emailCtrl,
+        clientId: _clientNoCtrl,
+        username: _usernameCtrl,
+        password: _passwordCtrl,
+        savedClient: LocalStorage.clientNo,
+        byEmail: _loginByEmail,
+        obscure: _obscure,
+        loading: _loading,
+        offlineAvailable: !kIsWeb && _clientSaved && _hasCache,
+        workOffline: _workOffline,
+        error: _error,
+        onMethodChanged: (byEmail) => setState(() {
+          _loginByEmail = byEmail;
+          _error = null;
+        }),
+        onTogglePassword: () => setState(() => _obscure = !_obscure),
+        onOfflineChanged: (enabled) => setState(() {
+          _workOffline = enabled;
+          if (enabled) _loginByEmail = false;
+          _error = null;
+        }),
+        onSubmit: () {
+          if (_loading) return;
+          FocusScope.of(context).unfocus();
+          _submit();
+        },
+        onRegister: () => context.go(RouteNames.register),
+        onHelp: _showRegistrationHelp,
+      );
+    }
     return Scaffold(
       backgroundColor: AppColors.primary,
       body: Center(
@@ -599,6 +634,19 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   }
 
   void _showRegistrationHelp() {
+    if (Responsive.isMobile(context)) {
+      FocusScope.of(context).unfocus();
+      showDialog<void>(
+        context: context,
+        builder: (dialog) => PhoneRegistrationHelp(
+          onRegister: () {
+            Navigator.of(dialog).pop();
+            context.go(RouteNames.register);
+          },
+        ),
+      );
+      return;
+    }
     showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(

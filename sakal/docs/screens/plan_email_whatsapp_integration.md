@@ -63,7 +63,7 @@ outside my control, the tenant's own setup steps (I can guide, not perform them)
   works for them. No platform default exists for WhatsApp — the UI says so plainly rather than implying
   it "just works."
 - **Email: hybrid — platform default + tenant override.** A tenant who hasn't configured their own
-  provider gets messages sent via the PLATFORM's own Resend account (Rigevedam's), with the tenant's
+  provider gets messages sent via the PLATFORM's own Resend account (Rigvedam Innovations’), with the tenant's
   business name as the display name and the tenant's own email as Reply-To — e.g. `"ABC Traders"
   <notifications@sakal-erp.com>`, Reply-To `abc@theirdomain.com` — so it works immediately with zero
   setup, and replies land with the tenant, not the platform. A tenant can later add their own Resend/
@@ -72,7 +72,7 @@ outside my control, the tenant's own setup steps (I can guide, not perform them)
   exist — absence = use platform default, same "missing row = default" convention already used for
   `ric_user_sales_controls`) vs `TENANT_SMTP`/`TENANT_RESEND` (their own credentials populated).
 - One platform-level settings source (env/secrets, NOT a per-tenant table row) holds the shared Resend
-  API key + platform sending domain — this is Rigevedam's own credential, not tenant data.
+  API key + platform sending domain — this is Rigvedam Innovations’ own credential, not tenant data.
 
 ## Phased build plan
 
@@ -98,7 +98,7 @@ outside my control, the tenant's own setup steps (I can guide, not perform them)
   guidance (link out to Meta Business Manager, fields for Business Account ID/Phone Number ID/token once
   the tenant has them) — plus a Message Log report (reuses the existing generic reporting engine) to see
   sent/failed messages.
-- **User's own setup steps, in parallel**: ONE platform-level Resend account (Rigevedam's, used as the
+- **User's own setup steps, in parallel**: ONE platform-level Resend account (Rigvedam Innovations’, used as the
   email fallback for every tenant) + verified sending domain. WhatsApp setup is per-tenant and happens
   later, whenever a specific tenant wants that channel — not a Phase-1 blocker since Email can ship
   working for everyone immediately via the platform default. A short setup guide will be written for

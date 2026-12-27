@@ -8,7 +8,7 @@ class AppConfig {
   // can't be routed through this (OS-level app names, read only at
   // build time).
   static const String shortName   = 'LiteLink';
-  static const String companyName = 'Rigevedam Innovations';
+  static const String companyName = 'Rigvedam Innovations';
   static const String appTagline  = 'INTEGRATED. INTELLIGENT. IMPACTFUL';
   static const String appVersion  = '1.0.0';
 

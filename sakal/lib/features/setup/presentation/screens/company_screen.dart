@@ -7,8 +7,10 @@ import '../../../../core/layout/screen_header.dart';
 import '../../../../core/network/dio_client.dart';
 import '../../../../core/providers/session_provider.dart';
 import '../../../../core/theme/app_colors.dart';
+import '../../../../core/theme/mobile_ui.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/widgets/sakal_field_row.dart';
+import '../../../auth/presentation/screens/phone_auth.dart';
 
 class CompanyScreen extends ConsumerStatefulWidget {
   // Threaded from login_screen.dart's first-login redirect (migration 225)
@@ -123,50 +125,65 @@ class _CompanyScreenState extends ConsumerState<CompanyScreen>
     showDialog<void>(
       context: context,
       barrierDismissible: false,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Welcome — a few settings to review first'),
-        content: const SingleChildScrollView(
-          child: Column(
+      builder: (ctx) => TouchLayoutScope(
+        enabled: true,
+        child: Builder(builder: (dialog) {
+          final phone = Responsive.isMobile(dialog);
+          final tips = Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(
+              if (phone)
+                const Text('Review these settings before entering products or transactions. Some choices lock after first use.')
+              else const Text(
                 'Before you start creating products and transactions, it\'s worth '
                 'reviewing these company settings — some of them become difficult '
                 'or impossible to change once real data exists:',
                 style: TextStyle(fontSize: 13.5, height: 1.4),
               ),
-              SizedBox(height: 14),
-              _FirstLoginSettingTip(
+              const SizedBox(height: 14),
+              const _FirstLoginSettingTip(
                 title: 'Product Coding',
                 detail: 'Whether products use barcodes and/or part numbers. Locks once any product exists.',
               ),
-              _FirstLoginSettingTip(
+              const _FirstLoginSettingTip(
                 title: 'Inter-Location Model',
                 detail: 'Whether your locations share one set of books or act as separate entities. Locks once any transaction is posted.',
               ),
-              _FirstLoginSettingTip(
+              const _FirstLoginSettingTip(
                 title: 'Quantity Entry Mode',
                 detail: 'Whether staff enter quantities as Pack + Loose or Pack only. Can be changed later.',
               ),
-              _FirstLoginSettingTip(
+              const _FirstLoginSettingTip(
                 title: 'Number Format',
                 detail: 'How numbers are grouped on screen (e.g. 1,15,356 vs 115,356). Can be changed later.',
               ),
-              _FirstLoginSettingTip(
+              const _FirstLoginSettingTip(
                 title: 'Currency Decimal Places',
                 detail: 'How many decimal places each currency\'s rates show. Configured on Finance → Currencies.',
               ),
-              _FirstLoginSettingTip(
+              const _FirstLoginSettingTip(
                 title: 'Quick Invoice Setup',
                 detail: 'Per-cashier settings for fast point-of-sale invoicing. Its own screen, under Setup.',
               ),
             ],
-          ),
-        ),
-        actions: [
-          FilledButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('Got it')),
-        ],
+          );
+          if (phone) {
+            return PhoneAuthDialog(
+              title: 'Check your settings',
+              icon: Icons.tune_rounded,
+              action: 'Got it',
+              child: tips,
+            );
+          }
+          return AlertDialog(
+            title: const Text('Welcome — a few settings to review first'),
+            content: SingleChildScrollView(child: tips),
+            actions: [
+              FilledButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('Got it')),
+            ],
+          );
+        }),
       ),
     );
   }
@@ -1236,6 +1253,17 @@ class _FirstLoginSettingTip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (Responsive.isMobile(context)) {
+      final type = Theme.of(context).textTheme;
+      return Padding(
+        padding: const EdgeInsets.only(bottom: MobileUi.md),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(title, style: type.titleSmall?.copyWith(color: MobileUi.green, fontWeight: FontWeight.bold)),
+          const SizedBox(height: MobileUi.xs),
+          Text(detail, style: type.bodyMedium?.copyWith(color: MobileUi.muted, height: 1.4)),
+        ]),
+      );
+    }
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
       child: Row(

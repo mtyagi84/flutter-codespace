@@ -3,12 +3,20 @@ import 'package:go_router/go_router.dart';
 import '../../../../core/config/app_config.dart';
 import '../../../../core/router/route_names.dart';
 import '../../../../core/theme/app_colors.dart';
+import '../../../../core/utils/responsive.dart';
+import 'phone_auth.dart';
 
 class LandingScreen extends StatelessWidget {
   const LandingScreen({super.key});
 
   @override
   Widget build(BuildContext context) {
+    if (Responsive.isMobile(context)) {
+      return PhoneWelcome(
+        onSignIn: () => context.go(RouteNames.login),
+        onRegister: () => context.go(RouteNames.register),
+      );
+    }
     return Scaffold(
       backgroundColor: AppColors.primary,
       body: SafeArea(

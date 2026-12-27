@@ -22,6 +22,8 @@ Duration screenHeaderClearDelay = const Duration(milliseconds: 400);
 class ScreenHeaderInfo {
   final String title;
   final String? subtitle;
+  /// Optional phone-only surface for screens with a matching toolbar below.
+  final Color? mobileBackgroundColor;
 
   /// Static, descriptive "what this screen is for" prose (e.g. "Edit your
   /// company profile, contact details and tax information.") — rendered as
@@ -50,6 +52,7 @@ class ScreenHeaderInfo {
 
   const ScreenHeaderInfo({
     required this.title,
+    this.mobileBackgroundColor,
     this.subtitle,
     this.helpText,
     this.badgeText,

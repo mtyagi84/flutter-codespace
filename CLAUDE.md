@@ -1,7 +1,7 @@
 # SAKAL ERP — Flutter Multi-Platform ERP
 
 ## Project Overview
-**SAKAL** (Sampurna = Complete in Sanskrit) is a full ERP system built by **Rigevedam Innovations** for retail/wholesale stores targeting DRC (Congo) and Zambia — regions with unstable internet. The app works fully online and offline.
+**SAKAL** (Sampurna = Complete in Sanskrit) is a full ERP system built by **Rigvedam Innovations** for retail/wholesale stores targeting DRC (Congo) and Zambia — regions with unstable internet. The app works fully online and offline.
 
 - **App ID**: `com.rigevedam.sakal`
 - **Version**: 1.0.0

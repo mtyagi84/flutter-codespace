@@ -4,15 +4,18 @@ import 'package:go_router/go_router.dart';
 import '../providers/session_provider.dart';
 import '../router/route_names.dart';
 import '../theme/app_colors.dart';
+import '../theme/mobile_ui.dart';
 import '../utils/responsive.dart';
 import '../widgets/offline_banner.dart';
 import 'sidebar.dart';
+import 'mobile_directory.dart';
 import 'top_bar.dart';
 
 class AppShell extends ConsumerStatefulWidget {
   final Widget child;
+  final bool directory;
 
-  const AppShell({required this.child, super.key});
+  const AppShell({required this.child, this.directory = false, super.key});
 
   @override
   ConsumerState<AppShell> createState() => _AppShellState();
@@ -39,11 +42,15 @@ class _AppShellState extends ConsumerState<AppShell> {
     final offline = session.offlineMode;
 
     if (Responsive.isMobile(context)) {
+      final directory = widget.directory;
       return Scaffold(
         key: _scaffoldKey,
-        backgroundColor: AppColors.background,
-        appBar: TopBar(scaffoldKey: _scaffoldKey),
-        drawer: const Drawer(child: Sidebar()),
+        backgroundColor: directory ? MobileUi.canvas : AppColors.background,
+        appBar: TopBar(scaffoldKey: _scaffoldKey, directory: directory),
+        drawer: const MobileMenuDrawer(),
+        bottomNavigationBar: directory && MediaQuery.viewInsetsOf(context).bottom == 0
+            ? MobileDirectoryBar(onMenu: () => _scaffoldKey.currentState?.openDrawer())
+            : null,
         body: Column(
           children: [
             if (offline) const OfflineBanner(),

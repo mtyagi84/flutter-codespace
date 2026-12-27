@@ -109,6 +109,7 @@ import '../../features/finance/presentation/screens/bank_statement_list_screen.d
 import '../../features/finance/presentation/screens/bank_statement_entry_screen.dart';
 import '../../features/finance/presentation/screens/bank_reconciliation_matching_screen.dart';
 import '../layout/app_shell.dart';
+import '../utils/responsive.dart';
 import '../layout/group_landing_screen.dart';
 import '../layout/module_landing_screen.dart';
 import '../providers/session_provider.dart';
@@ -259,10 +260,14 @@ final appRouter = GoRouter(
       routes: [
 
     // Public routes
-    GoRoute(path: RouteNames.landing,  builder: (c, s) => const LandingScreen()),
-    GoRoute(path: RouteNames.login,    builder: (c, s) => const LoginScreen()),
-    GoRoute(path: RouteNames.register, builder: (c, s) => const RegisterScreen()),
-    GoRoute(path: RouteNames.sync,     builder: (c, s) => const SyncScreen()),
+    GoRoute(path: RouteNames.landing, builder: (c, s) =>
+        const TouchLayoutScope(enabled: true, child: LandingScreen())),
+    GoRoute(path: RouteNames.login, builder: (c, s) =>
+        const TouchLayoutScope(enabled: true, child: LoginScreen())),
+    GoRoute(path: RouteNames.register, builder: (c, s) =>
+        const TouchLayoutScope(enabled: true, child: RegisterScreen())),
+    GoRoute(path: RouteNames.sync, builder: (c, s) =>
+        const TouchLayoutScope(enabled: true, child: SyncScreen())),
 
     // Point of Sale — deliberately OUTSIDE the AppShell ShellRoute below:
     // a till has no sidebar/topbar, only its own full-screen Scaffolds. See
@@ -297,7 +302,14 @@ final appRouter = GoRouter(
     // Authenticated routes — all wrapped in AppShell (sidebar + topbar)
     ShellRoute(
       navigatorKey: _appShellNavigatorKey,
-      builder: (context, state, child) => AppShell(child: child),
+      builder: (context, state, child) {
+        final path = state.topRoute?.path ?? state.uri.path;
+        final directory = path == RouteNames.dashboard || path == RouteNames.module || path == RouteNames.group;
+        return TouchLayoutScope(
+          enabled: directory || path == RouteNames.salesInvoices || path == RouteNames.salesInvoiceEntry,
+          child: AppShell(directory: directory, child: child),
+        );
+      },
       routes: [
         GoRoute(
           path: RouteNames.dashboard,

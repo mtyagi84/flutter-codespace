@@ -19,6 +19,9 @@ import '../../../../core/widgets/sakal_field_card.dart';
 import '../../data/models/sales_invoice_header.dart';
 import '../providers/sales_invoice_providers.dart';
 import '../providers/sales_delivery_providers.dart';
+import 'sales_phone_widgets.dart';
+
+part 'sales_list_phone.dart';
 
 class SalesInvoiceListScreen extends ConsumerStatefulWidget {
   const SalesInvoiceListScreen({super.key});
@@ -32,9 +35,19 @@ class _SalesInvoiceListScreenState extends ConsumerState<SalesInvoiceListScreen>
   @override String get screenName => RouteNames.salesInvoices;
 
   @override
+  void refreshScreenHeader() {
+    // A rotation rebuilds the list underneath an open invoice too.
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) {
+      super.refreshScreenHeader();
+    }
+  }
+
+  @override
   ScreenHeaderInfo buildScreenHeader() => ScreenHeaderInfo(
-        title: 'Quick Invoice',
-        actions: canAdd
+    title: Responsive.isMobile(context) ? 'Sales invoices' : 'Quick Invoice',
+    mobileBackgroundColor: pine,
+    subtitle: Responsive.isMobile(context) ? ref.read(sessionProvider)?.companyName : null,
+    actions: canAdd && !Responsive.isMobile(context)
             ? [
                 Padding(
                   padding: const EdgeInsets.only(right: 8),
@@ -196,6 +209,9 @@ class _SalesInvoiceListScreenState extends ConsumerState<SalesInvoiceListScreen>
     final isOffline = session?.offlineMode ?? false;
     final rows = _filtered;
     final isMobile = Responsive.isMobile(context);
+    if (isMobile) {
+      return SalesWorkspace(child: _PhoneList.fromList(this, rows, session?.numberFormat ?? 'INTERNATIONAL'));
+    }
 
     final typeField = SakalFieldCard(
       label: 'Type', editable: true,

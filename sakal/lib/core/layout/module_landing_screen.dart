@@ -4,6 +4,8 @@ import '../models/menu_models.dart';
 import '../providers/session_provider.dart';
 import '../theme/app_colors.dart';
 import 'menu_feature_card.dart';
+import '../utils/responsive.dart';
+import 'mobile_directory.dart';
 
 /// Module-level landing page — replaces the old behavior of a Dashboard
 /// module tile jumping straight into an arbitrary first screen. Shows
@@ -21,6 +23,10 @@ class ModuleLandingScreen extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final menu = ref.watch(menuProvider);
     final module = menu.where((m) => m.moduleCode == moduleCode).firstOrNull;
+
+    if (Responsive.isMobile(context)) {
+      return MobileDirectory(key: ValueKey(moduleCode), module: module);
+    }
 
     if (module == null) {
       return const Center(child: Text('Module not found'));

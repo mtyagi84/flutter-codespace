@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../providers/notification_provider.dart';
 import '../theme/app_colors.dart';
+import '../theme/mobile_ui.dart';
 import '../utils/relative_time.dart';
 
 /// Generic notification bell — reusable beyond Product Movement Analysis'
@@ -10,7 +11,8 @@ import '../utils/relative_time.dart';
 /// (e.g. a workflow-approval module) renders through this same widget with
 /// zero changes here, since it only ever reads title/message/linkRoute.
 class NotificationBell extends ConsumerWidget {
-  const NotificationBell({super.key});
+  const NotificationBell({super.key, this.mobile = false});
+  final bool mobile;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -19,6 +21,10 @@ class NotificationBell extends ConsumerWidget {
 
     return PopupMenuButton<AppNotification>(
       tooltip: 'Notifications',
+      color: mobile ? Colors.white : null,
+      surfaceTintColor: mobile ? Colors.transparent : null,
+      shape: mobile ? const RoundedRectangleBorder(borderRadius: MobileUi.cardCorners) : null,
+      elevation: mobile ? 2 : null,
       offset: const Offset(0, 48),
       icon: Badge(
         isLabelVisible: unreadCount > 0,
@@ -29,7 +35,8 @@ class NotificationBell extends ConsumerWidget {
       itemBuilder: (_) {
         if (notifications.isEmpty) {
           return [
-            const PopupMenuItem(enabled: false, child: Text('No notifications yet')),
+            PopupMenuItem(enabled: false, child: Text('No notifications yet',
+              style: mobile ? Theme.of(context).textTheme.bodyMedium?.copyWith(color: MobileUi.muted) : null)),
           ];
         }
         return notifications.take(20).map((n) {
@@ -42,7 +49,7 @@ class NotificationBell extends ConsumerWidget {
                   width: 8, height: 8, margin: const EdgeInsets.only(right: 8),
                   decoration: BoxDecoration(
                     shape: BoxShape.circle,
-                    color: n.isRead ? Colors.transparent : AppColors.primary,
+                    color: n.isRead ? Colors.transparent : mobile ? MobileUi.green : AppColors.primary,
                   ),
                 ),
                 Expanded(
@@ -52,13 +59,17 @@ class NotificationBell extends ConsumerWidget {
                     children: [
                       Text(n.title,
                           maxLines: 1, overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontWeight: n.isRead ? FontWeight.w400 : FontWeight.w700, fontSize: 13)),
+                          style: mobile ? Theme.of(context).textTheme.titleSmall?.copyWith(color: MobileUi.ink,
+                            fontWeight: n.isRead ? FontWeight.w500 : FontWeight.bold)
+                            : TextStyle(fontWeight: n.isRead ? FontWeight.w400 : FontWeight.w700, fontSize: 13)),
                       if (n.message != null)
                         Text(n.message!,
                             maxLines: 2, overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontSize: 11, color: AppColors.textSecondary)),
+                            style: mobile ? Theme.of(context).textTheme.bodyMedium?.copyWith(color: MobileUi.muted)
+                              : const TextStyle(fontSize: 11, color: AppColors.textSecondary)),
                       Text(relativeTime(n.createdAt),
-                          style: const TextStyle(fontSize: 10, color: AppColors.textDisabled)),
+                          style: mobile ? Theme.of(context).textTheme.bodySmall?.copyWith(color: MobileUi.muted)
+                            : const TextStyle(fontSize: 10, color: AppColors.textDisabled)),
                     ],
                   ),
                 ),

@@ -25,6 +25,10 @@ class SakalFinancialSummaryCard extends ConsumerWidget {
   final String totalLabel;
   final double total;
   final String currencyCode;
+  final Color? backgroundColor;
+
+  /// Stack a label and its value when a narrow review sheet needs more room.
+  final bool adaptAmounts;
 
   const SakalFinancialSummaryCard({
     super.key,
@@ -33,6 +37,8 @@ class SakalFinancialSummaryCard extends ConsumerWidget {
     this.totalLabel = 'GRAND TOTAL',
     required this.total,
     required this.currencyCode,
+    this.backgroundColor,
+    this.adaptAmounts = false,
   });
 
   @override
@@ -40,41 +46,69 @@ class SakalFinancialSummaryCard extends ConsumerWidget {
     final preset = ThemePresetConfig.all[ref.watch(themePresetProvider)]!;
     final numberFormat = ref.watch(sessionProvider)?.numberFormat ?? 'INTERNATIONAL';
 
-    Widget buildRow(SakalSummaryRow r) => Padding(
-          padding: const EdgeInsets.symmetric(vertical: 4),
-          child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-            Text(r.label, style: const TextStyle(color: Colors.white70, fontSize: 13)),
-            Text(
-              '$currencyCode ${AppNumberFormat.amount(r.value, numberFormat)}',
-              style: TextStyle(
-                color: r.isNegative ? const Color(0xFFFFCDD2) : Colors.white,
-                fontWeight: FontWeight.bold,
-                fontSize: 14,
-              ),
-            ),
-          ]),
-        );
+    final grandTotal = Text(
+      '$currencyCode ${AppNumberFormat.amount(total, numberFormat)}',
+      style: const TextStyle(color: Colors.white, fontSize: 32, fontWeight: FontWeight.w900, letterSpacing: -0.5),
+    );
 
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
-        color: preset.primary,
+        color: backgroundColor ?? preset.primary,
         borderRadius: BorderRadius.circular(12),
         boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.12), blurRadius: 10, offset: const Offset(0, 4))],
       ),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Text(eyebrow, style: const TextStyle(color: Colors.white70, fontSize: 10.5, fontWeight: FontWeight.bold, letterSpacing: 1.2)),
         const SizedBox(height: 16),
-        ...rows.map(buildRow),
+        for (final row in rows)
+          _SummaryLine(
+            row: row,
+            amount: '$currencyCode ${AppNumberFormat.amount(row.value, numberFormat)}',
+            adaptAmounts: adaptAmounts,
+          ),
         const Divider(color: Colors.white24, height: 24, thickness: 1),
         Text(totalLabel, style: const TextStyle(color: Colors.white70, fontSize: 10)),
         const SizedBox(height: 4),
-        Text(
-          '$currencyCode ${AppNumberFormat.amount(total, numberFormat)}',
-          style: const TextStyle(color: Colors.white, fontSize: 32, fontWeight: FontWeight.w900, letterSpacing: -0.5),
-        ),
+        if (adaptAmounts)
+          FittedBox(fit: BoxFit.scaleDown, child: grandTotal)
+        else
+          grandTotal,
       ]),
+    );
+  }
+}
+
+class _SummaryLine extends StatelessWidget {
+  const _SummaryLine({required this.row, required this.amount, required this.adaptAmounts});
+
+  final SakalSummaryRow row;
+  final String amount;
+  final bool adaptAmounts;
+
+  @override
+  Widget build(BuildContext context) {
+    final label = Text(row.label, style: const TextStyle(color: Colors.white70, fontSize: 13));
+    final value = Text(
+      amount,
+      style: TextStyle(
+        color: row.isNegative ? const Color(0xFFFFCDD2) : Colors.white,
+        fontWeight: FontWeight.bold,
+        fontSize: 14,
+      ),
+    );
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: adaptAmounts
+          ? OverflowBar(
+              alignment: MainAxisAlignment.spaceBetween,
+              overflowAlignment: OverflowBarAlignment.end,
+              spacing: 8,
+              overflowSpacing: 4,
+              children: [label, FittedBox(fit: BoxFit.scaleDown, child: value)],
+            )
+          : Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [label, value]),
     );
   }
 }

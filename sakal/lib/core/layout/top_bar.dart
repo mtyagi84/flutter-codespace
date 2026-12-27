@@ -15,11 +15,14 @@ import '../widgets/master_data_sync_indicator.dart';
 import '../widgets/notification_bell.dart';
 import '../widgets/sync_status_indicator.dart';
 import 'screen_header.dart';
+import '../theme/mobile_ui.dart';
+import 'mobile_directory.dart';
 
 class TopBar extends ConsumerWidget implements PreferredSizeWidget {
   final GlobalKey<ScaffoldState>? scaffoldKey;
 
-  const TopBar({this.scaffoldKey, super.key});
+  final bool directory;
+  const TopBar({this.scaffoldKey, this.directory = false, super.key});
 
   @override
   Size get preferredSize => const Size.fromHeight(56);
@@ -29,6 +32,10 @@ class TopBar extends ConsumerWidget implements PreferredSizeWidget {
     final session   = ref.watch(sessionProvider);
     final collapsed = ref.watch(sidebarCollapsedProvider);
     final mobile    = Responsive.isMobile(context);
+    final switchLayout = !mobile && directory ? null : TouchLayoutScope.switchAction(context);
+    final location = mobile && directory
+        ? DirectoryLocation.of(context, ref.watch(menuProvider), session?.companyName ?? '')
+        : null;
     final activePreset = ThemePresetConfig.all[ref.watch(themePresetProvider)]!;
     // Every entry/detail screen reached via context.push() (Sales Invoice
     // Entry from its list, GRN Entry from GRN List, ...) previously had NO
@@ -51,14 +58,28 @@ class TopBar extends ConsumerWidget implements PreferredSizeWidget {
     // now-dark one; AppBar's own foregroundColor cascades as a default but
     // several children set an explicit color that overrides it, so those
     // needed individual fixes too, not just the two top-level properties.
+    final mobileSurface = location != null ? MobileUi.pine : mobile ? header?.mobileBackgroundColor : null;
     return AppBar(
-      backgroundColor: activePreset.primary,
+      backgroundColor: mobileSurface ?? activePreset.primary,
       foregroundColor: Colors.white,
       elevation: 0,
-      scrolledUnderElevation: 1,
+      scrolledUnderElevation: mobileSurface == null ? 1 : 0,
       automaticallyImplyLeading: false,
       titleSpacing: 0,
-      leading: canPop
+      leading: location != null
+          ? IconButton(
+              tooltip: location.parent == null ? 'Switch Company' : 'Back',
+              icon: Icon(location.parent == null ? Icons.storefront_outlined : Icons.arrow_back_rounded,
+                  color: Colors.white),
+              onPressed: () {
+                if (location.parent != null) {
+                  context.go(location.parent!);
+                } else if (session != null) {
+                  _showSwitchCompanyDialog(context, ref, session);
+                }
+              },
+            )
+          : canPop
           ? IconButton(
               icon: const Icon(Icons.arrow_back, color: AppColors.sidebarText),
               tooltip: 'Back',
@@ -88,20 +109,31 @@ class TopBar extends ConsumerWidget implements PreferredSizeWidget {
       // space at all. Desktop composites company name + screen title on
       // one line via _buildDesktopTitle, always visible regardless of
       // whether a screen has registered its own header.
-      title: mobile
+      title: location != null
+          ? Text(location.title, maxLines: 1, overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.bold, color: Colors.white))
+          : mobile
           ? (header != null ? _buildScreenTitle(context, header) : null)
           : _buildDesktopTitle(context, header, session),
       actions: [
         const MasterDataSyncIndicator(),
         const SyncStatusIndicator(),
-        ...?header?.actions,
-        const NotificationBell(),
+        if (location == null) ...?header?.actions,
+        NotificationBell(mobile: mobile),
         Padding(
           padding: const EdgeInsets.only(right: 8),
           child: PopupMenuButton<String>(
+            tooltip: mobile ? 'Account' : null,
+            color: mobile ? Colors.white : null,
+            surfaceTintColor: mobile ? Colors.transparent : null,
+            shape: mobile ? const RoundedRectangleBorder(borderRadius: MobileUi.cardCorners) : null,
+            elevation: mobile ? 2 : null,
             offset: const Offset(0, 48),
             onSelected: (val) async {
-              if (val == 'change_password') {
+              if (val == 'sales_layout') {
+                switchLayout?.call();
+              } else if (val == 'change_password') {
                 context.go(RouteNames.changePassword);
               } else if (val == 'offline_settings') {
                 context.go(RouteNames.offlineSettings);
@@ -139,12 +171,13 @@ class TopBar extends ConsumerWidget implements PreferredSizeWidget {
                   // secondary, not primary — the avatar would otherwise be
                   // the exact same color as the now-dark bar behind it and
                   // effectively disappear.
-                  backgroundColor: activePreset.secondary,
+                  backgroundColor: mobile ? MobileUi.mint : activePreset.secondary,
                   child: Text(
                     session?.fullName.isNotEmpty == true
                         ? session!.fullName[0].toUpperCase()
                         : 'U',
-                    style: const TextStyle(
+                    style: mobile ? Theme.of(context).textTheme.labelLarge?.copyWith(
+                        color: MobileUi.pine, fontWeight: FontWeight.bold) : const TextStyle(
                         color: Colors.white,
                         fontSize: 13,
                         fontWeight: FontWeight.w700),
@@ -170,13 +203,19 @@ class TopBar extends ConsumerWidget implements PreferredSizeWidget {
                           fontWeight: FontWeight.w500),
                     ),
                   ),
-                const SizedBox(width: 4),
-                const Icon(Icons.keyboard_arrow_down,
-                    size: 18, color: AppColors.sidebarText),
-                const SizedBox(width: 16),
+                if (mobileSurface == null) ...[
+                  const SizedBox(width: 4),
+                  const Icon(Icons.keyboard_arrow_down,
+                      size: 18, color: AppColors.sidebarText),
+                  const SizedBox(width: 16),
+                ] else
+                  const SizedBox(width: 16),
               ],
             ),
-            itemBuilder: (_) => [
+            itemBuilder: (_) => mobile && session != null
+                ? DirectoryAccount.items(context, session, switchLayout != null, activePreset.label,
+                    ref.read(isCompactDensityProvider), ref.read(userPreferencesProvider) == 'DIRECT', !kIsWeb)
+                : [
               PopupMenuItem(
                 enabled: false,
                 child: Column(
@@ -193,9 +232,10 @@ class TopBar extends ConsumerWidget implements PreferredSizeWidget {
                       children: [
                         const Icon(Icons.business_outlined, size: 12, color: AppColors.textSecondary),
                         const SizedBox(width: 4),
-                        Text(session?.companyName ?? '',
+                        Flexible(child: Text(session?.companyName ?? '',
+                            maxLines: 2, overflow: TextOverflow.ellipsis,
                             style: const TextStyle(
-                                color: AppColors.textSecondary, fontSize: 11, fontWeight: FontWeight.w600)),
+                                color: AppColors.textSecondary, fontSize: 11, fontWeight: FontWeight.w600))),
                       ],
                     ),
                     const SizedBox(height: 4),
@@ -209,6 +249,16 @@ class TopBar extends ConsumerWidget implements PreferredSizeWidget {
                 ),
               ),
               const PopupMenuDivider(),
+              if (switchLayout != null)
+                PopupMenuItem(
+                  value: 'sales_layout',
+                  child: Row(children: [
+                    Icon(mobile ? Icons.desktop_windows_outlined : Icons.touch_app_outlined,
+                        size: 16, color: AppColors.textSecondary),
+                    const SizedBox(width: 8),
+                    Flexible(child: Text(mobile ? 'Use desktop layout' : 'Use touch layout')),
+                  ]),
+                ),
               // Global, app-wide preferences — never a persistent
               // per-screen AppBar icon (see the "Screen header" mandatory
               // pattern in CLAUDE.md). Read via ref.read, not ref.watch —
@@ -331,9 +381,14 @@ class TopBar extends ConsumerWidget implements PreferredSizeWidget {
   // meaningfully more custom state-management machinery than this.
   Future<void> _showThemePicker(BuildContext context, WidgetRef ref) async {
     final active = ref.read(themePresetProvider);
+    final mobile = Responsive.isMobile(context);
     await showDialog<void>(
       context: context,
       builder: (dialogContext) => AlertDialog(
+        scrollable: mobile,
+        backgroundColor: mobile ? Colors.white : null,
+        titleTextStyle: mobile ? Theme.of(context).textTheme.titleLarge?.copyWith(
+            fontWeight: FontWeight.bold, color: MobileUi.pine) : null,
         title: const Text('Choose Theme'),
         content: SizedBox(
           width: 280,
@@ -347,7 +402,8 @@ class TopBar extends ConsumerWidget implements PreferredSizeWidget {
                   width: 16, height: 16,
                   decoration: BoxDecoration(color: config.primary, shape: BoxShape.circle),
                 ),
-                title: Text(config.label),
+                title: Text(config.label, style: mobile
+                    ? Theme.of(dialogContext).textTheme.titleSmall?.copyWith(color: MobileUi.ink) : null),
                 trailing: preset == active ? const Icon(Icons.check, color: AppColors.positive) : null,
                 onTap: () {
                   ref.read(themePresetProvider.notifier).state = preset;
@@ -358,7 +414,9 @@ class TopBar extends ConsumerWidget implements PreferredSizeWidget {
           ),
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.of(dialogContext).pop(), child: const Text('Close')),
+          TextButton(
+            style: mobile ? TextButton.styleFrom(foregroundColor: MobileUi.green) : null,
+            onPressed: () => Navigator.of(dialogContext).pop(), child: const Text('Close')),
         ],
       ),
     );
@@ -369,6 +427,23 @@ class TopBar extends ConsumerWidget implements PreferredSizeWidget {
   // _buildDesktopTitle below for the desktop equivalent, which reuses
   // _buildSubtitleRow for its own second line instead of duplicating it).
   Widget _buildScreenTitle(BuildContext context, ScreenHeaderInfo header) {
+    if (header.mobileBackgroundColor != null && header.subtitle != null) {
+      return Tooltip(
+        message: [header.title, header.subtitle!].join('\n'),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(header.title, maxLines: 1, overflow: TextOverflow.ellipsis,
+              style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.w700, color: Colors.white)),
+            if (MediaQuery.textScalerOf(context).scale(16) <= 22)
+              Text(header.subtitle!, maxLines: 1, overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(color: AppColors.sidebarText)),
+          ],
+        ),
+      );
+    }
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -506,7 +581,7 @@ class TopBar extends ConsumerWidget implements PreferredSizeWidget {
   ) async {
     await showDialog<void>(
       context: context,
-      builder: (_) => _SwitchCompanyDialog(session: session, ref: ref),
+      builder: (_) => _SwitchCompanyDialog(session: session, ref: ref, mobile: Responsive.isMobile(context)),
     );
   }
 }
@@ -517,7 +592,8 @@ class _SwitchCompanyDialog extends StatefulWidget {
   final UserSession session;
   final WidgetRef ref;
 
-  const _SwitchCompanyDialog({required this.session, required this.ref});
+  final bool mobile;
+  const _SwitchCompanyDialog({required this.session, required this.ref, required this.mobile});
 
   @override
   State<_SwitchCompanyDialog> createState() => _SwitchCompanyDialogState();
@@ -606,20 +682,24 @@ class _SwitchCompanyDialogState extends State<_SwitchCompanyDialog> {
   Widget build(BuildContext context) {
     return AlertDialog(
       title: const Text('Switch Company'),
+      scrollable: widget.mobile,
+      backgroundColor: widget.mobile ? Colors.white : null,
+      titleTextStyle: widget.mobile ? Theme.of(context).textTheme.titleLarge?.copyWith(
+          fontWeight: FontWeight.bold, color: MobileUi.pine) : null,
       content: SizedBox(
         width: 340,
         child: _loading
-            ? const SizedBox(
+              ? SizedBox(
                 height: 80,
-                child: Center(child: CircularProgressIndicator()),
+                  child: Center(child: CircularProgressIndicator(color: widget.mobile ? MobileUi.green : null)),
               )
             : _error != null
                 ? Text(_error!,
                     style: const TextStyle(color: AppColors.negative))
                 : _switching
-                    ? const SizedBox(
+                    ? SizedBox(
                         height: 80,
-                        child: Center(child: CircularProgressIndicator()),
+                        child: Center(child: CircularProgressIndicator(color: widget.mobile ? MobileUi.green : null)),
                       )
                     : Column(
                         mainAxisSize: MainAxisSize.min,
@@ -631,10 +711,10 @@ class _SwitchCompanyDialogState extends State<_SwitchCompanyDialog> {
                             leading: Icon(
                               Icons.business,
                               color: isCurrent
-                                  ? AppColors.primary
-                                  : AppColors.textSecondary,
+                                  ? (widget.mobile ? MobileUi.green : AppColors.primary)
+                                  : (widget.mobile ? MobileUi.muted : AppColors.textSecondary),
                             ),
-                            title: Text(co['company_name']!),
+                            title: Text(co['company_name']!, style: widget.mobile ? Theme.of(context).textTheme.titleSmall?.copyWith(color: MobileUi.ink) : null),
                             trailing: isCurrent
                                 ? const Icon(Icons.check,
                                     color: AppColors.positive, size: 18)
@@ -647,6 +727,7 @@ class _SwitchCompanyDialogState extends State<_SwitchCompanyDialog> {
       ),
       actions: [
         TextButton(
+          style: widget.mobile ? TextButton.styleFrom(foregroundColor: MobileUi.green) : null,
           onPressed: () => Navigator.of(context).pop(),
           child: const Text('Cancel'),
         ),

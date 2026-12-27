@@ -6,6 +6,9 @@ import '../../../../core/network/dio_client.dart';
 import '../../../../core/router/route_names.dart';
 import '../../../../core/services/local_storage.dart';
 import '../../../../core/theme/app_colors.dart';
+import '../../../../core/theme/mobile_ui.dart';
+import '../../../../core/utils/responsive.dart';
+import 'phone_auth.dart';
 
 class RegisterScreen extends StatefulWidget {
   const RegisterScreen({super.key});
@@ -15,6 +18,7 @@ class RegisterScreen extends StatefulWidget {
 }
 
 class _RegisterScreenState extends State<RegisterScreen> {
+  bool get _phone => Responsive.isMobile(context);
   int _step = 0;
   bool _loading = false;
   String? _error;
@@ -205,6 +209,30 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
   @override
   Widget build(BuildContext context) {
+    if (_phone) {
+      if (_step == 5) {
+        return PhoneRegistrationDone(
+          clientNo: _clientNo ?? '',
+          onCopy: () {
+            Clipboard.setData(ClipboardData(text: _clientNo ?? ''));
+            ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+              backgroundColor: MobileUi.pine,
+              content: Text('Client ID copied', style: TextStyle(color: Colors.white)),
+              duration: Duration(seconds: 2),
+            ));
+          },
+          onLogin: () => context.go(RouteNames.login),
+        );
+      }
+      return PhoneRegistration(
+        step: _step,
+        form: _buildStepContent(),
+        back: _step == 0 ? () => context.go(RouteNames.landing) : _back,
+        next: _next,
+        busy: _loading,
+        error: _error,
+      );
+    }
     return Scaffold(
       backgroundColor: AppColors.background,
       appBar: _step < 5
@@ -289,13 +317,15 @@ class _RegisterScreenState extends State<RegisterScreen> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        _stepTitle('Accounting Setup'),
+        if (!_phone) _stepTitle('Accounting Setup'),
+        if (_phone) const PhoneAccountingIntro() else ...[
         const Text('Accounting Standard',
             style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: AppColors.textPrimary)),
         const SizedBox(height: 4),
         const Text('Pre-selected from your local currency -- change it if this business follows a different standard.',
             style: TextStyle(fontSize: 12, color: AppColors.textSecondary)),
         const SizedBox(height: 10),
+        ],
         RadioGroup<String>(
           groupValue: _accountingStd,
           onChanged: (v) { if (v != null) setState(() { _accountingStd = v; _accountingStdTouched = true; }); },
@@ -308,17 +338,21 @@ class _RegisterScreenState extends State<RegisterScreen> {
           ]),
         ),
         const SizedBox(height: 24),
+        if (_phone) const Text('Financial year start month') else
         const Text('Financial Year Start Month',
             style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: AppColors.textPrimary)),
         const SizedBox(height: 8),
         DropdownButtonFormField<int>(
           initialValue: _fyStartMonth,
+          isExpanded: _phone,
+          dropdownColor: _phone ? Colors.white : null,
+          borderRadius: _phone ? MobileUi.fieldCorners : null,
           decoration: const InputDecoration(isDense: true),
           items: List.generate(12, (i) => DropdownMenuItem(value: i + 1, child: Text(months[i]))),
           onChanged: (v) => setState(() => _fyStartMonth = v!),
         ),
         const SizedBox(height: 12),
-        Container(
+        if (_phone) const PhoneAccountingNote() else Container(
           padding: const EdgeInsets.all(12),
           decoration: BoxDecoration(color: AppColors.background, borderRadius: BorderRadius.circular(8)),
           child: const Row(children: [
@@ -338,6 +372,12 @@ class _RegisterScreenState extends State<RegisterScreen> {
 
   Widget _accountingStdCard(String value, String title, String subtitle) {
     final selected = _accountingStd == value;
+    if (_phone) {
+      return PhoneAccountingOption(
+        value: value, title: title, subtitle: subtitle, selected: selected,
+        onTap: () => setState(() { _accountingStd = value; _accountingStdTouched = true; }),
+      );
+    }
     return InkWell(
       borderRadius: BorderRadius.circular(8),
       onTap: () => setState(() { _accountingStd = value; _accountingStdTouched = true; }),
@@ -367,14 +407,19 @@ class _RegisterScreenState extends State<RegisterScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _stepTitle('About Your Business'),
+          if (!_phone) _stepTitle('About Your Business'),
           _field(_businessNameCtrl, 'Business / Trading Company Name', required: true),
           Padding(
             padding: const EdgeInsets.only(bottom: 16),
             child: DropdownButtonFormField<String>(
               initialValue: _country,
+              isExpanded: _phone,
+              itemHeight: _phone ? null : kMinInteractiveDimension,
+              dropdownColor: _phone ? Colors.white : null,
+              borderRadius: _phone ? MobileUi.fieldCorners : null,
               decoration: const InputDecoration(labelText: 'Country'),
-              items: _countryOptions.map((c) => DropdownMenuItem(value: c, child: Text(c))).toList(),
+              items: _countryOptions.map((c) => DropdownMenuItem(value: c,
+                child: Text(c, maxLines: _phone ? 3 : null, overflow: _phone ? TextOverflow.ellipsis : null))).toList(),
               onChanged: (v) => setState(() => _country = v!),
             ),
           ),
@@ -393,7 +438,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Container(
+                  if (_phone) PhoneDialCode(code: _countryDialCodes[_country] ?? '') else Container(
                     padding: const EdgeInsets.symmetric(horizontal: 12),
                     alignment: Alignment.center,
                     decoration: BoxDecoration(
@@ -432,8 +477,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _stepTitle('Company Details'),
-          Container(
+          if (!_phone) _stepTitle('Company Details'),
+          if (_phone) PhoneCompanyNote(name: _businessNameCtrl.text) else Container(
             margin: const EdgeInsets.only(bottom: 16),
             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
             decoration: BoxDecoration(color: AppColors.background, borderRadius: BorderRadius.circular(8)),
@@ -489,7 +534,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _stepTitle('Your First Location'),
+          if (!_phone) _stepTitle('Your First Location'),
           _field(_locationNameCtrl, 'Location Name (e.g. Main Store)', required: true),
           _field(_locationShortCtrl, 'Short Name (max 8 chars)',
               required: true,
@@ -501,6 +546,9 @@ class _RegisterScreenState extends State<RegisterScreen> {
           const SizedBox(height: 8),
           DropdownButtonFormField<String>(
             initialValue: _locationType,
+            isExpanded: _phone,
+            dropdownColor: _phone ? Colors.white : null,
+            borderRadius: _phone ? MobileUi.fieldCorners : null,
             decoration: const InputDecoration(labelText: 'Location Type'),
             items: _locationTypes.entries.map((e) => DropdownMenuItem(value: e.value, child: Text(e.key))).toList(),
             onChanged: (v) => setState(() => _locationType = v!),
@@ -516,7 +564,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          _stepTitle('Administrator Account'),
+          if (!_phone) _stepTitle('Administrator Account'),
           _field(_adminNameCtrl, 'Full Name', required: true),
           _field(_adminEmailCtrl, 'Email Address',
               required: true,
@@ -541,6 +589,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
             decoration: InputDecoration(
               labelText: 'Password',
               suffixIcon: IconButton(
+                tooltip: _phone ? (_obscurePass ? 'Show password' : 'Hide password') : null,
                 icon: Icon(_obscurePass
                     ? Icons.visibility_outlined
                     : Icons.visibility_off_outlined),
@@ -560,6 +609,7 @@ class _RegisterScreenState extends State<RegisterScreen> {
             decoration: InputDecoration(
               labelText: 'Confirm Password',
               suffixIcon: IconButton(
+                tooltip: _phone ? (_obscureConfirm ? 'Show confirmation' : 'Hide confirmation') : null,
                 icon: Icon(_obscureConfirm
                     ? Icons.visibility_outlined
                     : Icons.visibility_off_outlined),
@@ -724,9 +774,10 @@ class _RegisterScreenState extends State<RegisterScreen> {
         controller: ctrl,
         keyboardType: keyboardType,
         decoration: InputDecoration(
-          labelText: label,
+          labelText: _phone ? PhoneRegistration.labels[label] ?? label : label,
           suffixIcon: helpText == null
               ? null
+              : _phone ? PhoneFieldHelp(label: label, message: helpText)
               : Tooltip(
                   message: helpText,
                   triggerMode: TooltipTriggerMode.tap,
@@ -749,7 +800,10 @@ class _RegisterScreenState extends State<RegisterScreen> {
   }) {
     return DropdownButtonFormField<String>(
       initialValue: value,
-      decoration: InputDecoration(labelText: label),
+      isExpanded: _phone,
+      dropdownColor: _phone ? Colors.white : null,
+      borderRadius: _phone ? MobileUi.fieldCorners : null,
+      decoration: InputDecoration(labelText: _phone ? PhoneRegistration.labels[label] ?? label : label),
       items: items
           .map((e) => DropdownMenuItem(value: e, child: Text(e)))
           .toList(),

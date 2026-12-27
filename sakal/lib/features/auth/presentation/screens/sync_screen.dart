@@ -4,6 +4,8 @@ import 'package:go_router/go_router.dart';
 import '../../../../core/router/route_names.dart';
 import '../../../../core/sync/sync_engine.dart';
 import '../../../../core/theme/app_colors.dart';
+import '../../../../core/utils/responsive.dart';
+import 'phone_auth.dart';
 
 class SyncScreen extends ConsumerStatefulWidget {
   const SyncScreen({super.key});
@@ -56,6 +58,14 @@ class _SyncScreenState extends ConsumerState<SyncScreen> {
 
   @override
   Widget build(BuildContext context) {
+    if (Responsive.isMobile(context)) {
+      return PhoneSyncStatus(
+        total: _result?.total ?? _total,
+        done: _result?.synced ?? _done,
+        errors: _result?.errors,
+        onContinue: () => context.go(RouteNames.dashboard),
+      );
+    }
     return Scaffold(
       backgroundColor: AppColors.primary,
       body: Center(

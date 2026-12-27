@@ -2,6 +2,9 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import '../../../../core/layout/mobile_directory.dart';
+import '../../../../core/theme/mobile_ui.dart';
+import '../../../../core/utils/responsive.dart';
 import '../../../../core/layout/menu_feature_card.dart';
 import '../../../../core/models/menu_models.dart';
 import '../../../../core/network/dio_client.dart';
@@ -13,6 +16,8 @@ import '../../../../core/theme/app_colors.dart';
 import '../../../../core/utils/app_logger.dart';
 import '../../../../core/utils/module_icons.dart';
 import '../../../../core/utils/relative_time.dart';
+
+part 'mobile_home.dart';
 
 /// One row from fn_dashboard_pending_actions (migration 157) — a document
 /// type the CURRENT user can approve, with at least one DRAFT/pending doc.
@@ -45,6 +50,8 @@ class DashboardScreen extends ConsumerStatefulWidget {
 class _DashboardScreenState extends ConsumerState<DashboardScreen> {
   List<_PendingAction> _pendingActions = [];
   bool _loadingPending = true;
+  bool _pendingFailed = false;
+  int _pendingRequest = 0;
   final _favoriteSearchCtrl = TextEditingController();
   String _favoriteSearch = '';
 
@@ -62,6 +69,7 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
   }
 
   Future<void> _loadPendingActions() async {
+    final request = ++_pendingRequest;
     final session = ref.read(sessionProvider);
     if (session == null) return;
     try {
@@ -73,10 +81,14 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
       final list = (res.data as List<dynamic>)
           .map((e) => _PendingAction.fromJson(e as Map<String, dynamic>))
           .toList();
-      if (mounted) setState(() { _pendingActions = list; _loadingPending = false; });
+      if (mounted && request == _pendingRequest) {
+        setState(() { _pendingActions = list; _loadingPending = false; _pendingFailed = false; });
+      }
     } catch (e, st) {
       AppLogger.error('DashboardPendingActions', e, st);
-      if (mounted) setState(() => _loadingPending = false);
+      if (mounted && request == _pendingRequest) {
+        setState(() { _loadingPending = false; _pendingFailed = true; });
+      }
     }
   }
 
@@ -92,6 +104,12 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
     final session = ref.watch(sessionProvider);
     final menu = ref.watch(menuProvider);
     final notifications = ref.watch(notificationProvider);
+    final mobile = Responsive.isMobile(context);
+    ref.listen(sessionProvider.select((s) => (s?.clientId, s?.companyId, s?.userId)), (_, __) {
+      if (!mobile) return;
+      setState(() { _pendingActions = []; _pendingFailed = false; _loadingPending = true; });
+      _loadPendingActions();
+    });
 
     final favorites = [
       for (final m in menu)
@@ -99,6 +117,15 @@ class _DashboardScreenState extends ConsumerState<DashboardScreen> {
           for (final f in g.features)
             if (f.isFavorite) f,
     ];
+
+    if (mobile && session != null) {
+      return _MobileHome(
+        session: session, greeting: _greeting(), menu: menu,
+        favorites: favorites, notifications: notifications,
+        pending: _pendingActions, loading: _loadingPending, failed: _pendingFailed,
+        refresh: _loadPendingActions,
+      );
+    }
 
     return ListView(
       padding: const EdgeInsets.all(20),
