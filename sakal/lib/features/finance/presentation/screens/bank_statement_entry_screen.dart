@@ -18,6 +18,7 @@ import '../../../../core/utils/deferred_row_disposal.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
 import '../../../../core/widgets/sakal_field_row.dart';
+import '../../../../core/widgets/sakal_header_action_button.dart';
 import '../../../../core/widgets/sakal_table_header_bar.dart';
 import '../../data/bank_statement_parser.dart';
 
@@ -110,12 +111,32 @@ class _BankStatementEntryScreenState extends ConsumerState<BankStatementEntryScr
   bool _parseResultIsWarning = false;
 
   @override
-  ScreenHeaderInfo buildScreenHeader() => ScreenHeaderInfo(
-        title: _isNew ? 'New Bank Statement' : 'Bank Statement · ${widget.statementNo}',
-        subtitle: _isNew ? 'Unsaved draft' : null,
-        badgeText: _status != 'DRAFT' ? _status : null,
-        badgeColor: _status == 'APPROVED' ? AppColors.positive : AppColors.secondary,
-      );
+  ScreenHeaderInfo buildScreenHeader() {
+    // Desktop: Save Draft / Save & Approve in the TopBar; phones keep the
+    // body-level button row below the lines (no spare AppBar width).
+    final showActions = _status == 'DRAFT' && canEdit && !Responsive.isMobile(context);
+    return ScreenHeaderInfo(
+      title: _isNew ? 'New Bank Statement' : 'Bank Statement · ${widget.statementNo}',
+      subtitle: _isNew ? 'Unsaved draft' : null,
+      badgeText: _status != 'DRAFT' ? _status : null,
+      badgeColor: _status == 'APPROVED' ? AppColors.positive : AppColors.secondary,
+      actions: showActions
+          ? [
+              SakalHeaderActionButton(
+                label: 'Save Draft', icon: Icons.save_outlined, kind: SakalActionKind.save,
+                loading: _saving, onPressed: _saving ? null : () => _save(),
+              ),
+              Tooltip(
+                message: _hasUnreviewedLines ? 'All PDF-extracted lines must be reviewed before approving.' : '',
+                child: SakalHeaderActionButton(
+                  label: 'Save & Approve', icon: Icons.check_circle_outline, kind: SakalActionKind.approve,
+                  onPressed: (_saving || _hasUnreviewedLines) ? null : () => _save(andApprove: true),
+                ),
+              ),
+            ]
+          : const [],
+    );
+  }
 
   @override
   void initState() {
@@ -575,7 +596,7 @@ class _BankStatementEntryScreenState extends ConsumerState<BankStatementEntryScr
               ? Column(children: _lines.map((row) => _buildLineCard(row, canEditNow, isMobile)).toList())
               : _buildLinesTable(canEditNow),
         const SizedBox(height: 20),
-        if (canEditNow)
+        if (canEditNow && isMobile)
           Row(children: [
             Expanded(
               child: OutlinedButton(

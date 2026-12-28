@@ -11,6 +11,7 @@ import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/mobile_ui.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/widgets/sakal_field_row.dart';
+import '../../../../core/widgets/sakal_header_action_button.dart';
 import '../../../auth/presentation/screens/phone_auth.dart';
 
 class CompanyScreen extends ConsumerStatefulWidget {
@@ -477,20 +478,9 @@ class _CompanyScreenState extends ConsumerState<CompanyScreen>
   // into the bar ("doesn't look like a real button"). Explicit
   // secondary/amber styling gives it real contrast. Same fix applied to
   // Consumption Area Setup's own Save button.
-  Widget _buildSaveButton() => SizedBox(
-        width: 200,
-        child: ElevatedButton(
-          style: ElevatedButton.styleFrom(
-            backgroundColor: AppColors.secondary,
-            foregroundColor: Colors.white,
-          ),
-          onPressed: _saving ? null : _save,
-          child: _saving
-              ? const SizedBox(
-                  height: 20, width: 20,
-                  child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
-              : const Text('Save Changes'),
-        ),
+  Widget _buildSaveButton() => SakalHeaderActionButton(
+        label: 'Save Changes', icon: Icons.save_outlined, kind: SakalActionKind.save,
+        loading: _saving, onPressed: _saving ? null : _save,
       );
 
   // ── Section: Basic Information ────────────────────────────────────────────

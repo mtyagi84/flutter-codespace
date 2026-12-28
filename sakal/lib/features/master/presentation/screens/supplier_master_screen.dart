@@ -12,6 +12,7 @@ import '../../../../core/theme/theme_presets.dart';
 import '../../../../core/utils/account_transaction_check.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
+import '../../../../core/widgets/sakal_header_action_button.dart';
 import '../../../../core/widgets/sakal_autocomplete.dart';
 import '../../../../core/widgets/sakal_field_card.dart';
 import '../../../../core/widgets/sakal_field_row.dart';
@@ -42,9 +43,19 @@ class _SupplierMasterScreenState extends ConsumerState<SupplierMasterScreen>
   ScreenHeaderInfo buildScreenHeader() {
     final offline = ref.read(sessionProvider)?.offlineMode ?? false;
     final showPanel = _isAdd || _selected != null;
+    // Desktop: the open record's Save sits in the TopBar like every entry
+    // screen; phones keep it in the form panel's own header.
+    final showSave = showPanel && !offline && (_isAdd ? canAdd : canEdit) && !Responsive.isMobile(context);
     return ScreenHeaderInfo(
       title: 'Suppliers',
-      actions: (!offline && canAdd && !showPanel)
+      actions: showSave
+          ? [
+              SakalHeaderActionButton(
+                label: _isAdd ? 'Create Supplier' : 'Save Changes', icon: Icons.save_outlined,
+                kind: SakalActionKind.save, loading: _saving, onPressed: _saving ? null : _save,
+              ),
+            ]
+          : (!offline && canAdd && !showPanel)
           ? [
               Padding(
                 padding: const EdgeInsets.only(right: 8),
@@ -649,8 +660,6 @@ class _SupplierMasterScreenState extends ConsumerState<SupplierMasterScreen>
               ])
             : Row(children: [
                 Expanded(child: _formTitleBlock(isAdd)),
-                _formActionButtons(isAdd, offline),
-                const SizedBox(width: 8),
                 _formCloseButton(),
               ]),
       ),

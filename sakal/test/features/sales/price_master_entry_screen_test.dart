@@ -149,9 +149,10 @@ void main() {
       expect(find.text('Save Draft'), findsOneWidget);
       // A brand-new, never-saved batch has no entry number yet, so no print
       // button; canApprove also defaults false from the harness's empty
-      // menuProvider, so no Approve button either.
+      // menuProvider, so no Approve button either — the desktop TopBar
+      // carries Save Draft only.
       expect(find.text('Approve'), findsNothing);
-      expect(header?.actions, isEmpty);
+      expect(header?.actions.length, 1);
     });
 
     testWidgets('blocks save and shows a validation message when no lines are added', (tester) async {

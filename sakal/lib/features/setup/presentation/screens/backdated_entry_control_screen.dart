@@ -13,6 +13,7 @@ import '../../../../core/theme/app_colors.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
 import '../../../../core/widgets/offline_banner.dart';
+import '../../../../core/widgets/sakal_header_action_button.dart';
 
 /// Per-transaction-type backdate window — an operational guardrail, distinct
 /// from Period Close's compliance-grade lock. Missing/inactive row =
@@ -221,19 +222,9 @@ class _BackdatedEntryControlScreenState extends ConsumerState<BackdatedEntryCont
   // Same fix as Company Setup / Consumption Area Setup — ElevatedButton's
   // themed background matches the TopBar's own primary color, so without
   // an explicit contrasting style this button visually vanishes into the bar.
-  Widget _buildSaveButton() => SizedBox(
-        width: 160,
-        child: ElevatedButton(
-          style: ElevatedButton.styleFrom(
-            backgroundColor: AppColors.secondary,
-            foregroundColor: Colors.white,
-          ),
-          onPressed: _saving ? null : _save,
-          child: _saving
-              ? const SizedBox(height: 18, width: 18,
-                  child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
-              : const Text('Save Changes'),
-        ),
+  Widget _buildSaveButton() => SakalHeaderActionButton(
+        label: 'Save Changes', icon: Icons.save_outlined, kind: SakalActionKind.save,
+        loading: _saving, onPressed: _saving ? null : _save,
       );
 
   Widget _buildRow(_TxnTypeRow row, bool offline, bool isMobile) {

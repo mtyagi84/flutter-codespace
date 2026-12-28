@@ -5,9 +5,11 @@ import '../../../../core/layout/screen_header.dart';
 import '../../../../core/network/dio_client.dart';
 import '../../../../core/providers/session_provider.dart';
 import '../../../../core/theme/app_colors.dart';
+import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
 import '../../../../core/widgets/offline_banner.dart';
 import '../../../../core/widgets/sakal_autocomplete.dart';
+import '../../../../core/widgets/sakal_header_action_button.dart';
 import '../../data/user_location_access_helper.dart';
 import '../widgets/location_access_picker.dart';
 
@@ -23,10 +25,24 @@ class _UserLocationAccessScreenState extends ConsumerState<UserLocationAccessScr
   @override String get screenName => '/setup/user-location-access';
 
   @override
-  ScreenHeaderInfo buildScreenHeader() => const ScreenHeaderInfo(
-        title: 'User Location Access',
-        subtitle: 'Restrict which locations a user can work at, and mark their default location.',
-      );
+  ScreenHeaderInfo buildScreenHeader() {
+    // Desktop: Save in the TopBar once a user is picked; phones keep it in
+    // the body below the location list.
+    final offline = ref.read(sessionProvider)?.offlineMode ?? false;
+    final showSave = _userId != null && !_loadingAccess && !Responsive.isMobile(context);
+    return ScreenHeaderInfo(
+      title: 'User Location Access',
+      subtitle: 'Restrict which locations a user can work at, and mark their default location.',
+      actions: showSave
+          ? [
+              SakalHeaderActionButton(
+                label: 'Save', icon: Icons.save_outlined, kind: SakalActionKind.save,
+                loading: _saving, onPressed: (_saving || !canEdit || offline) ? null : _save,
+              ),
+            ]
+          : const [],
+    );
+  }
 
   List<Map<String, dynamic>> _users     = [];
   List<Map<String, dynamic>> _locations = [];
@@ -234,7 +250,7 @@ class _UserLocationAccessScreenState extends ConsumerState<UserLocationAccessScr
                                     ),
                               const SizedBox(height: 20),
 
-                              Row(
+                              if (Responsive.isMobile(context)) Row(
                                 mainAxisAlignment: MainAxisAlignment.end,
                                 children: [
                                   SizedBox(

@@ -10,6 +10,7 @@ import '../../../../core/utils/app_logger.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
 import '../../../../core/widgets/offline_banner.dart';
+import '../../../../core/widgets/sakal_header_action_button.dart';
 import '../../../../core/widgets/sakal_autocomplete.dart';
 import '../../domain/repositories/department_consumption_area_repository.dart';
 import '../providers/department_consumption_area_providers.dart';
@@ -45,24 +46,9 @@ class _DepartmentConsumptionAreaScreenState extends ConsumerState<DepartmentCons
       helpText: 'Link each Consumption Area to one Department and one expense account',
       actions: (canEdit && !_loading)
           ? [
-              Padding(
-                padding: const EdgeInsets.only(right: 8),
-                // Placed in the TopBar's own actions row (primary-color
-                // background) — FilledButton's default M3 styling also
-                // derives from colorScheme.primary (the SAME color), which
-                // made the button visually vanish into the bar. Explicit
-                // secondary/amber styling gives it real contrast, same fix
-                // as Company Setup's own Save button.
-                child: FilledButton(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: AppColors.secondary,
-                    foregroundColor: Colors.white,
-                  ),
-                  onPressed: _saving ? null : _saveAll,
-                  child: _saving
-                      ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                      : const Text('Save'),
-                ),
+              SakalHeaderActionButton(
+                label: 'Save', icon: Icons.save_outlined, kind: SakalActionKind.save,
+                loading: _saving, onPressed: _saving ? null : _saveAll,
               ),
             ]
           : const [],

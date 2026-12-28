@@ -9,6 +9,7 @@ import '../../../../core/network/dio_client.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
 import '../../../../core/widgets/sakal_autocomplete.dart';
+import '../../../../core/widgets/sakal_header_action_button.dart';
 
 /// Quick Invoice Setup — per-user cash-sale defaults (088_quick_invoice_config.sql:
 /// ric_user_quick_invoice_setup). Admin-facing, same "pick a user, edit their
@@ -35,7 +36,7 @@ class _QuickInvoiceSetupScreenState extends ConsumerState<QuickInvoiceSetupScree
     final showButtons = !_loadingSetup && _selectedUserId != null && !_locked && (canAdd || canEdit);
     return ScreenHeaderInfo(
       title: 'Quick Invoice Setup',
-      actions: showButtons ? [Padding(padding: const EdgeInsets.only(right: 8), child: _buildActionButtons())] : const [],
+      actions: showButtons ? [_buildActionButtons()] : const [],
     );
   }
 
@@ -317,12 +318,9 @@ class _QuickInvoiceSetupScreenState extends ConsumerState<QuickInvoiceSetupScree
             );
   }
 
-  Widget _buildActionButtons() => FilledButton.icon(
-        onPressed: (_locked || _saving) ? null : _save,
-        icon: _saving
-            ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-            : const Icon(Icons.save_outlined, size: 18),
-        label: const Text('Save'),
+  Widget _buildActionButtons() => SakalHeaderActionButton(
+        label: 'Save', icon: Icons.save_outlined, kind: SakalActionKind.save,
+        loading: _saving, onPressed: (_locked || _saving) ? null : _save,
       );
 
   Widget _buildLocationField() {

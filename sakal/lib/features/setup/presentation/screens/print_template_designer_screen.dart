@@ -17,6 +17,7 @@ import '../../../../core/utils/app_logger.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
 import '../../../../core/widgets/offline_banner.dart';
+import '../../../../core/widgets/sakal_header_action_button.dart';
 import '../../../../core/widgets/sakal_field_row.dart';
 
 /// Mutable working copy of a [PrintTableColumn] — the immutable model has no
@@ -182,10 +183,29 @@ class _PrintTemplateDesignerScreenState extends ConsumerState<PrintTemplateDesig
   String get screenName => RouteNames.printTemplates;
 
   @override
-  ScreenHeaderInfo buildScreenHeader() => const ScreenHeaderInfo(
-        title: 'Template Designer',
-        helpText: 'Design a custom print layout — use Preview to see it with sample data before saving.',
-      );
+  ScreenHeaderInfo buildScreenHeader() {
+    // Desktop: Preview + Save in the TopBar like the entry screens; phones
+    // keep the body-level row (no spare AppBar width).
+    final offline = ref.read(sessionProvider)?.offlineMode ?? false;
+    final desktop = !_loading && !Responsive.isMobile(context);
+    return ScreenHeaderInfo(
+      title: 'Template Designer',
+      helpText: 'Design a custom print layout — use Preview to see it with sample data before saving.',
+      actions: desktop
+          ? [
+              SakalHeaderActionButton(
+                label: 'Preview', icon: Icons.visibility_outlined,
+                loading: _printing, onPressed: _printing ? null : _preview,
+              ),
+              if (canAdd || canEdit)
+                SakalHeaderActionButton(
+                  label: 'Save', icon: Icons.save_outlined, kind: SakalActionKind.save,
+                  loading: _saving, onPressed: (_saving || offline) ? null : _save,
+                ),
+            ]
+          : const [],
+    );
+  }
 
   static const _colorChoices = {
     '#000000': 'Black',
@@ -425,9 +445,8 @@ class _PrintTemplateDesignerScreenState extends ConsumerState<PrintTemplateDesig
   @override
   Widget build(BuildContext context) {
     // Title/subtitle live in the shared TopBar via ScreenHeaderMixin (see
-    // CLAUDE.md's "Screen header" pattern). The Preview + Save buttons stay
-    // in the body — this is a multi-button row (both can show at once),
-    // which the pattern says must NOT move into TopBar.actions.
+    // CLAUDE.md's "Screen header" pattern). Preview + Save are in the TopBar
+    // on desktop (see buildScreenHeader) and in the body on phones.
     refreshScreenHeader();
 
     final isMobile = Responsive.isMobile(context);
@@ -445,8 +464,10 @@ class _PrintTemplateDesignerScreenState extends ConsumerState<PrintTemplateDesig
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Align(alignment: Alignment.centerRight, child: _buildActionsRow(offline)),
-              const SizedBox(height: 16),
+              if (isMobile) ...[
+                Align(alignment: Alignment.centerRight, child: _buildActionsRow(offline)),
+                const SizedBox(height: 16),
+              ],
               if (offline) ...[const OfflineBanner(), const SizedBox(height: 16)],
               if (_error != null) ...[
                 Container(

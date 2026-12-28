@@ -18,6 +18,7 @@ import '../../../../core/utils/product_barcode_search.dart';
 import '../../../../core/utils/deferred_row_disposal.dart';
 import '../../../../core/utils/local_id.dart';
 import '../../../../core/utils/responsive.dart';
+import '../../../../core/widgets/sakal_header_action_button.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
 import '../../../../core/widgets/offline_banner.dart';
 import '../../../../core/widgets/pending_sync_badge.dart';
@@ -84,14 +85,34 @@ class _PriceMasterEntryScreenState extends ConsumerState<PriceMasterEntryScreen>
   @override String get screenName => RouteNames.salesPriceMaster;
 
   @override
-  ScreenHeaderInfo buildScreenHeader() => ScreenHeaderInfo(
-        title: _entryNo != null ? 'Sales Price Master · $_entryNo' : 'New Price Master Batch',
-        subtitle: _status != 'APPROVED' ? (_entryNo != null ? 'Draft' : 'Unsaved draft') : null,
-        badgeText: _status == 'APPROVED' ? 'APPROVED' : null,
-        badgeColor: _status == 'APPROVED' ? AppColors.positive : null,
-        trailingBadge: _entryNo != null ? PendingSyncBadge(documentType: 'PRICE_MASTER', documentId: _entryNo!) : null,
-        actions: _entryNo != null ? [_buildPrintButton()] : const [],
-      );
+  ScreenHeaderInfo buildScreenHeader() {
+    // Desktop: Save Draft / Approve in the TopBar like the transaction entry
+    // screens; phones keep the body-level button row (no spare AppBar width).
+    final isOffline   = ref.read(sessionProvider)?.offlineMode ?? false;
+    final canSave     = _status == 'DRAFT' && (_isNew ? canAdd : canEdit);
+    final showApprove = !isOffline && _status == 'DRAFT' && canApprove && !_isNew;
+    final desktop     = !Responsive.isMobile(context);
+    return ScreenHeaderInfo(
+      title: _entryNo != null ? 'Sales Price Master · $_entryNo' : 'New Price Master Batch',
+      subtitle: _status != 'APPROVED' ? (_entryNo != null ? 'Draft' : 'Unsaved draft') : null,
+      badgeText: _status == 'APPROVED' ? 'APPROVED' : null,
+      badgeColor: _status == 'APPROVED' ? AppColors.positive : null,
+      trailingBadge: _entryNo != null ? PendingSyncBadge(documentType: 'PRICE_MASTER', documentId: _entryNo!) : null,
+      actions: [
+        if (desktop && canSave)
+          SakalHeaderActionButton(
+            label: 'Save Draft', icon: Icons.save_outlined, kind: SakalActionKind.save,
+            loading: _saving, onPressed: _saving ? null : _saveDraft,
+          ),
+        if (desktop && showApprove)
+          SakalHeaderActionButton(
+            label: 'Approve', icon: Icons.check_circle_outline, kind: SakalActionKind.approve,
+            loading: _approving, onPressed: _approving ? null : _approve,
+          ),
+        if (_entryNo != null) _buildPrintButton(),
+      ],
+    );
+  }
 
   PriceMasterRepository get _ds => ref.read(priceMasterRepositoryProvider);
 
@@ -803,7 +824,7 @@ class _PriceMasterEntryScreenState extends ConsumerState<PriceMasterEntryScreen>
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (isOffline) const OfflineBanner(),
-        if (canSave || showApprove)
+        if (isMobile && (canSave || showApprove))
           Padding(
             padding: const EdgeInsets.fromLTRB(24, 16, 24, 8),
             child: _buildActionButtons(canSave: canSave, showApprove: showApprove),

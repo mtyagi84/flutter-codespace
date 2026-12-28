@@ -13,6 +13,7 @@ import '../../../../core/utils/app_number_format.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
 import '../../../../core/widgets/offline_banner.dart';
+import '../../../../core/widgets/sakal_header_action_button.dart';
 import '../../../../core/widgets/sakal_autocomplete.dart';
 import '../../../../core/widgets/sakal_field_card.dart';
 import '../../../../core/widgets/sakal_field_row.dart';
@@ -47,10 +48,24 @@ class _ProductEntryScreenState extends ConsumerState<ProductEntryScreen>
   // other entry screen in the app already uses for Save/Approve, not just
   // the "single icon action" (Print) exception.
   @override
-  ScreenHeaderInfo buildScreenHeader() => ScreenHeaderInfo(
-        title: _isNew ? 'New Product' : _nameCtrl.text.isNotEmpty ? _nameCtrl.text : 'Edit Product',
-        subtitle: 'Product Master',
-      );
+  ScreenHeaderInfo buildScreenHeader() {
+    // Desktop: Save lives in the TopBar (same pattern as the transaction
+    // entry screens). Mobile keeps it in the body — no spare AppBar width.
+    final offline = ref.read(sessionProvider)?.offlineMode ?? false;
+    final canSave = !offline && (_isNew ? canAdd : canEdit);
+    return ScreenHeaderInfo(
+      title: _isNew ? 'New Product' : _nameCtrl.text.isNotEmpty ? _nameCtrl.text : 'Edit Product',
+      subtitle: 'Product Master',
+      actions: canSave && !Responsive.isMobile(context)
+          ? [
+              SakalHeaderActionButton(
+                label: 'Save Product', icon: Icons.save_outlined, kind: SakalActionKind.save,
+                loading: _saving, onPressed: _saving ? null : _save,
+              ),
+            ]
+          : const [],
+    );
+  }
 
   late final ProductsRepository _repo;
   final _formKey = GlobalKey<FormState>();
@@ -563,9 +578,8 @@ class _ProductEntryScreenState extends ConsumerState<ProductEntryScreen>
 
   @override
   Widget build(BuildContext context) {
-    // Title/subtitle live in the shared TopBar via ScreenHeaderMixin — not
-    // rendered here as body content. Save stays in the body below (see
-    // buildScreenHeader()'s own comment for why).
+    // Title/subtitle (and, on desktop, Save) live in the shared TopBar via
+    // ScreenHeaderMixin. Phones keep Save in the body below.
     refreshScreenHeader();
     final session = ref.watch(sessionProvider);
     final offline = session?.offlineMode ?? false;
@@ -578,7 +592,7 @@ class _ProductEntryScreenState extends ConsumerState<ProductEntryScreen>
     return Column(
       children: [
         const OfflineBanner(),
-        if (canSave)
+        if (canSave && Responsive.isMobile(context))
           Padding(
             padding: const EdgeInsets.fromLTRB(24, 16, 24, 0),
             child: Align(alignment: Alignment.centerRight, child: _buildSaveButton()),
