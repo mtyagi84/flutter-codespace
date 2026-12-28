@@ -1,3 +1,4 @@
+import '../../../../core/utils/product_lookup.dart';
 import 'package:drift/drift.dart' show Value, OrderingTerm;
 import '../../../../core/database/app_database.dart';
 import '../../../../core/database/datasources/generic_lookup_local_ds.dart';
@@ -23,10 +24,23 @@ class SalesInvoiceLocalDs {
     required String clientId,
     required String companyId,
     String? search,
+    ProductLookup? lookup,
   }) async {
     final products = await ProductsLocalDs(_db).getProducts(
-      clientId: clientId, companyId: companyId, isActive: true, search: search, limit: 500,
+      clientId: clientId, companyId: companyId, isActive: true, search: lookup == null ? search : null, limit: 500,
     );
+    final packs = <String, List<ProductRow>>{};
+    if (lookup?.barcodes == true && search != null && search.trim().isNotEmpty && products.isNotEmpty) {
+      final units = await (_db.select(_db.productUomCache)
+            ..where((t) => t.productId.isIn(products.map((p) => p.id).whereType<String>())))
+          .get();
+      for (final u in units) {
+        (packs[u.productId] ??= []).add({
+          'barcode': u.barcode, 'conversion_factor': u.conversionFactor, 'uom_id': u.uomId,
+          'uom': {'description': u.uomDescription},
+        });
+      }
+    }
     final lookupDs = GenericLookupLocalDs(_db);
     final result = <Map<String, dynamic>>[];
     for (final p in products) {
@@ -36,6 +50,8 @@ class SalesInvoiceLocalDs {
       }
       result.add({
         'id': p.id,
+        if (lookup?.partNumbers == true) 'part_number': p.partNumber,
+        if (lookup?.barcodes == true) ...{'barcode': p.barcode, 'uoms': packs[p.id]},
         'product_code': p.productCode,
         'product_name': p.productName,
         'base_uom_id': p.baseUomId,
@@ -46,7 +62,7 @@ class SalesInvoiceLocalDs {
         'uom': {'description': uomRow?['description']},
       });
     }
-    return result;
+    return lookup?.matches(result, search ?? '') ?? result;
   }
 
   Future<Map<String, dynamic>?> getProductByCode({

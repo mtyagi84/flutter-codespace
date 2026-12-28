@@ -1,3 +1,5 @@
+import '../../../../core/utils/product_lookup.dart';
+import '../../../../core/network/product_lookup_remote.dart';
 import 'package:dio/dio.dart';
 import '../../../../core/network/dio_client.dart';
 import '../models/grn_charge_line_model.dart';
@@ -385,6 +387,7 @@ class GrnRemoteDs {
     required String clientId,
     required String companyId,
     String? search,
+    ProductLookup? lookup,
   }) async {
     final params = <String, dynamic>{
       'client_id':  'eq.$clientId',
@@ -401,6 +404,7 @@ class GrnRemoteDs {
       'order':      'product_code.asc',
       'limit':      '500',
     };
+    if (lookup != null) return lookupProducts(_dio, params, lookup, search);
     if (search != null && search.isNotEmpty) {
       params['or'] = '(product_code.ilike.*$search*,product_name.ilike.*$search*)';
     }

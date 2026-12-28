@@ -120,6 +120,7 @@ void main() {
     when(() => mockRepo.getProductsForPicker(
           clientId: any(named: 'clientId'),
           companyId: any(named: 'companyId'),
+          lookup: any(named: 'lookup'),
           search: any(named: 'search'),
         )).thenAnswer((_) async => <Map<String, dynamic>>[]);
     when(() => mockRepo.getTaxRatesByIds(
@@ -562,6 +563,7 @@ void main() {
       when(() => mockRepo.getProductsForPicker(
             clientId: any(named: 'clientId'),
             companyId: any(named: 'companyId'),
+            lookup: any(named: 'lookup'),
             search: any(named: 'search'),
           )).thenAnswer((_) async => [
             {
@@ -586,11 +588,46 @@ void main() {
           )).thenAnswer((_) async => {'selling_price': price, 'entry_no': 'PM-001'});
     }
 
+    testWidgets('Quick Invoice uses carton UOM for an exact barcode and keeps review mandatory', (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      stubPricedProduct();
+      when(() => mockRepo.getProductsForPicker(
+        clientId: any(named: 'clientId'), companyId: any(named: 'companyId'),
+        lookup: any(named: 'lookup'), search: '00017',
+      )).thenAnswer((_) async => [
+        {'id': 'prod-001', 'product_code':'WID-A','product_name':'Widget A',
+         'base_uom_id':'uom-001', 'tracking_type':'NONE', 'uom':{'description':'Piece'},
+         'matched_uom_id':'carton', 'matched_uom_label':'Carton', 'matched_barcode':'00017',
+         'matched_uom_conversion_factor':12},
+      ]);
+      await pumpApp(tester, const SalesInvoiceEntryScreen(), overrides: overrides(),
+          session: testSession().copyWith(enableBarcode: true));
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Scan barcode'), findsOneWidget);
+      await tester.tap(find.text('Find or add product'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const Key('mobile_product_search')), '00017');
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await tester.pumpAndSettle();
+      expect(find.textContaining('1 Carton'), findsWidgets);
+      expect(find.byKey(const Key('review_invoice')), findsOneWidget);
+      verify(() => mockRepo.getActivePrice(
+        clientId: any(named: 'clientId'), companyId: any(named: 'companyId'),
+        locationId: any(named: 'locationId'), productId: 'prod-001', uomId: 'carton',
+        customerId: any(named: 'customerId'), asOfDate: any(named: 'asOfDate'),
+        currencyCode: any(named: 'currencyCode'),
+      )).called(1);
+      expect(tester.takeException(), isNull);
+    });
+
     void stubShelf() {
       stubPricedProduct();
       when(() => mockRepo.getProductsForPicker(
             clientId: any(named: 'clientId'),
             companyId: any(named: 'companyId'),
+            lookup: any(named: 'lookup'),
             search: any(named: 'search'),
           )).thenAnswer((_) async => List.generate(8, (i) => {
             'id': 'sample-$i',

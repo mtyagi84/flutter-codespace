@@ -1,3 +1,4 @@
+import '../../../../core/utils/product_lookup.dart';
 import '../../data/models/grn_charge_line_model.dart';
 import '../../data/models/grn_line_model.dart';
 import '../../data/models/grn_model.dart';
@@ -109,6 +110,7 @@ abstract class GrnRepository {
     required String clientId,
     required String companyId,
     String? search,
+    ProductLookup? lookup,
   });
 
   Future<Map<String, dynamic>?> getProductByBarcode({

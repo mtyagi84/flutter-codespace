@@ -31,6 +31,7 @@ import '../../../../core/widgets/sakal_scrollable_table.dart';
 import '../../domain/repositories/sales_invoice_repository.dart';
 import '../providers/sales_invoice_providers.dart';
 import '../providers/sales_delivery_providers.dart';
+import '../../../../core/widgets/mobile_document_picker.dart';
 import 'sales_phone_widgets.dart';
 
 part 'sales_invoice_phone.dart';
@@ -881,6 +882,9 @@ class _SalesInvoiceEntryScreenState extends ConsumerState<SalesInvoiceEntryScree
       _showSnack('No quotation is available to invoice — it may already have an Order or Invoice against it.', color: AppColors.secondary);
       return null;
     }
+    if (Responsive.isMobile(context)) {
+      return _sourcePicker(quotations, quotation: true).pick(context);
+    }
     return showDialog<Map<String, dynamic>>(
       context: context,
       builder: (_) => SimpleDialog(
@@ -923,6 +927,9 @@ class _SalesInvoiceEntryScreenState extends ConsumerState<SalesInvoiceEntryScree
       _showSnack('No approved Sales Order is available to invoice.', color: AppColors.secondary);
       return null;
     }
+    if (Responsive.isMobile(context)) {
+      return _sourcePicker(orders, quotation: false).pick(context);
+    }
     return showDialog<Map<String, dynamic>>(
       context: context,
       builder: (_) => SimpleDialog(
@@ -951,6 +958,7 @@ class _SalesInvoiceEntryScreenState extends ConsumerState<SalesInvoiceEntryScree
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
+        scrollable: Responsive.isMobile(context),
         title: const Text('Switch Invoice Source?'),
         content: const Text('Switching Direct/Against Quotation/Against Order discards the products and details already entered on this invoice. Continue?'),
         actions: [
@@ -1183,9 +1191,16 @@ class _SalesInvoiceEntryScreenState extends ConsumerState<SalesInvoiceEntryScree
     row.trackingType = product['tracking_type'] as String? ?? 'NONE';
     row.taxGroupId = product['sales_tax_group_id'] as String?;
     row.taxGroupName = _taxGroups.firstWhere((g) => g['id'] == row.taxGroupId, orElse: () => const {})['group_name'] as String?;
+    row.matchedBarcode = product['matched_barcode'] as String?;
     row.uomId = product['base_uom_id'] as String?;
-    row.uomLabel = (product['uom'] as Map<String, dynamic>?)?['description'] as String?;
+    row.uomLabel = product['uom']?['description'] as String?;
     row.uomConversionFactor = 1;
+    // Resolve mobile pack pricing and allocations in the selected unit from the start.
+    if (row.matchedBarcode != null) {
+      row.uomId = product['matched_uom_id'] as String? ?? row.uomId;
+      row.uomLabel = product['matched_uom_label'] as String? ?? row.uomLabel;
+      row.uomConversionFactor = (product['matched_uom_conversion_factor'] as num?)?.toDouble() ?? 1;
+    }
     row.rateEditedByUser = false; // a fresh product selection starts a new resolution
     if (row.qtyPackCtrl.text == '0' || row.qtyPackCtrl.text.isEmpty) row.qtyPackCtrl.text = '1';
     setState(() {});
@@ -1435,6 +1450,7 @@ class _SalesInvoiceEntryScreenState extends ConsumerState<SalesInvoiceEntryScree
       context: context,
       builder: (dialogContext) => StatefulBuilder(
         builder: (dialogContext, setDialogState) => AlertDialog(
+          scrollable: Responsive.isMobile(context),
           title: const Text('Supervisor Override Required'),
           content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
             Text('A discount of ${requestedPct.toStringAsFixed(1)}% exceeds your authorized limit. '
@@ -1623,6 +1639,7 @@ class _SalesInvoiceEntryScreenState extends ConsumerState<SalesInvoiceEntryScree
     final result = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
+        scrollable: Responsive.isMobile(context),
         title: const Text('Overwrite Authorized Discount(s)?'),
         content: Text(
           '$count line${count == 1 ? '' : 's'} already ${count == 1 ? 'has' : 'have'} a supervisor-'
@@ -2051,6 +2068,7 @@ class _SalesInvoiceEntryScreenState extends ConsumerState<SalesInvoiceEntryScree
       context: context,
       barrierDismissible: false,
       builder: (_) => AlertDialog(
+        scrollable: Responsive.isMobile(context),
         title: Text(split != null ? 'Print both invoices now?' : 'Print this invoice now?'),
         content: Text(split != null
             ? 'This sale was saved as two invoices, ${split.map((e) => e['invoice_no']).join(' and ')}, both approved.'
@@ -2150,6 +2168,7 @@ class _SalesInvoiceEntryScreenState extends ConsumerState<SalesInvoiceEntryScree
     final reason = await showDialog<String>(
       context: context,
       builder: (dialogContext) => AlertDialog(
+        scrollable: Responsive.isMobile(context),
         title: const Text('Cancel Invoice'),
         content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
           const Text('This marks the invoice as cancelled. Continue?'),
@@ -2371,9 +2390,9 @@ class _SalesInvoiceEntryScreenState extends ConsumerState<SalesInvoiceEntryScree
     final canSave = _status == 'DRAFT' && (_isNew ? canAdd : canEdit);
     final showCancel = !isOffline && _status == 'DRAFT' && canApprove && !_isNew;
     if (isMobile) {
-      if (_loading) return const SalesLoading();
-      if (_error != null) return SalesLoadProblem(_error!, _init);
-      return SalesWorkspace(child: _PhoneInvoice.fromInvoice(this,
+      if (_loading) return const DocumentLoading();
+      if (_error != null) return DocumentLoadProblem(_error!, _init);
+      return DocumentWorkspace(child: _PhoneInvoice.fromInvoice(this,
         locked: locked || !canSave, canSave: canSave, showCancel: showCancel,
         offline: isOffline, showLoose: showLooseQty, showBarcode: showBarcode,
       ));
@@ -2509,6 +2528,7 @@ class _SalesInvoiceEntryScreenState extends ConsumerState<SalesInvoiceEntryScree
             child: KeyedSubtree(
               key: const Key('invoice_customer_picker'),
               child: SakalAutocomplete<Map<String, dynamic>>(
+                mobilePickerTitle: 'Select customer',
                 initialValue: TextEditingValue(text: _customerDisplay),
                 enabled: !locked,
                 focusNode: _customerFocusNode,
@@ -2781,7 +2801,7 @@ class _SalesInvoiceEntryScreenState extends ConsumerState<SalesInvoiceEntryScree
     final numberFormat = ref.watch(sessionProvider)?.numberFormat ?? 'INTERNATIONAL';
 
     final phoneHeight = isMobile
-        ? SalesUi.target + (MediaQuery.textScalerOf(context).scale(SalesUi.body) - SalesUi.body).clamp(0.0, 40.0) * 2
+        ? DocumentUi.target + (MediaQuery.textScalerOf(context).scale(DocumentUi.body) - DocumentUi.body).clamp(0.0, 40.0) * 2
         : null;
     final productField = rowLocked
         ? SakalFieldCard.readOnly(label: 'Product', value: row.productDisplay.isEmpty ? '—' : row.productDisplay, height: phoneHeight, showLabel: isMobile)
@@ -2793,6 +2813,7 @@ class _SalesInvoiceEntryScreenState extends ConsumerState<SalesInvoiceEntryScree
             child: KeyedSubtree(
               key: Key('invoice_line_product_$idx'),
               child: SakalAutocomplete<Map<String, dynamic>>(
+                mobilePickerTitle: 'Select product',
                 initialValue: TextEditingValue(text: row.productDisplay),
                 focusNode: row.productFocusNode,
                 displayStringForOption: (p) => '[${p['product_code']}] ${p['product_name']}',
@@ -2878,8 +2899,13 @@ class _SalesInvoiceEntryScreenState extends ConsumerState<SalesInvoiceEntryScree
 
     if (isMobile) {
       return _PhoneLineFields(
-        product: productField,
-        scan: showBarcode && !rowLocked ? barcodeField : null,
+        product: rowLocked ? productField : InvoiceProductField(
+          key: Key('invoice_line_product_$idx'),
+          name: row.productDisplay,
+          pick: () => _findProduct(replace: row),
+        ),
+        scan: showBarcode && row.matchedBarcode?.isNotEmpty == true
+            ? DocumentText('Barcode · ${row.matchedBarcode}', color: muted) : null,
         numbers: [
           qtyPackField, if (showLooseQty) qtyLooseField,
           rateField, discField, taxField, amountField,

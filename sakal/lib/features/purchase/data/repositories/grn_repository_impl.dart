@@ -1,3 +1,4 @@
+import '../../../../core/utils/product_lookup.dart';
 import 'dart:async';
 import '../../../../core/database/datasources/generic_lookup_local_ds.dart';
 import '../../../../core/database/datasources/tax_group_members_local_ds.dart';
@@ -200,17 +201,19 @@ class GrnRepositoryImpl implements GrnRepository {
     required String clientId,
     required String companyId,
     String? search,
+    ProductLookup? lookup,
   }) async {
     if (_isOffline && _lookupLocal != null) {
       final all = await _lookupLocal.getLookups(cacheKey: 'GRN_PRODUCT_PICKER', clientId: clientId, companyId: companyId);
+      if (lookup != null) return lookup.matches(all, search ?? "");
       if (search == null || search.isEmpty) return all;
       final s = search.toLowerCase();
       return all.where((p) =>
           (p['product_code'] as String? ?? '').toLowerCase().contains(s) ||
           (p['product_name'] as String? ?? '').toLowerCase().contains(s)).toList();
     }
-    final rows = await _remote.getProductsForPicker(clientId: clientId, companyId: companyId, search: search);
-    if (_lookupLocal != null && (search == null || search.isEmpty)) {
+    final rows = await _remote.getProductsForPicker(clientId: clientId, companyId: companyId, search: search, lookup: lookup);
+    if (lookup == null && _lookupLocal != null && (search == null || search.isEmpty)) {
       unawaited(_lookupLocal.upsertLookups(
         cacheKey: 'GRN_PRODUCT_PICKER', rows: rows, idOf: (r) => r['id'] as String,
         clientId: clientId, companyId: companyId,

@@ -2,6 +2,23 @@ part of 'sales_invoice_entry_screen.dart';
 
 // The phone views share the ERP controllers, document state and repository.
 extension _PhoneInvoiceActions on _SalesInvoiceEntryScreenState {
+  DocumentPicker<Map<String, dynamic>> _sourcePicker(
+      List<Map<String, dynamic>> rows,
+      {required bool quotation}) {
+    return DocumentPicker(
+      title: quotation ? 'Select a Sales Quotation' : 'Select a Sales Order',
+      rows: rows,
+      label: (row) => "${row[quotation ? 'quotation_no' : 'order_no']}",
+      detail: (row) {
+        final customer = row['customer'] as Map<String, dynamic>?;
+        final party = quotation && row['customer_type'] == 'PROSPECT'
+            ? "${row['party_name'] ?? ''} (Prospect)"
+            : customer?['account_name'] ?? '';
+        return "$party · ${row['status']} · Grand Total ${row['grand_total']}";
+      },
+    );
+  }
+
   String get _ccy => _invoiceCurrencyCode ?? '—';
   String get _sourceLabel => _sourceOrderNo ?? _sourceQuotationNo ?? 'Direct';
   bool get _cash => _saleType == 'CASH';
@@ -90,15 +107,17 @@ extension _PhoneInvoiceActions on _SalesInvoiceEntryScreenState {
         context,
         'Invoice source',
         (c) => Column(mainAxisSize: MainAxisSize.min, children: [
-              SalesChoice(Icons.shopping_bag_outlined, 'Direct',
+              DocumentChoice(Icons.shopping_bag_outlined, 'Direct',
                   () => Navigator.pop(c, 'DIRECT')),
               if (!offline) ...[
-                SalesChoice(Icons.request_quote_outlined, 'Against quotation',
+                DocumentChoice(
+                    Icons.request_quote_outlined,
+                    'Against quotation',
                     () => Navigator.pop(c, 'AGAINST_QUOTATION')),
-                SalesChoice(Icons.receipt_long_outlined, 'Against order',
+                DocumentChoice(Icons.receipt_long_outlined, 'Against order',
                     () => Navigator.pop(c, 'AGAINST_ORDER')),
               ] else
-                const SalesNote('Linked sales require an online session.'),
+                const DocumentNote('Linked sales require an online session.'),
             ]));
     if (!mounted || mode == null) return;
     if (mode == _invoiceMode && !_isAgainstSource) return;
@@ -106,51 +125,89 @@ extension _PhoneInvoiceActions on _SalesInvoiceEntryScreenState {
         mode == _invoiceMode ? _reselectSource() : _onModeSegmentChanged(mode));
   }
 
-  Future<void> _findProduct({bool barcode = false}) async {
+  Future<void> _findProduct(
+      {bool barcode = false, _InvoiceLineRow? replace}) async {
+    if (_isAgainstSource ||
+        _status != 'DRAFT' ||
+        _phoneBusy ||
+        _saving ||
+        _reviewing) {
+      return;
+    }
     final session = ref.read(sessionProvider)!;
     final ds = ref.read(salesInvoiceRepositoryProvider);
-    final choice = await drawer<Object>(
-        context,
-        barcode ? 'Barcode entry' : 'Add product',
-        (c) => PhoneProductSearch(
-            barcode: barcode,
-            load: (query) => ds.getProductsForPicker(
-                  clientId: session.clientId,
-                  companyId: session.companyId,
-                  search: query,
-                )));
-    if (choice != null && mounted) await _addPhoneProduct(choice);
+    bool currentCompany() {
+      if (!mounted) return false;
+      final active = ref.read(sessionProvider);
+      return session.companyId == active?.companyId &&
+          session.clientId == active?.clientId;
+    }
+
+    final choice = await MobileProductPicker(
+      lookup: ProductLookup(
+          barcodes: session.enableBarcode,
+          partNumbers: session.enablePartNumber),
+      startCamera: barcode,
+      load: (query, options) => ds.getProductsForPicker(
+          clientId: session.clientId,
+          companyId: session.companyId,
+          search: query,
+          lookup: options),
+      addWhileScanning: replace == null
+          ? (product) async =>
+              currentCompany() && await _addPhoneProduct(product)
+          : null,
+    ).open(context);
+    if (choice != null && currentCompany()) {
+      await _addPhoneProduct(choice, replace: replace);
+    }
   }
 
-  Future<void> _addPhoneProduct(Object choice) => _runSelection(() async {
-        if (choice is Map<String, dynamic>) {
-          final existing = _lines
-              .where((r) =>
-                  r.productId == choice['id'] &&
-                  r.matchedBarcode == null &&
-                  !r.isBatchTracked &&
-                  !r.isSerialTracked &&
-                  r.priceSource == 'PRICE_MASTER' &&
-                  _input(r.discountPctCtrl) == 0 &&
-                  _input(r.qtyLooseCtrl) == 0)
-              .firstOrNull;
-          if (existing != null) {
-            _stepPhone(existing, 1);
-            return;
-          }
+  Future<bool> _addPhoneProduct(ProductRow choice,
+      {_InvoiceLineRow? replace}) async {
+    var added = false;
+    await _runSelection(() async {
+      if (_isAgainstSource ||
+          _status != 'DRAFT' ||
+          _waitingForCustomer ||
+          (_cash && _cashSetupMissing) ||
+          (replace != null && !_lines.contains(replace))) {
+        return;
+      }
+      if (replace == null) {
+        final existing = _lines
+            .where((r) =>
+                r.productId == choice['id'] &&
+                r.matchedBarcode == choice['matched_barcode'] &&
+                r.uomId ==
+                    (choice['matched_uom_id'] ?? choice['base_uom_id']) &&
+                r.uomConversionFactor ==
+                    (choice['matched_uom_conversion_factor'] ?? 1) &&
+                !r.isBatchTracked &&
+                !r.isSerialTracked &&
+                r.priceSource == 'PRICE_MASTER' &&
+                _input(r.discountPctCtrl) == 0 &&
+                _input(r.qtyLooseCtrl) == 0)
+            .firstOrNull;
+        if (existing != null) {
+          _stepPhone(existing, 1);
+          added = true;
+          return;
         }
-        if (!_lines.any((r) => r.productId == null)) _addLine();
-        final row = _lines.firstWhere((r) => r.productId == null);
-        if (choice is String) {
-          await _onBarcodeSubmitted(row, choice);
-        } else {
-          await _onProductSelected(row, choice as Map<String, dynamic>);
-        }
-        if (!mounted || row.productId == null) return;
-        if (_input(row.discountPctCtrl) > 0) {
-          await _onDiscountChanged(row, row.discountPctCtrl.text);
-        }
-      });
+      }
+      if (replace == null && !_lines.any((r) => r.productId == null)) {
+        _addLine();
+      }
+      final row = replace ?? _lines.firstWhere((r) => r.productId == null);
+      await _onProductSelected(row, choice);
+      if (!mounted || row.productId != choice['id']) return;
+      if (_input(row.discountPctCtrl) > 0) {
+        await _onDiscountChanged(row, row.discountPctCtrl.text);
+      }
+      added = true;
+    });
+    return added;
+  }
 
   void _stepPhone(_InvoiceLineRow row, int delta) {
     final qty = _input(row.qtyPackCtrl) + delta;
@@ -197,14 +254,14 @@ extension _PhoneInvoiceActions on _SalesInvoiceEntryScreenState {
     try {
       final jump = await showDialog<bool>(
           context: context,
-          builder: (_) => SalesProblemDialog(
+          builder: (_) => DocumentProblemDialog(
               title: title, message: message, hasItem: target != null));
       if (!mounted || jump != true || target == null) return;
       final anchor = target.phoneAnchor.currentContext;
       if (anchor != null && anchor.mounted) {
         await Scrollable.ensureVisible(anchor,
             alignment: 0.15,
-            duration: SalesUi.transition,
+            duration: DocumentUi.transition,
             curve: Curves.easeOutCubic);
       }
     } finally {
@@ -217,20 +274,21 @@ extension _PhoneInvoiceActions on _SalesInvoiceEntryScreenState {
         context,
         'Invoice currency',
         (c) => Column(mainAxisSize: MainAxisSize.min, children: [
-              SalesPair('Shop', _locationName),
-              SalesPair('Date', _displayDate(_fmtDate(_invoiceDate))),
-              SalesPair(
+              DocumentPair('Shop', _locationName),
+              DocumentPair('Date', _displayDate(_fmtDate(_invoiceDate))),
+              DocumentPair(
                   'Currency', _waitingForCustomer ? 'Choose customer' : _ccy),
-              SalesNote(_isAgainstSource
+              DocumentNote(_isAgainstSource
                   ? 'Inherited from $_sourceLabel.'
                   : _cash
                       ? 'Cash uses the location currency.'
                       : 'The customer account determines the currency.'),
               if (!_waitingForCustomer) ...[
                 if (_ccy != _baseCurrency)
-                  SalesPair('Rate to $_baseCurrency', _rateToBaseCtrl.text),
+                  DocumentPair('Rate to $_baseCurrency', _rateToBaseCtrl.text),
                 if (_ccy != _localCurrency)
-                  SalesPair('Rate to $_localCurrency', _rateToLocalCtrl.text),
+                  DocumentPair(
+                      'Rate to $_localCurrency', _rateToLocalCtrl.text),
               ]
             ]));
   }
@@ -248,39 +306,42 @@ extension _PhoneInvoiceActions on _SalesInvoiceEntryScreenState {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  SalesNote(offline
+                  DocumentNote(offline
                       ? 'This will queue a draft for synchronization.'
                       : 'Check the customer, quantities and collection before saving.'),
-                  SalesPair(
+                  DocumentPair(
                       _cash ? 'Cash sale' : 'Credit sale', _customerLabel),
-                  SalesPair('Location', _locationName),
-                  SalesPair(_displayDate(_fmtDate(_invoiceDate)), _sourceLabel),
+                  DocumentPair('Location', _locationName),
+                  DocumentPair(
+                      _displayDate(_fmtDate(_invoiceDate)), _sourceLabel),
                   if (_remarksCtrl.text.trim().isNotEmpty)
-                    SalesPair('Remarks', _remarksCtrl.text),
+                    DocumentPair('Remarks', _remarksCtrl.text),
                   const Divider(),
                   for (final row in lines)
-                    SalesPair.amount('${_units(row)} × ${row.productDisplay}',
+                    DocumentPair.amount(
+                        '${_units(row)} × ${row.productDisplay}',
                         _lineAmount(row)),
                   if (_hasSplit) _buildSplitBanner(),
                   summary,
                   if (_collectCash) ...[
-                    if (!_hasPayment) const SalesPair('Collection', 'Deferred'),
+                    if (!_hasPayment)
+                      const DocumentPair('Collection', 'Deferred'),
                     if (_input(_collectedLocalCtrl) > 0)
-                      SalesPair.amount('Local cash',
+                      DocumentPair.amount('Local cash',
                           _amount(_input(_collectedLocalCtrl), _localCurrency)),
                     if (_input(_collectedBaseCtrl) > 0)
-                      SalesPair.amount('Base cash',
+                      DocumentPair.amount('Base cash',
                           _amount(_input(_collectedBaseCtrl), _baseCurrency)),
                     if (_input(_collectedBankCtrl) > 0) ...[
-                      SalesPair.amount(
+                      DocumentPair.amount(
                           bank?['bank_name'] as String? ?? 'Bank',
                           _amount(_input(_collectedBankCtrl),
                               _bankCurrency(_bankAccountId))),
-                      SalesPair('Reference', _bankReferenceCtrl.text),
+                      DocumentPair('Reference', _bankReferenceCtrl.text),
                     ]
                   ],
                   space,
-                  SalesAction(offline ? 'Confirm & queue' : 'Confirm & save',
+                  DocumentAction(offline ? 'Confirm & queue' : 'Confirm & save',
                       () => Navigator.pop(c, true),
                       key: const Key('confirm_invoice'), icon: Icons.check),
                   TextButton(
@@ -326,7 +387,7 @@ class _PhoneInvoice extends StatelessWidget {
         lines: [
           for (final (index, row) in invoice._lines.indexed)
             if (row.productId != null && invoice._isAgainstSource)
-              SalesPanel(
+              DocumentPanel(
                   invoice._buildLineTile(row, index, locked, showLoose,
                       showBarcode, true, invoice._showOverrideReasonColumn),
                   key: row.phoneAnchor,
@@ -340,23 +401,23 @@ class _PhoneInvoice extends StatelessWidget {
         ],
         sections: [
           if (invoice._hasSplit) invoice._buildSplitBanner(),
-          SalesSection(Icons.tune, 'Details',
+          DocumentSection(Icons.tune, 'Details',
               invoice._buildHeaderCard(locked, true, offline),
               note: invoice._phoneDetails),
           if (invoice._isAgainstSource)
             invoice._buildChargesCard(locked, true)
           else
-            SalesSection(Icons.add_card, 'Charges',
+            DocumentSection(Icons.add_card, 'Charges',
                 invoice._buildChargesCard(locked, true),
                 note: invoice._charges.isEmpty
                     ? null
                     : invoice._amount(invoice._chargesTotal)),
           if (invoice._collectCash)
-            SalesSection(Icons.account_balance_wallet_outlined, 'Collection',
+            DocumentSection(Icons.account_balance_wallet_outlined, 'Collection',
                 invoice._buildPaymentCard(locked, true),
                 note: invoice._hasPayment ? 'Payment entered' : 'Deferred'),
           if (!canSave)
-            SalesSection(Icons.receipt_long_outlined, 'Invoice totals',
+            DocumentSection(Icons.receipt_long_outlined, 'Invoice totals',
                 invoice._buildTotalsCard()),
           if (invoice._status == 'APPROVED')
             invoice._buildPostedVoucherSection()
@@ -401,8 +462,8 @@ class _PhoneInvoice extends StatelessWidget {
                         key: const Key('invoice_body'),
                         keyboardDismissBehavior:
                             ScrollViewKeyboardDismissBehavior.onDrag,
-                        padding: SalesUi.inset
-                            .copyWith(top: SalesUi.md, bottom: SalesUi.xl),
+                        padding: DocumentUi.inset.copyWith(
+                            top: DocumentUi.md, bottom: DocumentUi.xl),
                         child: Column(
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
@@ -411,10 +472,11 @@ class _PhoneInvoice extends StatelessWidget {
                                 space,
                                 Semantics(
                                     header: true,
-                                    child: SalesText('Items · ${lines.length}',
+                                    child: DocumentText(
+                                        'Items · ${lines.length}',
                                         bold: true)),
                                 for (final line in lines) ...[
-                                  const SizedBox(height: SalesUi.sm),
+                                  const SizedBox(height: DocumentUi.sm),
                                   line
                                 ],
                               ],
@@ -436,9 +498,10 @@ class _InvoiceLayout extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(builder: (context, box) {
-        final side = MediaQuery.sizeOf(context).height <
-                SalesUi.compactHeight &&
-            box.maxWidth >= SalesUi.minInvoiceWidth + SalesUi.reviewPanelWidth;
+        final side =
+            MediaQuery.sizeOf(context).height < DocumentUi.compactHeight &&
+                box.maxWidth >=
+                    DocumentUi.minInvoiceWidth + DocumentUi.reviewPanelWidth;
         return Flex(
           direction: side ? Axis.horizontal : Axis.vertical,
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -477,11 +540,11 @@ class _SaleSetup extends StatelessWidget {
         status: invoice._isNew
             ? null
             : Wrap(
-                spacing: SalesUi.sm,
-                runSpacing: SalesUi.sm,
+                spacing: DocumentUi.sm,
+                runSpacing: DocumentUi.sm,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                    SalesBadge(invoice._status,
+                    DocumentBadge(invoice._status,
                         fg: invoice._statusColor(invoice._status),
                         bg: Colors.white),
                     if (invoice._deliveryStatus != null)
@@ -532,11 +595,11 @@ class _SaleSetup extends StatelessWidget {
         mode,
         if (source != null) ...[
           space,
-          SalesText('From $source', bold: true, lines: 2)
+          DocumentText('From $source', bold: true, lines: 2)
         ],
         space,
         customer,
-        if (problem != null) ...[space, SalesNote(problem!)],
+        if (problem != null) ...[space, DocumentNote(problem!)],
         if (products != null) ...[space, products!]
       ]);
 }
@@ -555,37 +618,38 @@ class _SaleMode extends StatelessWidget {
   Widget build(BuildContext context) => Row(children: [
         Expanded(
             flex: 2,
-            child: SalesPanel(
+            child: DocumentPanel(
                 Row(children: [
                   _SaleChoice('Cash', cash,
                       onType == null ? null : () => onType!('CASH')),
                   _SaleChoice('Credit', !cash,
                       onType == null ? null : () => onType!('CREDIT')),
                 ]),
-                color: SalesUi.soft,
+                color: DocumentUi.soft,
                 outline: false,
-                padding: const EdgeInsets.all(SalesUi.xs))),
+                padding: const EdgeInsets.all(DocumentUi.xs))),
         gap,
         Expanded(
-            child: SalesPanel(
+            child: DocumentPanel(
                 ConstrainedBox(
                     constraints: const BoxConstraints(
-                        minHeight: SalesUi.target + SalesUi.sm),
+                        minHeight: DocumentUi.target + DocumentUi.sm),
                     child: Row(
                         mainAxisSize: MainAxisSize.min,
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
                           Flexible(
-                              child: SalesText(source, bold: true, lines: 1)),
+                              child:
+                                  DocumentText(source, bold: true, lines: 1)),
                           Icon(
                               onSource == null
                                   ? Icons.lock_outline
                                   : Icons.expand_more,
-                              size: SalesUi.smallIcon,
+                              size: DocumentUi.smallIcon,
                               color: muted)
                         ])),
-                padding: const EdgeInsets.symmetric(horizontal: SalesUi.sm),
-                radius: SalesUi.fieldRadius,
+                padding: const EdgeInsets.symmetric(horizontal: DocumentUi.sm),
+                radius: DocumentUi.fieldRadius,
                 tap: onSource))
       ]);
 }
@@ -601,20 +665,20 @@ class _SaleChoice extends StatelessWidget {
           selected: selected,
           button: true,
           child: AnimatedContainer(
-              duration: SalesUi.transition,
+              duration: DocumentUi.transition,
               decoration: ShapeDecoration(
                   color: selected ? Colors.white : Colors.transparent,
-                  shape: SalesUi.fieldShape),
+                  shape: DocumentUi.fieldShape),
               child: Material(
                   color: Colors.transparent,
                   child: InkWell(
                       onTap: tap,
-                      customBorder: SalesUi.fieldShape,
+                      customBorder: DocumentUi.fieldShape,
                       child: ConstrainedBox(
-                          constraints:
-                              const BoxConstraints(minHeight: SalesUi.target),
+                          constraints: const BoxConstraints(
+                              minHeight: DocumentUi.target),
                           child: Center(
-                              child: SalesText(label,
+                              child: DocumentText(label,
                                   color: selected ? green : muted,
                                   bold: true,
                                   lines: 1))))))));
@@ -624,13 +688,13 @@ class _CustomerSummary extends StatelessWidget {
   const _CustomerSummary(this.name);
   final String name;
   @override
-  Widget build(BuildContext context) => SalesPanel(
+  Widget build(BuildContext context) => DocumentPanel(
       Row(children: [
-        const SalesMark(Icons.person_outline, side: 32),
+        const DocumentMark(Icons.person_outline, side: 32),
         gap,
-        Expanded(child: SalesText(name, bold: true, lines: 2))
+        Expanded(child: DocumentText(name, bold: true, lines: 2))
       ]),
-      padding: const EdgeInsets.all(SalesUi.sm));
+      padding: const EdgeInsets.all(DocumentUi.sm));
 }
 
 class _AddProducts extends StatelessWidget {
@@ -650,33 +714,33 @@ class _AddProducts extends StatelessWidget {
           Expanded(
               child: Semantics(
                   button: true,
-                  child: SalesPanel(
+                  child: DocumentPanel(
                       const Row(children: [
                         Icon(Icons.search, color: green),
                         gap,
                         Expanded(
-                            child: SalesText('Find or add product',
+                            child: DocumentText('Find or add product',
                                 color: green, bold: true, lines: 2)),
                         Icon(Icons.add_circle_outline,
-                            color: green, size: SalesUi.icon),
+                            color: green, size: DocumentUi.icon),
                       ]),
                       tap: onFind,
-                      radius: SalesUi.fieldRadius))),
+                      radius: DocumentUi.fieldRadius))),
           if (onScan != null) ...[
             gap,
             IconButton.filled(
-                tooltip: 'Enter barcode',
+                tooltip: 'Scan barcode',
                 onPressed: onScan,
                 style: IconButton.styleFrom(
                     backgroundColor: mint,
                     foregroundColor: green,
-                    minimumSize: const Size.square(SalesUi.target),
-                    shape: SalesUi.fieldShape),
+                    minimumSize: const Size.square(DocumentUi.target),
+                    shape: DocumentUi.fieldShape),
                 icon: const Icon(Icons.qr_code_scanner))
           ]
         ]),
         if (products.isNotEmpty) ...[
-          const SizedBox(height: SalesUi.sm),
+          const SizedBox(height: DocumentUi.sm),
           _ProductRail(products: products, onAdd: onAdd)
         ]
       ]);
@@ -689,16 +753,16 @@ class _ProductRail extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scaler = MediaQuery.textScalerOf(context);
-    final height = scaler.scale(SalesUi.body) * 2.8 +
-        scaler.scale(SalesUi.label) * 1.4 +
-        SalesUi.lg * 2;
+    final height = scaler.scale(DocumentUi.body) * 2.8 +
+        scaler.scale(DocumentUi.label) * 1.4 +
+        DocumentUi.lg * 2;
     return SizedBox(
         height: height,
         child: LayoutBuilder(builder: (context, limits) {
           // Leave the next product partially visible as a swipe cue.
           final width = products.length == 1
               ? limits.maxWidth
-              : ((limits.maxWidth - SalesUi.lg) /
+              : ((limits.maxWidth - DocumentUi.lg) /
                       (products.length == 2 ? 2 : 2.16))
                   .clamp(144.0, 208.0);
           return ListView.separated(
@@ -732,22 +796,23 @@ class _ProductShortcut extends StatelessWidget {
         .join(' · ');
     return Semantics(
         button: true,
-        child: SalesPanel(
+        child: DocumentPanel(
             Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Expanded(child: SalesText(name, bold: true, lines: 2)),
-                    const SizedBox(width: SalesUi.xs),
-                    const Icon(Icons.add, color: green, size: SalesUi.icon)
+                    Expanded(child: DocumentText(name, bold: true, lines: 2)),
+                    const SizedBox(width: DocumentUi.xs),
+                    const Icon(Icons.add, color: green, size: DocumentUi.icon)
                   ]),
-                  SalesText(detail, size: SalesUi.label, color: muted, lines: 1)
+                  DocumentText(detail,
+                      size: DocumentUi.label, color: muted, lines: 1)
                 ]),
             outline: false,
-            color: SalesUi.quickTints[index % SalesUi.quickTints.length],
+            color: DocumentUi.quickTints[index % DocumentUi.quickTints.length],
             tap: onTap,
-            radius: SalesUi.fieldRadius));
+            radius: DocumentUi.fieldRadius));
   }
 }
 
@@ -812,51 +877,54 @@ class _InvoiceItem extends StatelessWidget {
             ? 'Item details'
             : 'Edit item';
     final alert = warning || issue;
-    return SalesPanel(
+    return DocumentPanel(
         Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           Padding(
-              padding:
-                  const EdgeInsets.only(left: SalesUi.md, right: SalesUi.xs),
+              padding: const EdgeInsets.only(
+                  left: DocumentUi.md, right: DocumentUi.xs),
               child: Row(children: [
                 Expanded(
                     child: Tooltip(
                         message: name,
-                        child: SalesText(name,
-                            bold: true, lines: 3, size: SalesUi.title))),
+                        child: DocumentText(name,
+                            bold: true, lines: 3, size: DocumentUi.title))),
                 if (!locked)
                   IconButton(
                       tooltip: 'Remove item',
                       onPressed: remove,
                       icon: const Icon(Icons.close,
-                          size: SalesUi.icon, color: muted)),
+                          size: DocumentUi.icon, color: muted)),
               ])),
           Padding(
               padding: const EdgeInsets.fromLTRB(
-                  SalesUi.md, SalesUi.xs, SalesUi.md, SalesUi.sm),
-              child: SalesAmountRow(
-                  SalesText(detail, color: muted, size: SalesUi.label), amount,
-                  color: green, size: SalesUi.title)),
+                  DocumentUi.md, DocumentUi.xs, DocumentUi.md, DocumentUi.sm),
+              child: DocumentAmountRow(
+                  DocumentText(detail, color: muted, size: DocumentUi.label),
+                  amount,
+                  color: green,
+                  size: DocumentUi.title)),
           const Divider(height: 1, color: border),
           Theme(
               data:
                   Theme.of(context).copyWith(dividerColor: Colors.transparent),
-              child: SalesExpansionTile(
+              child: DocumentExpansionTile(
                   title: Row(children: [
                     if (alert) ...[
                       const Icon(Icons.error_outline,
-                          color: SalesUi.warning, size: SalesUi.smallIcon),
+                          color: DocumentUi.warning,
+                          size: DocumentUi.smallIcon),
                       gap
                     ],
                     Flexible(
-                        child: SalesText(label,
+                        child: DocumentText(label,
                             bold: true,
                             lines: 3,
-                            color: alert ? SalesUi.warning : green)),
+                            color: alert ? DocumentUi.warning : green)),
                   ]),
                   trailing: stepper,
                   children: [fields])),
         ]),
-        padding: const EdgeInsets.only(top: SalesUi.sm));
+        padding: const EdgeInsets.only(top: DocumentUi.sm));
   }
 }
 
@@ -867,26 +935,26 @@ class _QuantityStepper extends StatelessWidget {
   final VoidCallback? decrease;
   final VoidCallback increase;
   @override
-  Widget build(BuildContext context) => SalesPanel(
+  Widget build(BuildContext context) => DocumentPanel(
       Row(mainAxisSize: MainAxisSize.min, children: [
         IconButton(
             tooltip: 'Decrease quantity',
             onPressed: decrease,
-            icon: const Icon(Icons.remove, size: SalesUi.smallIcon)),
+            icon: const Icon(Icons.remove, size: DocumentUi.smallIcon)),
         ConstrainedBox(
             constraints: const BoxConstraints(
-                maxWidth: SalesUi.target, minWidth: SalesUi.lg),
-            child: SalesText(quantity,
+                maxWidth: DocumentUi.target, minWidth: DocumentUi.lg),
+            child: DocumentText(quantity,
                 bold: true, align: TextAlign.center, lines: 1)),
         IconButton(
             tooltip: 'Increase quantity',
             onPressed: increase,
-            icon: const Icon(Icons.add, size: SalesUi.smallIcon)),
+            icon: const Icon(Icons.add, size: DocumentUi.smallIcon)),
       ]),
       padding: EdgeInsets.zero,
       color: mint,
       outline: false,
-      radius: SalesUi.fieldRadius);
+      radius: DocumentUi.fieldRadius);
 }
 
 class _PhoneLineFields extends StatelessWidget {
@@ -902,16 +970,16 @@ class _PhoneLineFields extends StatelessWidget {
   final Widget? scan, reason, extra, add;
   @override
   Widget build(BuildContext context) => Padding(
-      padding: const EdgeInsets.all(SalesUi.md),
+      padding: const EdgeInsets.all(DocumentUi.md),
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         product,
         if (scan != null) ...[space, scan!],
         space,
         LayoutBuilder(builder: (context, box) {
-          final min = MediaQuery.textScalerOf(context).scale(SalesUi.body) /
-              SalesUi.body *
-              SalesUi.minField;
-          final count = box.maxWidth >= 2 * min + SalesUi.md ? 2 : 1;
+          final min = MediaQuery.textScalerOf(context).scale(DocumentUi.body) /
+              DocumentUi.body *
+              DocumentUi.minField;
+          final count = box.maxWidth >= 2 * min + DocumentUi.md ? 2 : 1;
           return Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -922,7 +990,7 @@ class _PhoneLineFields extends StatelessWidget {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Expanded(child: numbers[i]),
-                          const SizedBox(width: SalesUi.md),
+                          const SizedBox(width: DocumentUi.md),
                           Expanded(child: numbers[i + 1])
                         ])
                   else
@@ -933,7 +1001,7 @@ class _PhoneLineFields extends StatelessWidget {
         if (reason != null) ...[space, reason!],
         if (extra != null) ...[space, extra!],
         if (add != null) ...[
-          const SizedBox(height: SalesUi.xs),
+          const SizedBox(height: DocumentUi.xs),
           Align(alignment: Alignment.centerLeft, child: add!)
         ],
       ]));
@@ -953,7 +1021,7 @@ class _InvoiceFooter extends StatelessWidget {
   final VoidCallback? review, problem;
   final Widget? printButton;
   @override
-  Widget build(BuildContext context) => SalesBottom(Column(
+  Widget build(BuildContext context) => DocumentBottom(Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -961,8 +1029,8 @@ class _InvoiceFooter extends StatelessWidget {
             OverflowBar(
                 alignment: MainAxisAlignment.spaceBetween,
                 overflowAlignment: OverflowBarAlignment.end,
-                spacing: SalesUi.sm,
-                overflowSpacing: SalesUi.xs,
+                spacing: DocumentUi.sm,
+                overflowSpacing: DocumentUi.xs,
                 children: [
                   _LiveTotal(
                       amount: amount, extraAmount: extraAmount, info: info),
@@ -971,7 +1039,7 @@ class _InvoiceFooter extends StatelessWidget {
                         crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
                           if (review != null)
-                            SalesAction('Review', review,
+                            DocumentAction('Review', review,
                                 key: const Key('review_invoice'),
                                 icon: Icons.arrow_forward,
                                 bright: true),
@@ -994,7 +1062,7 @@ class _LandscapeActions extends StatelessWidget {
           }
           return Container(
             key: const Key('landscape_actions'),
-            width: SalesUi.reviewPanelWidth,
+            width: DocumentUi.reviewPanelWidth,
             decoration: const BoxDecoration(
               color: Colors.white,
               border: Border(left: BorderSide(color: border)),
@@ -1006,7 +1074,7 @@ class _LandscapeActions extends StatelessWidget {
                 child: Center(
                     child: SingleChildScrollView(
                   primary: false,
-                  padding: const EdgeInsets.all(SalesUi.lg),
+                  padding: const EdgeInsets.all(DocumentUi.lg),
                   child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
@@ -1015,11 +1083,11 @@ class _LandscapeActions extends StatelessWidget {
                             extraAmount: footer.extraAmount,
                             info: footer.info),
                         if (footer.review != null) ...[
-                          const SizedBox(height: SalesUi.xl),
+                          const SizedBox(height: DocumentUi.xl),
                           ConstrainedBox(
                               constraints: const BoxConstraints(
-                                  minHeight: SalesUi.reviewHeight),
-                              child: SalesAction('Review', footer.review,
+                                  minHeight: DocumentUi.reviewHeight),
+                              child: DocumentAction('Review', footer.review,
                                   key: const Key('review_invoice'),
                                   icon: Icons.arrow_forward,
                                   bright: true)),
@@ -1046,7 +1114,7 @@ class _LastIssue extends StatelessWidget {
   Widget build(BuildContext context) => TextButton.icon(
       key: const Key('last_invoice_issue'),
       onPressed: show,
-      style: TextButton.styleFrom(foregroundColor: SalesUi.warning),
+      style: TextButton.styleFrom(foregroundColor: DocumentUi.warning),
       icon: const Icon(Icons.error_outline),
       label: const Text('View last issue'));
 }
@@ -1061,9 +1129,9 @@ class _LiveTotal extends StatelessWidget {
   @override
   Widget build(BuildContext context) => InkWell(
       onTap: info,
-      customBorder: SalesUi.fieldShape,
+      customBorder: DocumentUi.fieldShape,
       child: ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: SalesUi.target),
+          constraints: const BoxConstraints(minHeight: DocumentUi.target),
           child: Column(
               mainAxisSize: MainAxisSize.min,
               mainAxisAlignment: MainAxisAlignment.center,
@@ -1071,22 +1139,22 @@ class _LiveTotal extends StatelessWidget {
               children: [
                 const Row(mainAxisSize: MainAxisSize.min, children: [
                   Flexible(
-                      child: SalesText('Invoice total',
-                          size: SalesUi.label, color: muted)),
+                      child: DocumentText('Invoice total',
+                          size: DocumentUi.label, color: muted)),
                   gap,
                   Icon(Icons.info_outline,
-                      size: SalesUi.smallIcon, color: muted)
+                      size: DocumentUi.smallIcon, color: muted)
                 ]),
                 AnimatedSwitcher(
-                    duration: SalesUi.transition,
+                    duration: DocumentUi.transition,
                     child: FittedBox(
                         key: ValueKey(amount),
                         fit: BoxFit.scaleDown,
-                        child: SalesText(amount,
-                            bold: true, size: SalesUi.price))),
+                        child: DocumentText(amount,
+                            bold: true, size: DocumentUi.price))),
                 if (extraAmount != null)
                   FittedBox(
                       fit: BoxFit.scaleDown,
-                      child: SalesText(extraAmount!, bold: true))
+                      child: DocumentText(extraAmount!, bold: true))
               ])));
 }

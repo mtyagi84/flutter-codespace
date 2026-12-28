@@ -4,6 +4,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:sakal/core/config/master_type_keys.dart';
+import 'package:sakal/core/utils/responsive.dart';
+import 'package:sakal/core/models/menu_models.dart';
+import 'package:sakal/core/router/route_names.dart';
+import 'package:sakal/core/providers/session_provider.dart';
 import 'package:sakal/core/layout/screen_header.dart';
 import 'package:sakal/core/providers/master_cache_providers.dart';
 import 'package:sakal/core/sync/sync_engine.dart';
@@ -140,6 +144,136 @@ void main() {
         localCurrencyProvider.overrideWith((ref) async => 'FC'),
       ];
 
+  testWidgets('short phone keeps draft action visible, centers validation and hides actions for keyboard', (t) async {
+    _useMobileViewport(t);
+    t.view.physicalSize = const Size(320, 640);
+    await pumpApp(t, const GrnEntryScreen(), overrides: overrides(), session: testSession());
+    await t.pumpAndSettle();
+    expect(find.text('Add Item').hitTestable(), findsOneWidget);
+    await t.tap(find.text('Save Draft'));
+    await t.pumpAndSettle();
+    expect(find.text('Select a supplier.'), findsOneWidget);
+    expect(find.byType(AlertDialog), findsOneWidget);
+    await t.tap(find.text('Close'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Add Item'));
+    await t.pumpAndSettle();
+    expect(find.text('Select product'), findsOneWidget);
+    expect(find.text('No matches found'), findsOneWidget);
+    t.view.viewInsets = const FakeViewPadding(bottom: 244);
+    await t.pumpAndSettle();
+    expect(find.text('Save Draft'), findsNothing);
+    t.view.viewInsets = const FakeViewPadding();
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Close'));
+    await t.pumpAndSettle();
+    expect(find.text('Save Draft'), findsOneWidget);
+    expect(find.text('Items · 0'), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
+
+  testWidgets('mobile supplier picker fits a short keyboard and uses only suppliers', (t) async {
+    _useMobileViewport(t);
+    t.view.physicalSize = const Size(360, 640);
+    await pumpApp(t, const GrnEntryScreen(), overrides: overrides(), session: testSession());
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const Key('grn_supplier_picker')));
+    await t.pumpAndSettle();
+    expect(find.text('Select Supplier'), findsOneWidget);
+    t.view.viewInsets = const FakeViewPadding(bottom: 355);
+    final search = find.descendant(of: find.byType(BottomSheet), matching: find.byType(TextField));
+    await t.enterText(search, 'zzz');
+    await t.pumpAndSettle();
+    expect(find.text('No matches found'),findsOneWidget);
+    await t.tap(find.byTooltip('Clear search'));
+    await t.pumpAndSettle();
+    t.view.viewInsets = const FakeViewPadding();
+    await t.pumpAndSettle();
+    await t.tap(find.text('[SUP-001] Test Supplier'));
+    await t.pumpAndSettle();
+    expect(find.byType(BottomSheet), findsNothing);
+    expect(find.text('[SUP-001] Test Supplier'), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
+
+  for (final tracking in ['SERIAL', 'BATCH_WITH_EXPIRY']) {
+    testWidgets('mobile product picker and $tracking fit at 320 px', (t) async {
+      _useMobileViewport(t);
+      t.view.physicalSize = const Size(320, 740);
+      when(() => mockRepo.getProductsForPicker(
+        clientId: any(named:'clientId'), companyId: any(named:'companyId'),
+      )).thenAnswer((_) async => [
+        {'id':'prod-001','product_code':'WID-A','product_name':'Widget A','tracking_type':tracking},
+      ]);
+      await pumpApp(t, const GrnEntryScreen(), overrides: overrides(), session: testSession());
+      await t.pumpAndSettle();
+      await t.tap(find.text('Add Item'));
+      await t.pumpAndSettle();
+    expect(find.text('Select product'), findsOneWidget);
+      await t.tap(find.text('Widget A'));
+      await t.pumpAndSettle();
+      expect(find.text('1. [WID-A] Widget A'), findsOneWidget);
+      final action = find.text(tracking == 'SERIAL' ? 'Add Serial' : 'Add Batch');
+      await t.ensureVisible(action);
+      await t.pumpAndSettle();
+      await t.tap(action);
+      await t.pumpAndSettle();
+      expect(tracking == 'SERIAL' ? find.byTooltip('Remove serial') : find.text('Remove batch'), findsOneWidget);
+      expect(t.takeException(), isNull);
+    });
+  }
+
+  testWidgets('Direct GRN finds a part outside the initial list, then resolves a carton by exact code', (t) async {
+    _useMobileViewport(t);
+    t.view.physicalSize = const Size(390, 844);
+    when(() => mockRepo.getProductsForPicker(
+      clientId: any(named: 'clientId'), companyId: any(named: 'companyId'),
+      search: any(named: 'search'), lookup: any(named: 'lookup'),
+    )).thenAnswer((call) async {
+      final q = call.namedArguments[#search];
+      if (q == '') return [];
+      return [
+        {'id':'prod-501','product_code':'WID-A','product_name':'Widget A','part_number':'PART-501',
+         'base_uom_id':'uom-001','tracking_type':'NONE',
+         if (q == '00991') ...{'matched_barcode':'00991','matched_uom_id':'box','matched_uom_conversion_factor':12}},
+      ];
+    });
+    when(() => mockRepo.getProductUoms(any())).thenAnswer((_) async => [
+      {'uom_id':'uom-001','conversion_factor':1,'is_base_uom':true,'uom':{'description':'Piece'}},
+      {'uom_id':'box','conversion_factor':12,'uom':{'description':'Carton'}},
+    ]);
+    when(() => mockRepo.getProductLastCostPrice(productId:any(named:'productId'),locationId:any(named:'locationId')))
+        .thenAnswer((_) async => null);
+    await pumpApp(t, const GrnEntryScreen(), overrides: overrides(),
+      session: testSession().copyWith(enableBarcode: true, enablePartNumber: true));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Add Item'));
+    await t.pumpAndSettle();
+    expect(find.byTooltip('Scan barcode'), findsOneWidget);
+    final search = find.byKey(const Key('mobile_product_search'));
+    await t.enterText(search, 'PART-501');
+    await t.pump(const Duration(milliseconds: 300));
+    await t.pumpAndSettle();
+    expect(find.text('Widget A'), findsOneWidget);
+    await t.enterText(search, '00991');
+    await t.testTextInput.receiveAction(TextInputAction.search);
+    await t.pumpAndSettle();
+    expect(find.text('1. [WID-A] Widget A'), findsOneWidget);
+    expect(find.text('Barcode · 00991'), findsOneWidget);
+    expect(find.text('Carton'), findsOneWidget);
+    expect(find.text('12'), findsWidgets);
+    await t.tap(find.text('1. [WID-A] Widget A'));
+    await t.pumpAndSettle();
+    await t.enterText(search, 'PART-501');
+    await t.pump(const Duration(milliseconds: 300));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Widget A'));
+    await t.pumpAndSettle();
+    expect(find.text('Barcode · 00991'), findsNothing);
+    expect(find.text('Piece'), findsOneWidget);
+    expect(t.takeException(), isNull);
+  });
+
   group('New (blank) GRN', () {
     testWidgets('renders the blank form with all key fields, empty lines, and the charges section', (tester) async {
       await pumpApp(tester, const GrnEntryScreen(), overrides: overrides(), session: testSession());
@@ -261,6 +395,83 @@ void main() {
           )).thenAnswer((_) async => <GrnChargeLineModel>[]);
     }
 
+    testWidgets('desktop retains the complete draft title and its print action', (t) async {
+      stubExistingDraft();
+      t.view.physicalSize = const Size(1440, 900);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      await pumpApp(t, const GrnEntryScreen(editGrnNo:'GRN-001', editGrnDate:'2026-07-01'),
+          overrides:overrides(), session:testSession());
+      await t.pumpAndSettle();
+      final header = _readHeader(t,find.byType(GrnEntryScreen));
+      expect(header?.title, 'Goods Receipt · GRN-001');
+      expect(find.text('Print'),findsOneWidget);
+      expect(find.text('Receipt total'),findsNothing);
+    });
+
+    testWidgets('draft charges update the mobile total and survive landscape', (t) async {
+      stubExistingDraft();
+      _useMobileViewport(t);
+      t.view.physicalSize=const Size(360,800);
+      when(() => mockRepo.getAdditionalCharges(clientId:any(named:'clientId'),
+          companyId:any(named:'companyId'))).thenAnswer((_) async => [
+        {'id':'freight','charge_name':'Freight','default_amount':20,'is_taxable':false,'nature':'ADD'},
+      ]);
+      await pumpApp(t, const TouchLayoutScope(enabled:true,
+          child:GrnEntryScreen(editGrnNo:'GRN-001',editGrnDate:'2026-07-01')),
+          overrides:overrides(),session:testSession());
+      await t.pumpAndSettle();
+      expect(find.text('USD 250.00'),findsOneWidget);
+      await t.ensureVisible(find.text('Additional Charges'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Additional Charges'));
+      await t.pumpAndSettle();
+      await t.ensureVisible(find.text('Add Charge'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Add Charge'));
+      await t.pumpAndSettle();
+      expect(find.text('USD 270.00'), findsOneWidget);
+      t.view.physicalSize=const Size(844,390);
+      await t.pumpAndSettle();
+      expect(find.text('Save Draft').hitTestable(),findsOneWidget);
+      expect(find.text('USD 270.00'), findsOneWidget);
+      expect(t.takeException(), isNull);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+    testWidgets('mobile approval can be cancelled and cannot post a previous revision after editing', (t) async {
+      stubExistingDraft();
+      _useMobileViewport(t);
+      t.view.physicalSize = const Size(360, 740);
+      final permission = MenuFeature.fromJson({
+        'feature_code':'GRN', 'feature_name':'Goods Receipt', 'screen_name':RouteNames.goodsReceipt,
+        'edit_allowed':true, 'approve_allowed':true,
+      });
+      await pumpApp(t,
+        const GrnEntryScreen(editGrnNo:'GRN-001',editGrnDate:'2026-07-01'),
+        overrides: [...overrides(), menuProvider.overrideWith((_)=>[
+          MenuModule(moduleCode:'PR',moduleName:'Purchase',serialNo:1,groups:[
+            MenuGroup(groupCode:'PR-T',groupName:'Transactions',serialNo:1,features:[permission]),
+          ]),
+        ])], session:testSession());
+      await t.pumpAndSettle();
+      expect(find.byIcon(Icons.print_outlined), findsOneWidget);
+      await t.tap(find.byKey(const Key('btn_approve')));
+      await t.pumpAndSettle();
+      expect(find.text('Approve Goods Receipt'), findsOneWidget);
+      await t.tap(find.text('Cancel'));
+      await t.pumpAndSettle();
+      await t.ensureVisible(find.text('10.0'));
+      await t.enterText(find.text('10.0'), '9');
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const Key('btn_approve')));
+      await t.pumpAndSettle();
+      expect(find.textContaining('Save your changes before approving'), findsOneWidget);
+      verifyNever(() => mockRepo.approve(clientId:any(named:'clientId'), companyId:any(named:'companyId'),
+        grnNo:any(named:'grnNo'), grnDate:any(named:'grnDate'), approvedBy:any(named:'approvedBy')));
+      await t.tap(find.text('Close'));
+      await t.pumpAndSettle();
+    });
+
     testWidgets('loads and displays every field from the saved header and line', (tester) async {
       stubExistingDraft();
       _useMobileViewport(tester);
@@ -276,7 +487,10 @@ void main() {
       expect(find.byType(CircularProgressIndicator), findsNothing);
 
       final header = _readHeader(tester, find.byType(GrnEntryScreen));
-      expect(header?.title, 'Goods Receipt · GRN-001');
+      expect(header?.title, 'Goods Receipt');
+      // The narrow app bar cannot reliably fit both the label and number.
+      expect(find.text('GRN-001'), findsOneWidget);
+      expect(_findFieldLabel('BASE RATE (USD)'),findsOneWidget);
       // A still-DRAFT (unlocked) resumed GRN shows 'Draft' as the
       // subtitle, not badgeText — badgeText only populates once locked
       // (status != DRAFT), per buildScreenHeader()'s own contract.
@@ -434,7 +648,10 @@ void main() {
 
       expect(find.text('[SUP-001] Test Supplier'), findsOneWidget);
 
-      await tester.tap(find.text('[SUP-001] Test Supplier'));
+      // The desktop suggestions may extend beyond their anchor. Tap the
+      // visible label within the width of the supplier field.
+      final option = tester.getRect(find.text('[SUP-001] Test Supplier'));
+      await tester.tapAt(option.centerLeft + const Offset(24, 0));
       // _searchField's SakalAutocomplete carries `key: ValueKey(initialText)`
       // (initialText == _supplierDisplay) — selecting changes _supplierDisplay,
       // forcing a remount; pumpAndSettle lets that finish.
@@ -443,7 +660,9 @@ void main() {
       // _onSupplierSelected sets _supplierId/_supplierDisplay — the field's
       // own displayed value is the simplest observable proof the selection
       // landed, without needing to save and inspect a payload.
-      expect(find.text('[SUP-001] Test Supplier'), findsOneWidget);
+      expect(find.descendant(of: supplierField, matching: find.byType(EditableText)), findsOneWidget);
+      expect(tester.widget<EditableText>(find.descendant(
+          of: supplierField, matching: find.byType(EditableText))).controller.text, '[SUP-001] Test Supplier');
     });
 
     testWidgets('typing into the Product field on a freshly added line shows the matching option, and selecting it updates the line title and rate',
@@ -684,6 +903,10 @@ void main() {
       // 'PO: PO-2001' subtitle that only a PO-derived row ever renders.
       expect(find.text('1. [WID-A] Widget A'), findsOneWidget);
       expect(find.text('PO: PO-2001'), findsOneWidget);
+      expect(find.text('Add from PO'), findsOneWidget);
+      expect(find.text('Add Item'), findsNothing);
+      expect(find.text('Find product'), findsNothing);
+      expect(find.byTooltip('Scan barcode'), findsNothing);
       expect(find.text('10.0000'), findsOneWidget); // qtyPackCtrl: (pending_qty / convFactor).toStringAsFixed(4)
       expect(find.text('25.0'), findsOneWidget); // rateCtrl: (pl['rate'] as num).toString()
       expect(find.text('Final: 250.00'), findsOneWidget); // baseQty 10 * rate 25, no tax group configured

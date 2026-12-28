@@ -38,6 +38,10 @@ abstract final class DirectoryStyle {
       };
   static IconData taskIcon(MenuFeature feature) {
     final route = feature.screenName;
+    if (route == RouteNames.goodsReceipt) return Icons.move_to_inbox_outlined;
+    if (route == RouteNames.purchaseOrders) return Icons.shopping_cart_outlined;
+    if (route == RouteNames.purchaseInvoices) return Icons.request_quote_outlined;
+    if (route == RouteNames.purchaseReturns) return Icons.assignment_return_outlined;
     if (route == RouteNames.salesOrders) return Icons.shopping_bag_outlined;
     if (route == RouteNames.salesQuotations) return Icons.request_quote_outlined;
     if (route == RouteNames.salesDeliveries) return Icons.local_shipping_outlined;
@@ -195,7 +199,15 @@ void _open(BuildContext context, String route, {bool overlay = false}) {
   final router = GoRouter.of(context);
   FocusManager.instance.primaryFocus?.unfocus();
   if (overlay) Navigator.of(context).pop();
-  router.go(route);
+  // Keep the originating module and its search/filter state under the list.
+  final source = router.state.topRoute?.path;
+  final directory = source == RouteNames.module || source == RouteNames.group ||
+      source == RouteNames.dashboard;
+  if (directory && (route == RouteNames.salesInvoices || route == RouteNames.goodsReceipt)) {
+    router.push<void>(route);
+  } else {
+    router.go(route);
+  }
 }
 
 class _TaskSection extends StatelessWidget {

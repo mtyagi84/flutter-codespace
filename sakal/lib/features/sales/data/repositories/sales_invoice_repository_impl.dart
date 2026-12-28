@@ -1,3 +1,4 @@
+import '../../../../core/utils/product_lookup.dart';
 import 'dart:async';
 import '../../../../core/database/datasources/pos_batch_serial_local_ds.dart';
 import '../../domain/repositories/sales_invoice_repository.dart';
@@ -440,11 +441,12 @@ class SalesInvoiceRepositoryImpl implements SalesInvoiceRepository {
     required String clientId,
     required String companyId,
     String? search,
+    ProductLookup? lookup,
   }) {
     if (_isOffline && _local != null) {
-      return _local.getProductsForPicker(clientId: clientId, companyId: companyId, search: search);
+      return _local.getProductsForPicker(clientId: clientId, companyId: companyId, search: search, lookup: lookup);
     }
-    return _remote.getProductsForPicker(clientId: clientId, companyId: companyId, search: search);
+    return _remote.getProductsForPicker(clientId: clientId, companyId: companyId, search: search, lookup: lookup);
   }
 
   @override

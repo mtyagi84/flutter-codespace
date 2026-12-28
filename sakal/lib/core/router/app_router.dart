@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
+import '../theme/mobile_document_theme.dart';
 import '../../features/auth/presentation/screens/change_password_screen.dart';
 import '../../features/auth/presentation/screens/landing_screen.dart';
 import '../../features/auth/presentation/screens/login_screen.dart';
@@ -305,9 +306,14 @@ final appRouter = GoRouter(
       builder: (context, state, child) {
         final path = state.topRoute?.path ?? state.uri.path;
         final directory = path == RouteNames.dashboard || path == RouteNames.module || path == RouteNames.group;
+        final document = path == RouteNames.salesInvoices || path == RouteNames.salesInvoiceEntry ||
+            path == RouteNames.goodsReceipt || path == RouteNames.grnEntry;
         return TouchLayoutScope(
-          enabled: directory || path == RouteNames.salesInvoices || path == RouteNames.salesInvoiceEntry,
-          child: AppShell(directory: directory, child: child),
+          enabled: directory || document,
+          child: MobileDocumentTheme(
+            enabled: document,
+            child: AppShell(directory: directory, child: child),
+          ),
         );
       },
       routes: [

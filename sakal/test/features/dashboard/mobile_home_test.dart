@@ -1,4 +1,13 @@
 import 'package:dio/dio.dart';
+import 'package:mocktail/mocktail.dart';
+import 'package:sakal/features/purchase/data/models/grn_model.dart';
+import 'package:sakal/features/purchase/domain/repositories/grn_repository.dart';
+import 'package:sakal/features/purchase/presentation/providers/grn_providers.dart';
+import 'package:sakal/features/purchase/presentation/screens/grn_list_screen.dart';
+import 'package:sakal/features/sales/data/models/sales_invoice_header.dart';
+import 'package:sakal/features/sales/domain/repositories/sales_invoice_repository.dart';
+import 'package:sakal/features/sales/presentation/providers/sales_invoice_providers.dart';
+import 'package:sakal/features/sales/presentation/screens/sales_invoice_list_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -8,6 +17,7 @@ import 'package:sakal/core/layout/group_landing_screen.dart';
 import 'package:sakal/core/layout/mobile_directory.dart';
 import 'package:sakal/core/layout/module_landing_screen.dart';
 import 'package:sakal/core/layout/sidebar.dart';
+import 'package:sakal/core/layout/screen_header.dart';
 import 'package:sakal/core/models/menu_models.dart';
 import 'package:sakal/core/network/dio_client.dart';
 import 'package:sakal/core/providers/session_provider.dart';
@@ -17,6 +27,9 @@ import 'package:sakal/core/theme/app_theme.dart';
 import 'package:sakal/core/theme/theme_presets.dart';
 import 'package:sakal/core/utils/responsive.dart';
 import 'package:sakal/features/dashboard/presentation/screens/dashboard_screen.dart';
+
+class _Invoices extends Mock implements SalesInvoiceRepository {}
+class _Receipts extends Mock implements GrnRepository {}
 
 const _company = UserSession(userId:'demo', clientId:'demo', clientNo:'sample', companyId:'one',
   companyName:'Hardware Business',fullName:'Rahul',username:'sample');
@@ -52,7 +65,7 @@ List<MenuModule> _menu({bool star=false})=>[
 ];
 
 Future<void> _open(WidgetTester t, {Size size=const Size(390,844), List<MenuModule>? menu, double scale=1,
-    bool pending=false, bool fail=false, UserSession session=_company}) async {
+    bool realLists=false, List<Override> overrides=const [], bool pending=false, bool fail=false, UserSession session=_company}) async {
   t.view.devicePixelRatio=1;
   t.view.physicalSize=size;
   addTearDown(t.view.reset);
@@ -75,18 +88,29 @@ Future<void> _open(WidgetTester t, {Size size=const Size(390,844), List<MenuModu
   dio.interceptors.insert(0, intercept);
   addTearDown(()=>dio.interceptors.remove(intercept));
   final router=GoRouter(initialLocation:RouteNames.dashboard,routes:[
-    ShellRoute(builder:(_,state,child)=>TouchLayoutScope(enabled:true,child:AppShell(directory:true,child:child)),routes:[
+    ShellRoute(builder:(_,state,child)=>TouchLayoutScope(enabled:true,child:AppShell(directory:!realLists || [RouteNames.dashboard,RouteNames.module,RouteNames.group].contains(state.topRoute?.path),child:child)),routes:[
       GoRoute(path:RouteNames.dashboard,builder:(_,__)=>const DashboardScreen()),
       GoRoute(path:RouteNames.module,builder:(_,s)=>ModuleLandingScreen(moduleCode:s.pathParameters['moduleCode']!)),
       GoRoute(path:RouteNames.group,builder:(_,s)=>GroupLandingScreen(groupCode:s.pathParameters['groupCode']!)),
+      if (realLists) ...[
+        GoRoute(path:RouteNames.salesInvoices,builder:(_,__)=>const SalesInvoiceListScreen()),
+        GoRoute(path:RouteNames.goodsReceipt,builder:(_,__)=>const GrnListScreen()),
+        for(final entry in [RouteNames.salesInvoiceEntry,RouteNames.grnEntry])
+          GoRoute(path:entry,builder:(_,s) {
+            final data=s.extra! as Map;
+            final key=entry==RouteNames.salesInvoiceEntry ? 'invoice':'grn';
+            return Text("${data['${key}No']} · ${data['${key}Date']}");
+          }),
+      ],
     ]),
-    GoRoute(path:RouteNames.salesInvoices,builder:(_,__)=>const Scaffold(body:Text('Invoice list destination'))),
+    if (!realLists) GoRoute(path:RouteNames.salesInvoices,builder:(_,__)=>const Scaffold(body:Text('Invoice list destination'))),
   ]);
   addTearDown(router.dispose);
   await t.pumpWidget(ProviderScope(overrides:[
     sessionProvider.overrideWith((_)=>session),
     menuProvider.overrideWith((_)=>menu??_menu()),
     syncEngineProvider.overrideWithValue(SyncEngine(null)),
+    ...overrides,
   ],child:RepaintBoundary(key:const Key('capture'),child:MaterialApp.router(
     theme:AppTheme.forPreset(ThemePresetConfig.all[ThemePreset.navy]!),
     debugShowCheckedModeBanner:false,routerConfig:router,
@@ -104,6 +128,74 @@ Future<void> _tap(WidgetTester t,Finder finder) async {
 }
 
 void main(){
+  for (final purchase in [false, true]) {
+    final moduleName = purchase ? 'Purchase' : 'Sales';
+    testWidgets('$moduleName opens only authorized tasks, preserves search and returns from a draft', (t) async {
+      // This harness has real route transitions. Match the production delay so
+      // header cleanup happens after the leaving page is disposed.
+      final delay = screenHeaderClearDelay;
+      screenHeaderClearDelay = const Duration(milliseconds:400);
+      addTearDown(() => screenHeaderClearDelay = delay);
+      final sales = _Invoices();
+      final receipts = _Receipts();
+      when(() => sales.listInvoices(clientId:any(named:'clientId'), companyId:any(named:'companyId'),
+        status:any(named:'status'),saleType:any(named:'saleType'),search:any(named:'search'),
+        limit:any(named:'limit'),offset:any(named:'offset'))).thenAnswer((call) async => [
+          SalesInvoiceHeader.fromJson(const {
+            'invoice_no':'SI-001','invoice_date':'2026-07-01','status':'DRAFT',
+            'sale_type':'CASH','customer':{'account_name':'Cash sale'},'currency':{'currency_id':'USD'},
+            'grand_total': 25,
+          }),
+        ]);
+      when(() => receipts.listGrns(clientId:any(named:'clientId'), companyId:any(named:'companyId'),
+        status:any(named:'status'),search:any(named:'search'),limit:any(named:'limit'),offset:any(named:'offset')))
+        .thenAnswer((call) async => [
+          if (call.namedArguments[#status] != 'APPROVED') GrnModel.fromJson(const {
+            'id':'001','client_id':'demo','company_id':'one','location_id':'loc-001',
+            'grn_no':'GRN-001','grn_date':'2026-07-01','status':'DRAFT','supplier_id':'S-01',
+            'supplier':{'account_code':'V-101','account_name':'Hardware Supply Shop'},
+            'receipt_mode':'AGAINST_PO','currency':{'currency_id':'USD'},'grand_total':234.50,
+          }),
+        ]);
+      final title = purchase ? 'Goods Receipt' : 'Sales Invoice';
+      final task = _task(title,purchase ? RouteNames.goodsReceipt : RouteNames.salesInvoices);
+      final module = MenuModule(moduleCode:purchase ? 'PR' : 'SL',moduleName:moduleName,serialNo:1,
+        groups:[_group('T','Transactions',[task])]);
+      await _open(t,menu:[module],realLists:true, overrides:[
+        salesInvoiceRepositoryProvider.overrideWithValue(sales),
+        grnRepositoryProvider.overrideWithValue(receipts),
+      ]);
+      await _tap(t,find.text(moduleName));
+      expect(find.text('Reports'),findsNothing);
+      await t.enterText(find.byType(TextField), 'e');
+      await t.pumpAndSettle();
+      await _tap(t,find.text(title));
+      final search = find.byKey(Key(purchase ? 'grn_search' : 'invoice_search'));
+      expect(search,findsOneWidget);
+      expect(find.byKey(Key(purchase ? 'new_grn':'new_invoice')),findsNothing);
+      if (purchase) {
+        await _tap(t,find.text('Approved'));
+        expect(find.text('No matching receipts'),findsOneWidget);
+        await _tap(t,find.text('Draft'));
+      }
+      await t.enterText(search, purchase ? 'v-101' : 'SI-0');
+      await t.pumpAndSettle();
+      final card = find.text(purchase ? 'Hardware Supply Shop' : 'Cash sale');
+      await _tap(t,card);
+      expect(find.text(purchase ? 'GRN-001 · 2026-07-01':'SI-001 · 2026-07-01'),findsOneWidget);
+      await _tap(t,find.byTooltip('Back'));
+      expect(card,findsOneWidget);
+      await _tap(t,find.byTooltip('Back'));
+      await t.pump(const Duration(milliseconds:500));
+      await t.pumpAndSettle();
+      expect(find.byType(MobileDirectory),findsOneWidget);
+      expect(t.widget<TextField>(find.byType(TextField)).controller?.text,'e');
+      await _tap(t,find.byTooltip('Back'));
+      expect(find.byType(DashboardScreen),findsOneWidget);
+      expect(t.takeException(),isNull);
+    });
+  }
+
   testWidgets('Home uses the current user menu. Sales filters and search open the configured route', (t) async {
     await _open(t,menu:[_menu().first]);
     expect(find.text('Purchase'),findsNothing);

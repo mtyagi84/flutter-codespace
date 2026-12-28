@@ -55,6 +55,7 @@ class GrnLineModel {
   final String  productId;
   final String? productCode;
   final String? productName;
+  final String? barcode;
   final String? sourcePoOrderNo;
   final String? sourcePoOrderDate;
   final int?    sourcePoLineSerial;
@@ -88,6 +89,7 @@ class GrnLineModel {
     required this.productId,
     this.productCode,
     this.productName,
+    this.barcode,
     this.sourcePoOrderNo,
     this.sourcePoOrderDate,
     this.sourcePoLineSerial,
@@ -120,7 +122,7 @@ class GrnLineModel {
   /// (rid_transaction_line_batches/serials aren't embeddable joins — they're
   /// keyed by source_doc_type/no/date, not a real FK PostgREST can traverse).
   GrnLineModel withChildren({List<GrnBatchModel>? batches, List<GrnSerialModel>? serials}) => GrnLineModel(
-    id: id, serialNo: serialNo, productId: productId, productCode: productCode, productName: productName,
+    id: id, serialNo: serialNo, productId: productId, productCode: productCode, productName: productName, barcode: barcode,
     sourcePoOrderNo: sourcePoOrderNo, sourcePoOrderDate: sourcePoOrderDate, sourcePoLineSerial: sourcePoLineSerial,
     itemDescription: itemDescription, uomId: uomId, uomLabel: uomLabel, uomConversionFactor: uomConversionFactor,
     qtyPack: qtyPack, qtyLoose: qtyLoose, baseQty: baseQty, rate: rate, grossAmount: grossAmount,
@@ -140,6 +142,7 @@ class GrnLineModel {
       productId:           j['product_id'] as String,
       productCode:         product?['product_code'] as String?,
       productName:         product?['product_name'] as String?,
+      barcode:             j['barcode'] as String?,
       sourcePoOrderNo:     j['source_po_order_no'] as String?,
       sourcePoOrderDate:   j['source_po_order_date'] as String?,
       sourcePoLineSerial:  j['source_po_line_serial'] as int?,

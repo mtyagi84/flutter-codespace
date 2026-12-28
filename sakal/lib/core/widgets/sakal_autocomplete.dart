@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../theme/app_colors.dart';
 import '../utils/responsive.dart';
+import 'mobile_document_picker.dart';
 
 /// Shared searchable-picker field (product/customer/account/etc.) built on
 /// [RawAutocomplete], adding Up/Down-arrow highlight navigation and
@@ -54,10 +55,12 @@ class SakalAutocomplete<T extends Object> extends StatefulWidget {
   /// always uses `_MobileAutocompleteSheet`, never this flag. Defaults to
   /// `false` — every existing caller keeps the inline dropdown.
   final bool desktopDialogMode;
+  final String? mobilePickerTitle;
 
   const SakalAutocomplete({
     super.key,
     this.initialValue,
+    this.mobilePickerTitle,
     required this.displayStringForOption,
     required this.optionsBuilder,
     required this.onSelected,
@@ -164,20 +167,29 @@ class _SakalAutocompleteState<T extends Object> extends State<SakalAutocomplete<
   }
 
   Future<void> _openMobilePicker(BuildContext context) async {
-    final selection = await showModalBottomSheet<T>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (context) => _MobileAutocompleteSheet<T>(
-        title: widget.decoration.labelText ?? widget.decoration.hintText ?? 'Option',
-        initialQuery: _controller.text,
-        optionsBuilder: widget.optionsBuilder,
-        displayStringForOption: widget.displayStringForOption,
-        optionBuilder: widget.optionBuilder,
-      ),
-    );
+    final title = widget.mobilePickerTitle;
+    final T? selection;
+    if (title != null && widget.optionBuilder == null) {
+      selection = await DocumentPicker<T>.lookup(
+        title: title, initialQuery: _controller.text, lookup: widget.optionsBuilder,
+        label: widget.displayStringForOption,
+      ).pick(context);
+    } else {
+      selection = await showModalBottomSheet<T>(
+        context: context,
+        isScrollControlled: true,
+        backgroundColor: Colors.transparent,
+        builder: (context) => _MobileAutocompleteSheet<T>(
+          title: widget.decoration.labelText ?? widget.decoration.hintText ?? 'Option',
+          initialQuery: _controller.text,
+          optionsBuilder: widget.optionsBuilder,
+          displayStringForOption: widget.displayStringForOption,
+          optionBuilder: widget.optionBuilder,
+        ),
+      );
+    }
 
-    if (selection != null) {
+    if (mounted && selection != null) {
       _controller.text = widget.displayStringForOption(selection);
       widget.onSelected(selection);
     }

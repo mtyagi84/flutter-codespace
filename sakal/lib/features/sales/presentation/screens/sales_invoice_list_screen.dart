@@ -19,7 +19,8 @@ import '../../../../core/widgets/sakal_field_card.dart';
 import '../../data/models/sales_invoice_header.dart';
 import '../providers/sales_invoice_providers.dart';
 import '../providers/sales_delivery_providers.dart';
-import 'sales_phone_widgets.dart';
+import '../../../../core/widgets/mobile_document_list.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
 
 part 'sales_list_phone.dart';
 
@@ -90,8 +91,13 @@ class _SalesInvoiceListScreenState extends ConsumerState<SalesInvoiceListScreen>
     super.dispose();
   }
 
+  int _request = 0;
+
   Future<void> _load() async {
-    final session = ref.read(sessionProvider)!;
+    if (!mounted) return;
+    final session = ref.read(sessionProvider);
+    if (session == null) return;
+    final request = ++_request;
     setState(() { _loading = true; _error = null; });
     try {
       final results = await Future.wait([
@@ -101,16 +107,16 @@ class _SalesInvoiceListScreenState extends ConsumerState<SalesInvoiceListScreen>
         ),
         ref.read(syncEngineProvider).pendingDocumentIds('SALES_INVOICE'),
       ]);
-      if (mounted) {
-        setState(() {
-          _rows       = results[0] as List<SalesInvoiceHeader>;
-          _pendingIds = results[1] as Set<String>;
-          _loading    = false;
-        });
-      }
-      unawaited(_loadDeliveryStatuses(session));
+      if (!mounted || request != _request) return;
+      setState(() {
+        _deliveryStatusByInvoice = {};
+        _rows       = results[0] as List<SalesInvoiceHeader>;
+        _pendingIds = results[1] as Set<String>;
+        _loading    = false;
+      });
+      unawaited(_loadDeliveryStatuses(session, request));
     } catch (e) {
-      if (mounted) setState(() { _loading = false; _error = 'Could not load invoices: $e'; });
+      if (mounted && request == _request) setState(() { _loading = false; _error = 'Could not load invoices: $e'; });
     }
   }
 
@@ -118,7 +124,7 @@ class _SalesInvoiceListScreenState extends ConsumerState<SalesInvoiceListScreen>
   /// dispatch invoices, sourced from v_sales_invoice_delivery_status — no
   /// new invoice column, best-effort (a failed fetch just leaves the badge
   /// off, never blocks the list itself from rendering).
-  Future<void> _loadDeliveryStatuses(UserSession session) async {
+  Future<void> _loadDeliveryStatuses(UserSession session, int request) async {
     final deferredInvoiceNos = _rows
         .where((r) => r.stockDispatchMode == 'DEFERRED')
         .map((r) => r.invoiceNo)
@@ -128,7 +134,7 @@ class _SalesInvoiceListScreenState extends ConsumerState<SalesInvoiceListScreen>
       final rows = await ref.read(salesDeliveryRepositoryProvider).getDeliveryStatusForInvoices(
         clientId: session.clientId, companyId: session.companyId, invoiceNos: deferredInvoiceNos,
       );
-      if (mounted) {
+      if (mounted && request == _request) {
         setState(() => _deliveryStatusByInvoice = {
           for (final r in rows) r['invoice_no'] as String: r['delivery_status'] as String,
         });
@@ -210,7 +216,7 @@ class _SalesInvoiceListScreenState extends ConsumerState<SalesInvoiceListScreen>
     final rows = _filtered;
     final isMobile = Responsive.isMobile(context);
     if (isMobile) {
-      return SalesWorkspace(child: _PhoneList.fromList(this, rows, session?.numberFormat ?? 'INTERNATIONAL'));
+      return DocumentWorkspace(child: _PhoneList.fromList(this, rows, session?.numberFormat ?? 'INTERNATIONAL'));
     }
 
     final typeField = SakalFieldCard(

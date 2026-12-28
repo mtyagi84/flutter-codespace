@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/config/master_type_keys.dart';
 import '../../../../core/errors/error_presenter.dart';
@@ -26,11 +27,16 @@ import '../../../../core/widgets/sakal_field_card.dart';
 import '../../../../core/widgets/sakal_field_row.dart';
 import '../../../../core/widgets/sakal_financial_summary_card.dart';
 import '../../../../core/widgets/sakal_header_action_button.dart';
-import '../../../../core/widgets/sakal_line_item_card.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
+import '../../../../core/widgets/mobile_document_picker.dart';
+import '../../../../core/widgets/mobile_product_picker.dart';
+import '../../../../core/utils/product_lookup.dart';
 import '../../../../core/widgets/sakal_scrollable_table.dart';
 import '../../../../core/widgets/sakal_table_header_bar.dart';
 import '../../domain/repositories/grn_repository.dart';
 import '../providers/grn_providers.dart';
+
+part 'grn_phone.dart';
 
 // ── UI-state row classes (live editing — not DB models) ──────────────────────
 
@@ -53,6 +59,7 @@ class _GrnSerialRow {
 }
 
 class _GrnLineRow {
+  final itemKey = GlobalKey();
   String? productId;
   String  productDisplay = '';
   String  trackingType   = 'NONE'; // NONE / BATCH / SERIAL / BATCH_WITH_EXPIRY
@@ -186,7 +193,9 @@ class _GrnEntryScreenState extends ConsumerState<GrnEntryScreen>
     final canApproveNow = _status == 'DRAFT' && !isOffline && canApprove && _grnNo != null;
     final showDesktopActions = !Responsive.isMobile(context);
     return ScreenHeaderInfo(
-      title: _grnNo != null ? 'Goods Receipt · $_grnNo' : 'New Goods Receipt',
+      mobileBackgroundColor: pine,
+      title: _grnNo == null ? 'New Goods Receipt' :
+          showDesktopActions ? 'Goods Receipt · $_grnNo' : 'Goods Receipt',
       subtitle: locked ? null : (_grnNo != null ? 'Draft' : 'Unsaved draft'),
       badgeText: locked ? _status : null,
       badgeColor: locked ? (_status == 'APPROVED' ? AppColors.positive : AppColors.secondary) : null,
@@ -215,6 +224,10 @@ class _GrnEntryScreenState extends ConsumerState<GrnEntryScreen>
     );
   }
 
+  List<Object?>? _savedValues;
+  bool _alertOpen = false;
+  bool _initialDelivery = false;
+  String get _format => ref.read(sessionProvider)?.numberFormat ?? 'INTERNATIONAL';
   GrnRepository get _ds => ref.read(grnRepositoryProvider);
 
   // ── Header state ─────────────────────────────────────────────────────────
@@ -357,7 +370,12 @@ class _GrnEntryScreenState extends ConsumerState<GrnEntryScreen>
     try {
       final header = await _ds.getHeader(clientId: session.clientId, companyId: session.companyId,
           grnNo: grnNo, grnDate: grnDate);
-      if (header == null || !mounted) { setState(() => _loading = false); return; }
+      if (!mounted) return;
+      if (header == null) {
+        final mobile = Responsive.isMobile(context);
+        setState(() { _loading = false; if (mobile) _error = 'Receipt unavailable'; });
+        return;
+      }
       final lines   = await _ds.getLines(clientId: session.clientId, companyId: session.companyId,
           grnNo: grnNo, grnDate: header.grnDate);
       final charges = await _ds.getCharges(clientId: session.clientId, companyId: session.companyId,
@@ -371,6 +389,8 @@ class _GrnEntryScreenState extends ConsumerState<GrnEntryScreen>
 
       for (final l in lines) {
         final row = _newLineRow()
+          ..matchedBarcode = l.barcode?.isNotEmpty == true ? l.barcode : null
+          ..convFactorLocked = l.barcode?.isNotEmpty == true
           ..productId       = l.productId
           ..productDisplay  = l.productCode != null ? '[${l.productCode}] ${l.productName}' : ''
           ..uomId           = l.uomId
@@ -444,6 +464,8 @@ class _GrnEntryScreenState extends ConsumerState<GrnEntryScreen>
           _postedVoucherDate = header.postedVoucherDate;
           _preparedByName   = _resolveUserName(header.createdBy);
           _authorisedByName = _resolveUserName(header.approvedBy);
+          _initialDelivery = _supplierDeliveryDate != null || _supplierDeliveryNoCtrl.text.isNotEmpty;
+          _savedValues = _formValues();
           _loading = false;
         });
       }
@@ -486,7 +508,25 @@ class _GrnEntryScreenState extends ConsumerState<GrnEntryScreen>
     return row;
   }
 
-  void _addLine() => setState(() => _lines.add(_newLineRow()));
+  bool _picking = false;
+  bool get _canPickProduct => _receiptMode == 'DIRECT' && _status == 'DRAFT' &&
+      !_picking && !_saving && !_approving && !_consolidating;
+
+  void _setPicking(bool value) => setState(() => _picking = value);
+
+  _GrnLineRow _insertLine() {
+    final line = _newLineRow();
+    setState(() => _lines.add(line));
+    if (Responsive.isMobile(context)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final target = line.itemKey.currentContext;
+        if (mounted && target != null) {
+          Scrollable.ensureVisible(target, duration: DocumentUi.transition, alignment: 0.05);
+        }
+      });
+    }
+    return line;
+  }
 
   void _removeLine(_GrnLineRow row) => setState(() { row.dispose(); _lines.remove(row); });
 
@@ -532,11 +572,17 @@ class _GrnEntryScreenState extends ConsumerState<GrnEntryScreen>
       return;
     }
     setState(() {
+      if (row.productId != productId) {
+        row.uomId = null;
+        row.uomOptions = [];
+      }
       row.productId      = productId;
       row.productDisplay = '[${product['product_code']}] ${product['product_name']}';
       row.descCtrl.text  = product['product_name'] as String? ?? '';
       row.trackingType   = product['tracking_type'] as String? ?? 'NONE';
       if (!fromBarcode) {
+        row.matchedBarcode = null;
+        row.barcodeCtrl.clear();
         row.convFactorLocked = false;
       }
       row.taxGroupId     = product['purchase_tax_group_id'] as String?;
@@ -607,16 +653,26 @@ class _GrnEntryScreenState extends ConsumerState<GrnEntryScreen>
       _showSnack('No product found for barcode "$barcode".', color: AppColors.negative);
       return;
     }
-    final matchedProduct = match;
+    await _applyBarcode(row, match, barcode);
+  }
+
+  Future<void> _applyBarcode(_GrnLineRow row, ProductRow matchedProduct, String barcode) async {
     await _onProductSelected(row, matchedProduct, fromBarcode: true);
-    if (mounted && row.productId == matchedProduct['id']) {
+    if (mounted && _lines.contains(row) && row.productId == matchedProduct['id']) {
       // Populate uomOptions (for the dropdown's own label rendering) before
       // applying the barcode's authoritative uomId/factor on top.
       await _loadUomOptionsForLine(row, matchedProduct['id'] as String, resetSelection: false);
-      if (!mounted) return;
+      if (!mounted || !_lines.contains(row) || row.productId != matchedProduct['id']) return;
       setState(() {
-        row.uomId               = matchedProduct['matched_uom_id'] as String? ?? row.uomId;
+        row.uomId = (matchedProduct['matched_uom_id'] ?? matchedProduct['base_uom_id']) as String?;
         row.convFactorCtrl.text = (matchedProduct['matched_uom_conversion_factor'] as num? ?? 1).toString();
+        if (row.uomId != null && !row.uomOptions.any((unit) => unit['uom_id'] == row.uomId)) {
+          row.uomOptions = [...row.uomOptions, {
+            'uom_id': row.uomId,
+            'conversion_factor': matchedProduct['matched_uom_conversion_factor'] ?? 1,
+            'uom': {'description': matchedProduct['matched_uom_label'] ?? matchedProduct['uom']?['description']},
+          }];
+        }
         row.convFactorLocked    = true;
         row.matchedBarcode      = barcode;
         row.barcodeCtrl.clear();
@@ -679,6 +735,10 @@ class _GrnEntryScreenState extends ConsumerState<GrnEntryScreen>
 
   Future<void> _onReceiptModeChanged(String newMode) async {
     if (newMode == 'AGAINST_PO') {
+      if (Responsive.isMobile(context) && _lines.isNotEmpty) {
+        _showSnack('Remove the direct items before selecting a purchase order.');
+        return;
+      }
       setState(() => _receiptMode = 'AGAINST_PO');
       await _startAgainstPoWizard();
     } else {
@@ -724,6 +784,13 @@ class _GrnEntryScreenState extends ConsumerState<GrnEntryScreen>
   }
 
   Future<Map<String, dynamic>?> _pickSupplierDialog(List<Map<String, dynamic>> suppliers) {
+    if (Responsive.isMobile(context)) {
+      return DocumentPicker<Map<String, dynamic>>(
+        title: 'Select Supplier',
+        rows: suppliers,
+        label: (s) => '[${s['account_code']}] ${s['account_name']}',
+      ).pick(context);
+    }
     return showDialog<Map<String, dynamic>>(
       context: context,
       builder: (dialogContext) {
@@ -774,6 +841,24 @@ class _GrnEntryScreenState extends ConsumerState<GrnEntryScreen>
   /// among this supplier's open POs, then opens the PO picker filtered to
   /// it. Returns false if the chain was abandoned at any step, so the
   /// initial wizard knows to roll everything back.
+  Future<MapEntry<String, String?>?> _pickOrderCurrency(Map<String, String?> byCurrency) {
+    return Responsive.isMobile(context)
+          ? DocumentPicker<MapEntry<String, String?>>(
+              title: 'Select Currency', rows: byCurrency.entries.toList(),
+              label: (currency) => currency.value ?? currency.key,
+            ).pick(context)
+          : showDialog<MapEntry<String, String?>>(
+          context: context,
+          builder: (dialogContext) => SimpleDialog(
+            title: const Text('Select Currency'),
+            children: byCurrency.entries.map((e) => SimpleDialogOption(
+              onPressed: () => Navigator.of(dialogContext, rootNavigator: true).pop(e),
+              child: Text(e.value ?? e.key, style: const TextStyle(fontSize: 14)),
+            )).toList(),
+          ),
+        );
+    }
+
   Future<bool> _pickCurrencyThenPos({required bool isInitialWizard}) async {
     final session = ref.read(sessionProvider)!;
     List<Map<String, dynamic>> openPos;
@@ -813,17 +898,8 @@ class _GrnEntryScreenState extends ConsumerState<GrnEntryScreen>
         ccyCode = ccyId != null ? byCurrency[ccyId] : null;
       } else {
         if (!mounted) return false;
-        final picked = await showDialog<MapEntry<String, String?>>(
-          context: context,
-          builder: (dialogContext) => SimpleDialog(
-            title: const Text('Select Currency'),
-            children: byCurrency.entries.map((e) => SimpleDialogOption(
-              onPressed: () => Navigator.of(dialogContext, rootNavigator: true).pop(e),
-              child: Text(e.value ?? e.key, style: const TextStyle(fontSize: 14)),
-            )).toList(),
-          ),
-        );
-        if (picked == null) return false;
+        final picked = await _pickOrderCurrency(byCurrency);
+      if (picked == null) return false;
         ccyId   = picked.key;
         ccyCode = picked.value;
       }
@@ -853,6 +929,17 @@ class _GrnEntryScreenState extends ConsumerState<GrnEntryScreen>
   }
 
   Future<List<Map<String, dynamic>>?> _showPoPickerDialog(List<Map<String, dynamic>> openPos) {
+    if (Responsive.isMobile(context)) {
+      return DocumentPicker<Map<String, dynamic>>(
+        title: 'Select Purchase Order(s)', multiple: true, rows: openPos,
+        label: (po) => po['order_no'] as String,
+        detail: (po) {
+          final currency = po['currency'];
+          final code = currency is Map ? currency['currency_id'] : null;
+          return "${po['order_date']} · ${code ?? ''}";
+        },
+      ).open(context);
+    }
     return showDialog<List<Map<String, dynamic>>>(
       context: context,
       builder: (dialogContext) {
@@ -1078,7 +1165,17 @@ class _GrnEntryScreenState extends ConsumerState<GrnEntryScreen>
 
   // ── Save / Approve ────────────────────────────────────────────────────────
 
+  String? get _orderLineError {
+    if (_receiptMode != 'AGAINST_PO' || !Responsive.isMobile(context)) return null;
+    final unlinked = _lines.any((l) => (l.sourcePoOrderNo ?? '').isEmpty ||
+        (l.sourcePoOrderDate ?? '').isEmpty || l.sourcePoLineSerial == null);
+    return unlinked ? 'Each item must come from a purchase order. Remove unlinked items and use Add from PO.' : null;
+  }
+
   Future<bool> _saveDraft() async {
+    if (_picking) return false;
+    final orderError = _orderLineError;
+    if (orderError != null) { _showSnack(orderError); return false; }
     if (_supplierId == null) { _showSnack('Select a supplier.'); return false; }
     if (_grnCurrencyId == null) { _showSnack('Select a currency.'); return false; }
     if (_locationId == null) { _showSnack('Select a location.'); return false; }
@@ -1094,6 +1191,7 @@ class _GrnEntryScreenState extends ConsumerState<GrnEntryScreen>
       if (c.value < 0) { _showSnack('${c.chargeName}: amount cannot be negative.', color: AppColors.negative); return false; }
     }
 
+    final submitted = _formValues();
     setState(() { _saving = true; _actionError = null; });
     final session = ref.read(sessionProvider)!;
     try {
@@ -1200,7 +1298,7 @@ class _GrnEntryScreenState extends ConsumerState<GrnEntryScreen>
         await _ds.cacheGrnLocally(
           effectiveGrnNo: localId, header: header, lines: lines, batches: batches, serials: serials, charges: charges);
         if (mounted) {
-          setState(() { _grnNo = localId; _saving = false; });
+          setState(() { _grnNo = localId; _savedValues = submitted; _saving = false; });
           _showSnack('Saved offline — will sync when online.', color: AppColors.secondary);
           return true;
         }
@@ -1210,13 +1308,14 @@ class _GrnEntryScreenState extends ConsumerState<GrnEntryScreen>
         unawaited(_ds.cacheGrnLocally(
             effectiveGrnNo: grnNo, header: header, lines: lines, batches: batches, serials: serials, charges: charges));
         if (mounted) {
-          setState(() { _grnNo = grnNo; _saving = false; });
+          setState(() { _grnNo = grnNo; _savedValues = submitted; _saving = false; });
           _showSnack('Draft saved — $grnNo', color: AppColors.positive);
           return true;
         }
       }
     } catch (e, st) {
       AppLogger.error('GrnSave', e, st);
+      if (mounted && Responsive.isMobile(context)) unawaited(_alert(ErrorPresenter.format(e, action: 'save this GRN')));
       if (mounted) setState(() { _saving = false; _actionError = ErrorPresenter.format(e, action: 'save this GRN'); });
     }
     return false;
@@ -1300,6 +1399,8 @@ class _GrnEntryScreenState extends ConsumerState<GrnEntryScreen>
   // ── Approve ───────────────────────────────────────────────────────────────
 
   String? _validateForApprove() {
+    final orderError = _orderLineError;
+    if (orderError != null) return orderError;
     final activeLines = _lines.where((l) => l.productId != null).toList();
     if (activeLines.isEmpty) return 'Add at least one line item before approving.';
     for (final l in activeLines) {
@@ -1321,19 +1422,20 @@ class _GrnEntryScreenState extends ConsumerState<GrnEntryScreen>
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (_) => AlertDialog(
+        scrollable: Responsive.isMobile(context),
         title: const Text('Approve Goods Receipt'),
         content: const Text('Once approved, stock and cost will be posted and this GRN can no longer be edited. Continue?'),
         actions: [
           TextButton(onPressed: () => Navigator.of(context, rootNavigator: true).pop(false), child: const Text('Cancel')),
           FilledButton(
             onPressed: () => Navigator.of(context, rootNavigator: true).pop(true),
-            style: FilledButton.styleFrom(backgroundColor: AppColors.secondary),
+            style: FilledButton.styleFrom(backgroundColor: Responsive.isMobile(context) ? green : AppColors.secondary),
             child: const Text('Approve'),
           ),
         ],
       ),
     );
-    if (confirmed != true) return;
+    if (confirmed != true || !mounted) return;
 
     if (_grnNo == null) {
       final saved = await _saveDraft();
@@ -1365,6 +1467,7 @@ class _GrnEntryScreenState extends ConsumerState<GrnEntryScreen>
       }
     } catch (e, st) {
       AppLogger.error('GrnApprove', e, st);
+      if (mounted && Responsive.isMobile(context)) unawaited(_alert(ErrorPresenter.format(e, action: 'approve this GRN')));
       if (mounted) setState(() { _approving = false; _actionError = ErrorPresenter.format(e, action: 'approve this GRN'); });
     }
   }
@@ -1381,7 +1484,19 @@ class _GrnEntryScreenState extends ConsumerState<GrnEntryScreen>
 
   void _showSnack(String msg, {Color? color}) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg), backgroundColor: color));
+    if (Responsive.isMobile(context) && (color == null || color == AppColors.negative)) {
+      unawaited(_alert(msg));
+      return;
+    }
+    final mobile = Responsive.isMobile(context);
+    final room = MediaQuery.sizeOf(context).height - MediaQuery.viewInsetsOf(context).bottom;
+    final aboveActions = mobile && room >= DocumentUi.target * 6;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: Text(msg, maxLines: aboveActions ? 3 : null),
+      behavior: aboveActions ? SnackBarBehavior.floating : null,
+      margin: aboveActions ? DocumentUi.inset.copyWith(bottom: DocumentUi.target * 2 + DocumentUi.xl) : null,
+      backgroundColor: mobile ? green : color,
+    ));
   }
 
   Future<void> _pickDate(DateTime? current, ValueChanged<DateTime> onPicked) async {
@@ -1404,23 +1519,18 @@ class _GrnEntryScreenState extends ConsumerState<GrnEntryScreen>
     final showApprove  = _status == 'DRAFT' && !isOffline && canApprove && _grnNo != null;
     final locked       = _status != 'DRAFT';
 
-    // Title/subtitle/status-badge/actions now live in the shared TopBar via
-    // ScreenHeaderMixin on desktop — see CLAUDE.md's "Screen header"
-    // pattern. Mobile keeps the body-level Save/Approve row below (no
-    // spare AppBar width there — user-confirmed, same reasoning as the
-    // company-name fix).
+    // The phone keeps Save Draft and Approve beside the receipt total.
     refreshScreenHeader();
+    if (isMobile) {
+      if (_loading) return const DocumentLoading();
+      if (_error != null) return DocumentLoadProblem('Could not open this goods receipt. Please try again.', _init);
+      return _PhoneReceipt(page: this, locked: locked || !canSave, save: canSave, approve: showApprove);
+    }
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (isOffline) const OfflineBanner(),
-
-        if (isMobile && (canSave || showApprove))
-          Padding(
-            padding: const EdgeInsets.fromLTRB(24, 16, 24, 8),
-            child: _buildActionButtons(canSave: canSave, canApprove: showApprove),
-          ),
 
         Expanded(
           child: _loading
@@ -1481,7 +1591,7 @@ class _GrnEntryScreenState extends ConsumerState<GrnEntryScreen>
     // happens via the dedicated wizard (_startAgainstPoWizard), not by
     // typing into the header, and there's no supported way to change any of
     // the three afterward short of abandoning the draft.
-    final modeLocked = locked || _supplierId != null;
+    final modeLocked = locked || _supplierId != null || (isMobile && _lines.isNotEmpty);
     final currencyLocked = locked || (_receiptMode == 'AGAINST_PO' && _supplierId != null);
     // Date locks once the document has a real number too, not just once
     // approved — a saved DRAFT's date should not be silently changeable
@@ -1492,6 +1602,7 @@ class _GrnEntryScreenState extends ConsumerState<GrnEntryScreen>
       label: 'Receipt Mode', required: true, editable: !modeLocked,
       child: DropdownButtonFormField<String>(
         decoration: bare, isExpanded: true, isDense: true, itemHeight: null, style: style,
+        key: isMobile ? ValueKey(_receiptMode) : null,
         initialValue: _receiptMode,
         items: const [
           DropdownMenuItem(value: 'DIRECT', child: Text('Direct')),
@@ -1542,6 +1653,7 @@ class _GrnEntryScreenState extends ConsumerState<GrnEntryScreen>
         key: const Key('grn_location'),
         decoration: bare, isExpanded: true, isDense: true, itemHeight: null, style: style,
         initialValue: _locationId,
+        hint: isMobile ? const DocumentText('Select location', color: muted) : null,
         items: _locations.map((l) => DropdownMenuItem(value: l['id'] as String,
             child: Text(l['location_name'] as String, overflow: TextOverflow.ellipsis, style: style))).toList(),
         onChanged: locked ? null : (v) => setState(() => _locationId = v),
@@ -1556,6 +1668,7 @@ class _GrnEntryScreenState extends ConsumerState<GrnEntryScreen>
           child: DropdownButtonFormField<String>(
             decoration: bare, isExpanded: true, isDense: true, itemHeight: null, style: style,
             initialValue: _grnCurrencyId,
+            hint: isMobile ? const DocumentText('Select currency', color: muted) : null,
             items: currencies.map((c) => DropdownMenuItem(value: c['id'] as String,
                 child: Text('${c['currency_id']} — ${c['currency_name']}', overflow: TextOverflow.ellipsis, style: style))).toList(),
             onChanged: currencyLocked ? null : (v) {
@@ -1565,7 +1678,7 @@ class _GrnEntryScreenState extends ConsumerState<GrnEntryScreen>
           ),
         );
         final rateBaseField = SakalFieldCard(
-          label: 'Rate → Base ($_baseCurrency)', editable: !locked,
+          label: isMobile ? 'Base rate ($_baseCurrency)' : 'Rate → Base ($_baseCurrency)', editable: !locked,
           child: TextFormField(
             controller: _rateToBaseCtrl, enabled: !locked,
             keyboardType: const TextInputType.numberWithOptions(decimal: true),
@@ -1574,7 +1687,7 @@ class _GrnEntryScreenState extends ConsumerState<GrnEntryScreen>
           ),
         );
         final rateLocalField = SakalFieldCard(
-          label: 'Rate → Local ($_localCurrency)', editable: !locked,
+          label: isMobile ? 'Local rate ($_localCurrency)' : 'Rate → Local ($_localCurrency)', editable: !locked,
           child: TextFormField(
             controller: _rateToLocalCtrl, enabled: !locked,
             keyboardType: const TextInputType.numberWithOptions(decimal: true),
@@ -1582,6 +1695,13 @@ class _GrnEntryScreenState extends ConsumerState<GrnEntryScreen>
             onChanged: (_) => setState(() {}),
           ),
         );
+        if (isMobile) {
+          return Column(children: [
+            currencyField,
+            const SizedBox(height: DocumentUi.sm),
+            _Fields([rateBaseField, rateLocalField]),
+          ]);
+        }
         return SakalFieldRow(isMobile: isMobile, children: [currencyField, rateBaseField, rateLocalField]);
       },
       loading: () => const SizedBox(height: 56, child: Center(child: CircularProgressIndicator(strokeWidth: 2))),
@@ -1602,6 +1722,30 @@ class _GrnEntryScreenState extends ConsumerState<GrnEntryScreen>
         ]),
       ),
     );
+
+    if (isMobile) {
+      final delivery = _Fields([supplierDeliveryNoField, supplierDeliveryDateField]);
+      return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        DocumentPanel(Column(children: [
+          if (_grnNo != null) ...[
+            Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              const Icon(Icons.tag_rounded, color: green, size: DocumentUi.icon),
+              gap,
+              Expanded(child: DocumentText(_grnNo!, color: green, bold: true, size: DocumentUi.title)),
+            ]),
+            space,
+          ],
+          _Fields([receiptModeField, grnDateField]),
+          space, supplierField, space, locationField, space, currencyRow,
+          if (_initialDelivery) ...[space, delivery],
+        ])),
+        if (!_initialDelivery) ...[
+          space,
+          DocumentSection(Icons.local_shipping_outlined, 'Delivery reference',
+              Padding(padding: DocumentUi.inset, child: delivery)),
+        ],
+      ]);
+    }
 
     return Card(
       elevation: 0,
@@ -1630,6 +1774,13 @@ class _GrnEntryScreenState extends ConsumerState<GrnEntryScreen>
       child: TextFormField(controller: ctrl, enabled: !locked, maxLines: 2, decoration: bare, style: style),
     );
 
+    if (Responsive.isMobile(context)) {
+      return DocumentSection(Icons.notes_rounded, 'Additional Details',
+          Padding(padding: DocumentUi.inset, child: Column(children: [
+            multilineField('Bill To', _billToCtrl), space, multilineField('Ship To', _shipToCtrl), space,
+            multilineField('Remarks', _remarksCtrl),
+          ])), note: 'Bill to, ship to and remarks');
+    }
     return Card(
       elevation: 0,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8), side: const BorderSide(color: AppColors.border)),
@@ -1701,19 +1852,33 @@ class _GrnEntryScreenState extends ConsumerState<GrnEntryScreen>
     // (mobile) or wrapped in SakalScrollableTable (desktop) below — see
     // CLAUDE.md's "Line-items grid" mandatory pattern.
     final lineWidgets = _lines.asMap().entries.map((e) => _buildLineCard(e.value, e.key, locked, isMobile)).toList();
+    if (isMobile) {
+      return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Row(children: [
+          Expanded(child: DocumentText('Items · ${_lines.length}', bold: true, size: DocumentUi.title)),
+          if (!locked && _receiptMode == 'DIRECT' && _lines.isNotEmpty)
+            DocumentAction('Add Item', _selectProduct, icon: Icons.add, key: const Key('btn_add_line')),
+        ]),
+        space,
+        if (_lines.isEmpty && !locked && _receiptMode == 'DIRECT')
+          DocumentAction('Add Item', _selectProduct, icon: Icons.add, key: const Key('btn_add_line'))
+        else if (_lines.isEmpty)
+          const DocumentText('No items received', color: muted)
+        else
+          ...lineWidgets,
+      ]);
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Row(children: [
           const Text('Line Items', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: AppColors.textPrimary)),
           const Spacer(),
-          if (!locked) TextButton.icon(key: const Key('btn_add_line'), onPressed: _addLine, icon: const Icon(Icons.add, size: 16), label: const Text('Add Item')),
+          if (!locked) TextButton.icon(key: const Key('btn_add_line'), onPressed: _insertLine, icon: const Icon(Icons.add, size: 16), label: const Text('Add Item')),
         ]),
         const SizedBox(height: 8),
         if (_lines.isEmpty)
           const Padding(padding: EdgeInsets.all(16), child: Text('No line items yet.'))
-        else if (isMobile)
-          ...lineWidgets
         else
           SakalScrollableTable(
             header: _buildLinesHeader(companyEnablesBarcode, showLooseQty),
@@ -1944,41 +2109,23 @@ class _GrnEntryScreenState extends ConsumerState<GrnEntryScreen>
     ]);
 
     if (isMobile) {
-      // 2-column grid instead of a loose Wrap — same reasoning/approach as
-      // sales_quotation_entry_screen.dart's own mobile line-card fix.
-      final secondaryFields = <Widget>[
-        if (showBarcode) barcodeField,
-        uomField,
-        convFactorField,
-        qtyPackField,
-        if (showLooseQty) qtyLooseField,
-        rateField,
-        discField,
-        taxGroupField,
-        departmentField,
-        consumptionAreaField,
-      ];
-      final pairedRows = <Widget>[];
-      for (var i = 0; i < secondaryFields.length; i += 2) {
-        pairedRows.add(SakalFieldRow(
-          isMobile: true,
-          children: secondaryFields.sublist(i, (i + 2).clamp(0, secondaryFields.length)),
-        ));
-        if (i + 2 < secondaryFields.length) pairedRows.add(const SizedBox(height: 8));
-      }
-      return SakalLineItemCard(
-        title: '${idx + 1}. ${row.productDisplay.isEmpty ? 'New Line' : row.productDisplay}',
-        subtitle: row.isFromPo ? 'PO: ${row.sourcePoOrderNo}' : null,
-        onDelete: locked ? null : () => _removeLine(row),
-        fields: const [],
-        body: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          productField,
-          const SizedBox(height: 8),
-          ...pairedRows,
-          if (descBody != null) ...[const SizedBox(height: 8), descBody],
-          if (row.trackingType != 'NONE') ...[const SizedBox(height: 8), _buildBatchSerialEditor(row, locked)],
+      return _ReceiptLine(
+        key: row.itemKey,
+        title: row.productDisplay.isEmpty ? 'Find product' : '${idx + 1}. ${row.productDisplay}',
+        po: row.sourcePoOrderNo,
+        remove: locked ? null : () => _removeLine(row),
+        pick: locked || !_canPickProduct || row.isFromPo ? null : () => _selectProduct(row),
+        fields: Column(children: [
+          if (showBarcode && row.matchedBarcode != null && _receiptMode == 'DIRECT')
+            DocumentText('Barcode · ${row.matchedBarcode}', color: muted),
+          _Fields([uomField, convFactorField, qtyPackField, if (showLooseQty) qtyLooseField, rateField, discField]),
         ]),
-        footer: amountFooter,
+        tracking: row.trackingType == 'NONE' ? null : _buildBatchSerialEditor(row, locked),
+        details: Column(children: [
+          taxGroupField, space, _Fields([departmentField, consumptionAreaField]),
+          if (descBody != null) ...[space, descBody],
+        ]),
+        amounts: amountFooter,
       );
     }
 
@@ -2036,6 +2183,25 @@ class _GrnEntryScreenState extends ConsumerState<GrnEntryScreen>
   Widget _buildBatchSerialEditor(_GrnLineRow row, bool locked) {
     final isBatch = row.trackingType == 'BATCH' || row.trackingType == 'BATCH_WITH_EXPIRY';
     final withExpiry = row.trackingType == 'BATCH_WITH_EXPIRY';
+    if (Responsive.isMobile(context)) {
+      final entered = isBatch ? row.batchQtySum : row.serialRows.length.toDouble();
+      final digits = isBatch ? 2 : 0;
+      final valid = isBatch ? (entered - row.baseQty).abs() < 0.0001 : row.serialRows.length == row.baseQty.round();
+      return DocumentPanel(Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        DocumentAmountRow(DocumentText(isBatch ? 'Batches' : 'Serial numbers', bold: true),
+            '${entered.toStringAsFixed(digits)} / ${row.baseQty.toStringAsFixed(digits)}',
+            color: valid ? green : DocumentUi.warning),
+        if (isBatch)
+          for (final b in row.batchRows) _buildBatchRow(row, b, withExpiry, locked)
+        else
+          for (final sr in row.serialRows) _buildSerialRow(row, sr, locked),
+        if (!locked) TextButton.icon(
+          icon: const Icon(Icons.add),
+          onPressed: () => isBatch ? _addBatchRow(row) : _addSerialRow(row),
+          label: Text(isBatch ? 'Add Batch' : 'Add Serial'),
+        ),
+      ]), color: DocumentUi.canvas);
+    }
     return Container(
       padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
@@ -2115,6 +2281,14 @@ class _GrnEntryScreenState extends ConsumerState<GrnEntryScreen>
         onChanged: (_) => setState(() {}),
       ),
     );
+    if (Responsive.isMobile(context)) {
+      return Column(key: ObjectKey(b), crossAxisAlignment: CrossAxisAlignment.end, children: [
+        space, batchNoField, const SizedBox(height: DocumentUi.sm),
+        _Fields([if (withExpiry) expiryField, mfgField, qtyPackField, qtyLooseField]),
+        if (!locked) TextButton.icon(icon: const Icon(Icons.close), label: const Text('Remove batch'),
+            onPressed: () => _removeBatchRow(line, b)),
+      ]);
+    }
     return Padding(
       padding: const EdgeInsets.only(top: 8),
       child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -2142,6 +2316,15 @@ class _GrnEntryScreenState extends ConsumerState<GrnEntryScreen>
     final isCompact = ref.watch(isCompactDensityProvider);
     const bare  = SakalFieldCard.bareDecoration;
     final style = SakalFieldCard.valueTextStyle(isCompact);
+    if (Responsive.isMobile(context)) {
+      return Padding(key: ObjectKey(s), padding: const EdgeInsets.only(top: DocumentUi.sm),
+        child: Row(children: [
+          Expanded(child: SakalFieldCard(label: 'Serial No', editable: !locked,
+            child: TextFormField(controller: s.serialCtrl, enabled: !locked, decoration: bare, style: style))),
+          if (!locked) IconButton(tooltip: 'Remove serial', icon: const Icon(Icons.close, color: muted),
+              onPressed: () => _removeSerialRow(line, s)),
+        ]));
+    }
     return Padding(
       padding: const EdgeInsets.only(top: 8),
       child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -2162,7 +2345,7 @@ class _GrnEntryScreenState extends ConsumerState<GrnEntryScreen>
 
   Widget _amountTag(String label, double value, {bool bold = false, Color? color}) => Text(
     '$label: ${value.toStringAsFixed(2)}',
-    style: TextStyle(fontSize: 11, fontWeight: bold ? FontWeight.w700 : FontWeight.w400, color: color ?? AppColors.textSecondary),
+    style: TextStyle(fontSize: 11, fontWeight: bold ? FontWeight.w700 : FontWeight.w400, color: Responsive.isMobile(context) ? (bold ? green : muted) : color ?? AppColors.textSecondary),
   );
 
   // ── Charges section ──────────────────────────────────────────────────────
@@ -2174,7 +2357,7 @@ class _GrnEntryScreenState extends ConsumerState<GrnEntryScreen>
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Row(children: [
-          const Text('Additional Charges', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: AppColors.textPrimary)),
+          if (!isMobile) const Text('Additional Charges', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: AppColors.textPrimary)),
           const Spacer(),
           if (!locked && _additionalCharges.isNotEmpty)
             TextButton.icon(onPressed: _addCharge, icon: const Icon(Icons.add, size: 16), label: const Text('Add Charge')),
@@ -2244,6 +2427,8 @@ class _GrnEntryScreenState extends ConsumerState<GrnEntryScreen>
   // ── Totals bar ────────────────────────────────────────────────────────────
 
   Widget _buildTotalsBar() => SakalFinancialSummaryCard(
+    backgroundColor: Responsive.isMobile(context) ? pine : null,
+    adaptAmounts: Responsive.isMobile(context),
     currencyCode: _grnCurrencyCode ?? '',
     total: _grandTotal,
     rows: [
@@ -2347,9 +2532,7 @@ class _GrnEntryScreenState extends ConsumerState<GrnEntryScreen>
       icon: _printing
           ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.sidebarText))
           : const Icon(Icons.print_outlined),
-      // sidebarText, not primary — see the same fix + rationale in
-      // sales_quotation_entry_screen.dart's _buildPrintButton().
-      color: AppColors.sidebarText,
+      color: Colors.white,
       onPressed: _printing ? null : _printGrn,
     ),
   );
@@ -2358,24 +2541,6 @@ class _GrnEntryScreenState extends ConsumerState<GrnEntryScreen>
   // strategy (see the "Row & Column layout distribution" mandatory
   // pattern in CLAUDE.md); this was a latent instance of exactly that bug
   // class, fixed while this screen was already being touched.
-  Widget _buildActionButtons({required bool canSave, required bool canApprove}) => Wrap(spacing: 12, runSpacing: 8, children: [
-    if (canSave) FilledButton(
-      onPressed: _saving ? null : () => _saveDraft(),
-      child: _saving
-          ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-          : const Text('Save Draft'),
-    ),
-    if (canApprove) FilledButton(
-      onPressed: _approving ? null : _approveGrn,
-      style: FilledButton.styleFrom(backgroundColor: AppColors.secondary),
-      child: _approving
-          ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-          : const Text('Approve'),
-    ),
-  ]);
-
-  // ── Generic search field (Autocomplete wrapper) ──────────────────────────
-
   Widget _searchField<T extends Object>({
     required List<T> options,
     required String initialText,
@@ -2387,6 +2552,7 @@ class _GrnEntryScreenState extends ConsumerState<GrnEntryScreen>
   }) {
     final isCompact = ref.watch(isCompactDensityProvider);
     return SakalAutocomplete<T>(
+      mobilePickerTitle: 'Select Supplier',
       key: ValueKey(initialText),
       initialValue: TextEditingValue(text: initialText),
       optionsBuilder: (v) {
@@ -2397,7 +2563,9 @@ class _GrnEntryScreenState extends ConsumerState<GrnEntryScreen>
       displayStringForOption: displayString,
       enabled: !locked,
       onChanged: (v) { if (v.isEmpty) onCleared(); },
-      decoration: SakalFieldCard.bareDecoration,
+      decoration: Responsive.isMobile(context)
+          ? SakalFieldCard.bareDecoration.copyWith(hintText: 'Select supplier')
+          : SakalFieldCard.bareDecoration,
       style: SakalFieldCard.valueTextStyle(isCompact),
       onSelected: (o) { if (!locked) onSelected(o); },
     );

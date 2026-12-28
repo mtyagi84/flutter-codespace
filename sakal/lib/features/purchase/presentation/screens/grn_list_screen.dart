@@ -7,6 +7,9 @@ import '../../../../core/router/route_names.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/theme_presets.dart';
 import '../../../../core/utils/responsive.dart';
+import '../../../../core/utils/app_number_format.dart';
+import '../../../../core/widgets/mobile_document_list.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
 import '../../../../core/sync/sync_engine.dart';
 import '../../../../core/widgets/offline_banner.dart';
@@ -15,6 +18,8 @@ import '../../../../core/widgets/sakal_adaptive_list.dart';
 import '../../../../core/widgets/sakal_field_card.dart';
 import '../../data/models/grn_model.dart';
 import '../providers/grn_providers.dart';
+
+part 'grn_list_phone.dart';
 
 class GrnListScreen extends ConsumerStatefulWidget {
   const GrnListScreen({super.key});
@@ -28,9 +33,16 @@ class _GrnListScreenState extends ConsumerState<GrnListScreen>
   @override String get screenName => RouteNames.goodsReceipt;
 
   @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
+  }
+
+  @override
   ScreenHeaderInfo buildScreenHeader() => ScreenHeaderInfo(
-        title: 'Goods Receipt',
-        actions: canAdd
+        title: Responsive.isMobile(context) ? 'Goods receipts' : 'Goods Receipt',
+        subtitle: Responsive.isMobile(context) ? ref.read(sessionProvider)?.companyName : null,
+        mobileBackgroundColor: pine,
+        actions: canAdd && !Responsive.isMobile(context)
             ? [
                 Padding(
                   padding: const EdgeInsets.only(right: 8),
@@ -70,8 +82,13 @@ class _GrnListScreenState extends ConsumerState<GrnListScreen>
     super.dispose();
   }
 
+  int _request = 0;
+
   Future<void> _load() async {
-    final session = ref.read(sessionProvider)!;
+    if (!mounted) return;
+    final session = ref.read(sessionProvider);
+    if (session == null) return;
+    final request = ++_request;
     setState(() { _loading = true; _error = null; });
     try {
       final results = await Future.wait([
@@ -82,15 +99,14 @@ class _GrnListScreenState extends ConsumerState<GrnListScreen>
         ),
         ref.read(syncEngineProvider).pendingDocumentIds('GRN'),
       ]);
-      if (mounted) {
-        setState(() {
-          _grns       = results[0] as List<GrnModel>;
-          _pendingIds = results[1] as Set<String>;
-          _loading    = false;
-        });
-      }
+      if (!mounted || request != _request) return;
+      setState(() {
+        _grns       = results[0] as List<GrnModel>;
+        _pendingIds = results[1] as Set<String>;
+        _loading    = false;
+      });
     } catch (e) {
-      if (mounted) setState(() { _loading = false; _error = 'Could not load goods receipts: $e'; });
+      if (mounted && request == _request) setState(() { _loading = false; _error = 'Could not load goods receipts: $e'; });
     }
   }
 
@@ -98,6 +114,7 @@ class _GrnListScreenState extends ConsumerState<GrnListScreen>
     if (_searchText.isEmpty) return _grns;
     return _grns.where((g) =>
         g.grnNo.toLowerCase().contains(_searchText) ||
+        (Responsive.isMobile(context) && (g.supplierCode ?? '').toLowerCase().contains(_searchText)) ||
         (g.supplierName ?? '').toLowerCase().contains(_searchText)).toList();
   }
 
@@ -130,6 +147,11 @@ class _GrnListScreenState extends ConsumerState<GrnListScreen>
     final isOffline = session?.offlineMode ?? false;
     final rows = _filtered;
     final isMobile = Responsive.isMobile(context);
+
+    if (isMobile) {
+      refreshScreenHeader();
+      return _ReceiptList(page: this, rows: rows, format: session?.numberFormat ?? 'INTERNATIONAL');
+    }
 
     final statusField = SakalFieldCard(
       label: 'Status', editable: true,
@@ -173,17 +195,7 @@ class _GrnListScreenState extends ConsumerState<GrnListScreen>
 
         Padding(
           padding: const EdgeInsets.fromLTRB(24, 20, 24, 12),
-          // A Wrap here doesn't stretch a field to fill leftover row space
-          // (see sakal_field_row.dart's own doc comment) — Status alone on
-          // its own mobile row would leave a large empty gap to its right.
-          // Plain Row/Column instead.
-          child: isMobile
-              ? Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-                  statusField,
-                  const SizedBox(height: 8),
-                  Row(children: [Expanded(child: searchField), const SizedBox(width: 6), refreshButton]),
-                ])
-              : Row(children: [
+          child: Row(children: [
                   SizedBox(width: 160, child: statusField),
                   const SizedBox(width: 12),
                   Expanded(child: searchField),

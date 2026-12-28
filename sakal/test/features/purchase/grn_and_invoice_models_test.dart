@@ -107,6 +107,9 @@ void main() {
 
     test('fromJson — minimal required fields, uom_id defaults to empty string (not strict, unlike id/productId)', () {
       final l = GrnLineModel.fromJson(minimalJson);
+      expect(l.barcode, isNull);
+      final scanned = GrnLineModel.fromJson({...minimalJson, 'barcode': '00017'});
+      expect(scanned.withChildren().barcode, '00017');
       expect(l.uomId, '');
       expect(l.uomConversionFactor, 1);
       expect(l.qtyPack, 0);
