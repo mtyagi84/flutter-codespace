@@ -115,6 +115,26 @@ final localCurrencyProvider = FutureProvider<String>((ref) async {
   return list.isNotEmpty ? (list.first['local_currency'] as String? ?? '') : '';
 });
 
+/// Currency code a cash sale (Quick Invoice, POS) is raised in, from
+/// ric_companies.cash_sale_currency (migration 251): BASE → base currency,
+/// LOCAL → local currency. Falls back to local (the pre-251 behaviour) if the
+/// setting can't be read.
+final cashSaleCurrencyProvider = FutureProvider<String>((ref) async {
+  final session = ref.watch(sessionProvider);
+  if (session == null) return '';
+  final res = await DioClient.instance.get('/ric_companies', queryParameters: {
+    'id':     'eq.${session.companyId}',
+    'select': 'base_currency,local_currency,cash_sale_currency',
+    'limit':  '1',
+  });
+  final list = List<Map<String, dynamic>>.from(res.data as List);
+  if (list.isEmpty) return '';
+  final row = list.first;
+  return row['cash_sale_currency'] == 'BASE'
+      ? (row['base_currency'] as String? ?? '')
+      : (row['local_currency'] as String? ?? '');
+});
+
 // Company-level "is Serial tracking used at all" signal — a cheap existence
 // check, not a per-report row scan. Used by the Reporting Engine
 // (sakal_report_screen.dart) to hide a report's own Serial No column when

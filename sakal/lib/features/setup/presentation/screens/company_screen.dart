@@ -6,6 +6,7 @@ import 'package:image_picker/image_picker.dart';
 import '../../../../core/layout/screen_header.dart';
 import '../../../../core/network/dio_client.dart';
 import '../../../../core/providers/session_provider.dart';
+import '../../../../core/providers/master_cache_providers.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/mobile_ui.dart';
 import '../../../../core/utils/responsive.dart';
@@ -106,6 +107,9 @@ class _CompanyScreenState extends ConsumerState<CompanyScreen>
   // Quick Invoice — immediate vs deferred stock dispatch / cash collection
   bool _quickInvoiceDispatchStock = true;
   bool _quickInvoiceCollectCash   = true;
+  String _cashSaleCurrency = 'BASE';
+  String _baseCcyCode = '';
+  String _localCcyCode = '';
 
   bool    _loading = true;
   bool    _saving  = false;
@@ -275,6 +279,9 @@ class _CompanyScreenState extends ConsumerState<CompanyScreen>
     _numberFormat        = d['number_format']         as String? ?? 'INTERNATIONAL';
     _quickInvoiceDispatchStock = d['quick_invoice_dispatch_stock'] as bool? ?? true;
     _quickInvoiceCollectCash   = d['quick_invoice_collect_cash']   as bool? ?? true;
+    _cashSaleCurrency = d['cash_sale_currency'] as String? ?? 'BASE';
+    _baseCcyCode      = d['base_currency']      as String? ?? '';
+    _localCcyCode     = d['local_currency']     as String? ?? '';
   }
 
   // ── Image picking ────────────────────────────────────────────────────────
@@ -349,6 +356,7 @@ class _CompanyScreenState extends ConsumerState<CompanyScreen>
           'number_format':      _numberFormat,
           'quick_invoice_dispatch_stock': _quickInvoiceDispatchStock,
           'quick_invoice_collect_cash':   _quickInvoiceCollectCash,
+          'cash_sale_currency':           _cashSaleCurrency,
           'updated_at':         DateTime.now().toUtc().toIso8601String(),
           'updated_by':         session.userId,
         },
@@ -382,6 +390,7 @@ class _CompanyScreenState extends ConsumerState<CompanyScreen>
         quickInvoiceDispatchStock: _quickInvoiceDispatchStock,
         quickInvoiceCollectCash:   _quickInvoiceCollectCash,
       );
+      ref.invalidate(cashSaleCurrencyProvider);
 
       if (mounted) {
         setState(() { _saving = false; _successMsg = 'Company information saved successfully.'; });
@@ -1159,6 +1168,18 @@ class _CompanyScreenState extends ConsumerState<CompanyScreen>
           value: _quickInvoiceCollectCash,
           locked: false,
           onChanged: (v) => setState(() => _quickInvoiceCollectCash = v),
+        ),
+        const SizedBox(height: 12),
+        _buildCodingToggle(
+          icon: Icons.currency_exchange_outlined,
+          label: 'Cash Sales in Base Currency${_baseCcyCode.isNotEmpty ? ' ($_baseCcyCode)' : ''}',
+          description: 'Quick Invoice and POS raise cash sales in the base currency. Turn off to raise '
+              'them in the local currency${_localCcyCode.isNotEmpty ? ' ($_localCcyCode)' : ''} instead — '
+              'e.g. books kept in USD but invoices required in CDF. Credit and back-office invoices '
+              'are not affected.',
+          value: _cashSaleCurrency == 'BASE',
+          locked: false,
+          onChanged: (v) => setState(() => _cashSaleCurrency = v ? 'BASE' : 'LOCAL'),
         ),
       ],
     );

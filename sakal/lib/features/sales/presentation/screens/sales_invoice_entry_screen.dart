@@ -593,22 +593,27 @@ class _SalesInvoiceEntryScreenState extends ConsumerState<SalesInvoiceEntryScree
     _customerDisplay = cashCustomer == null ? '' : '[${cashCustomer['account_code']}] ${cashCustomer['account_name']}';
     _salesPersonId = _quickSetup!['default_sales_person_id'] as String?;
     _salesPersonDisplay = (_quickSetup!['default_sales_person'] as Map<String, dynamic>?)?['full_name'] as String? ?? '';
-    // Cash sale invoice currency is always the location's local currency,
-    // regardless of whatever ledger currency the cash-customer account
-    // itself happens to be configured with — user-specified: a cash
-    // drawer only ever holds local-currency notes.
-    if (_customerId != null) await _resolveCurrencyForCustomer(ds, _customerId!, forceLocalCurrency: true);
+    // Cash sale invoice currency comes from the company's Cash Sale Currency
+    // setting (ric_companies.cash_sale_currency, migration 251 — BASE or
+    // LOCAL), regardless of the cash-customer account's own ledger currency.
+    if (_customerId != null) await _resolveCurrencyForCustomer(ds, _customerId!, forceCashSaleCurrency: true);
   }
 
-  Future<void> _resolveCurrencyForCustomer(dynamic ds, String customerId, {bool forceLocalCurrency = false}) async {
+  Future<void> _resolveCurrencyForCustomer(dynamic ds, String customerId, {bool forceCashSaleCurrency = false}) async {
     final session = ref.read(sessionProvider)!;
     final baseCcy = await ref.read(baseCurrencyProvider.future);
     final localCcy = await ref.read(localCurrencyProvider.future);
     _baseCurrency = baseCcy;
     _localCurrency = localCcy;
     String ccyCode;
-    if (forceLocalCurrency) {
-      ccyCode = localCcy;
+    if (forceCashSaleCurrency) {
+      String cashCcy = '';
+      try {
+        cashCcy = await ref.read(cashSaleCurrencyProvider.future);
+      } catch (e, st) {
+        AppLogger.error('SalesInvoiceCashCurrency', e, st);
+      }
+      ccyCode = cashCcy.isNotEmpty ? cashCcy : localCcy;
     } else {
       final details = await ds.getCustomerDetails(customerId: customerId);
       final currency = details?['rim_currencies'] as Map<String, dynamic>?;
@@ -1564,6 +1569,7 @@ class _SalesInvoiceEntryScreenState extends ConsumerState<SalesInvoiceEntryScree
     void apply(double amount, String? tenderCcy, List<double> into) {
       if (amount <= 0) return;
       p.totalTendered += amount;
+      if (tenderCcy != ccy[0]) p.roundingUnits += 0.01 * perTenderUnit(tenderCcy, 0);
       final order = tenderCcy == ccy[1] && tenderCcy != ccy[0] ? [1, 0] : [0, 1];
       var left = amount;
       for (final i in order) {
@@ -1575,7 +1581,10 @@ class _SalesInvoiceEntryScreenState extends ConsumerState<SalesInvoiceEntryScree
         left -= take;
       }
       // Over-tender stays on the preferred invoice, as on a single invoice.
-      if (left > 0) into[order.first] += left;
+      if (left > 0) {
+        into[order.first] += left;
+        p.excess += left * perTenderUnit(tenderCcy, 0);
+      }
     }
     apply(local, _localCurrency, p.local);
     apply(base, _baseCurrency, p.base);
@@ -1758,7 +1767,17 @@ class _SalesInvoiceEntryScreenState extends ConsumerState<SalesInvoiceEntryScree
     _SplitPayments? alloc;
     if (hasSplit && _collectCash) {
       alloc = _allocatePayments(collectedLocal ?? 0, collectedBase ?? 0, collectedBank);
-      if (alloc.totalTendered > 0 && (alloc.remaining[0] > 0.01 || alloc.remaining[1] > 0.01)) {
+      final tol = _collectionTolerance(alloc.roundingUnits);
+      if (alloc.totalTendered > 0 && alloc.excess > tol) {
+        _showSnack(
+          'Collected amount is more than both invoices ($_invoiceCurrencyCode ${_grandTotal.toStringAsFixed(2)} + '
+          '$_splitCurrencyCode ${_splitGrand.toStringAsFixed(2)}) by about $_invoiceCurrencyCode '
+          '${alloc.excess.toStringAsFixed(2)}. Enter only the amount kept for this sale — give the customer their change.',
+          color: AppColors.negative,
+        );
+        return false;
+      }
+      if (alloc.totalTendered > 0 && (alloc.remaining[0] > tol || alloc.remaining[1] > 0.25)) {
         _showSnack(
           'Collected amount does not cover both invoices ($_invoiceCurrencyCode ${_grandTotal.toStringAsFixed(2)} + '
           '$_splitCurrencyCode ${_splitGrand.toStringAsFixed(2)}). Partial collection is not accepted — collect the full '
@@ -1775,8 +1794,22 @@ class _SalesInvoiceEntryScreenState extends ConsumerState<SalesInvoiceEntryScree
           (rateToBase > 0 ? (collectedBase ?? 0) / rateToBase : 0) +
           (rateToLocal > 0 ? (collectedLocal ?? 0) / rateToLocal : 0) +
           _bankAmountInInvoiceCcy(collectedBank, rateToBase, rateToLocal);
-      const tolerance = 0.01;
-      if (collectedInInvoiceCcy > tolerance && collectedInInvoiceCcy < _grandTotal - tolerance) {
+      final roundingUnits =
+          ((collectedBase ?? 0) > 0 && _baseCurrency != _invoiceCurrencyCode && rateToBase > 0 ? 0.01 / rateToBase : 0) +
+          ((collectedLocal ?? 0) > 0 && _localCurrency != _invoiceCurrencyCode && rateToLocal > 0 ? 0.01 / rateToLocal : 0) +
+          _bankAmountInInvoiceCcy(collectedBank > 0 ? 0.01 : 0, rateToBase, rateToLocal) *
+              (_bankCurrency(_bankAccountId) != _invoiceCurrencyCode ? 1 : 0);
+      final tol = _collectionTolerance(roundingUnits);
+      if (collectedInInvoiceCcy > _grandTotal + tol) {
+        _showSnack(
+          'Collected amount ($_invoiceCurrencyCode ${collectedInInvoiceCcy.toStringAsFixed(2)}) is more than the invoice total '
+          '($_invoiceCurrencyCode ${_grandTotal.toStringAsFixed(2)}). Enter only the amount kept for this sale — give the '
+          'customer their change.',
+          color: AppColors.negative,
+        );
+        return false;
+      }
+      if (collectedInInvoiceCcy > 0.01 && collectedInInvoiceCcy < _grandTotal - tol) {
         _showSnack(
           'Collected amount ($_invoiceCurrencyCode ${collectedInInvoiceCcy.toStringAsFixed(2)}) is less than the invoice total '
           '($_invoiceCurrencyCode ${_grandTotal.toStringAsFixed(2)}). Partial collection is not accepted — collect the full '
@@ -2712,9 +2745,9 @@ class _SalesInvoiceEntryScreenState extends ConsumerState<SalesInvoiceEntryScree
           // locked (not just gated on _canOverridePrice) whenever the
           // invoice's currency isn't the cashier's own free choice to
           // begin with: AGAINST_QUOTATION/AGAINST_ORDER inherit the source
-          // document's confirmed rate, and a Cash sale is always local
+          // document's confirmed rate, and a Cash sale uses the company cash-sale
           // currency by construction (see _resolveCurrencyForCustomer's
-          // forceLocalCurrency) — neither has a real exchange-rate
+          // forceCashSaleCurrency) — neither has a real exchange-rate
           // decision left for a human to make.
           SakalFieldRow(isMobile: isMobile, children: [
             SakalFieldCard.readOnly(label: 'Invoice Date', value: _displayDate(_fmtDate(_invoiceDate))),
@@ -3028,6 +3061,13 @@ class _SalesInvoiceEntryScreenState extends ConsumerState<SalesInvoiceEntryScree
   /// invoice currency for the "full amount collected" check. Only the three
   /// currencies the header already has rates for are convertible here; the
   /// server posts with live rates regardless.
+  /// How far a cash collection may be off the invoice total: 0.25 in the
+  /// invoice currency (user-specified), or more when the customer paid in
+  /// another currency whose smallest unit (0.01) is worth more than that once
+  /// converted — e.g. a USD payment on a CDF invoice can't land closer than
+  /// one cent's worth of CDF.
+  double _collectionTolerance(double roundingUnits) => roundingUnits > 0.25 ? roundingUnits : 0.25;
+
   double _bankAmountInInvoiceCcy(double amount, double rateToBase, double rateToLocal) {
     if (amount <= 0) return 0;
     final ccy = _bankCurrency(_bankAccountId);
@@ -3347,4 +3387,10 @@ class _SplitPayments {
   final List<double> bank = [0, 0];
   List<double> remaining = [0, 0];
   double totalTendered = 0;
+  /// Tender left over after both invoices are covered, in the primary
+  /// invoice's currency.
+  double excess = 0;
+  /// One smallest unit (0.01) of every tender used, in the primary invoice's
+  /// currency — the rounding a foreign-currency tender can't avoid.
+  double roundingUnits = 0;
 }

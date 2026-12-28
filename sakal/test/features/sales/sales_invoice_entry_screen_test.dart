@@ -162,6 +162,7 @@ void main() {
             ]),
         baseCurrencyProvider.overrideWith((ref) async => 'USD'),
         localCurrencyProvider.overrideWith((ref) async => 'USD'),
+        cashSaleCurrencyProvider.overrideWith((ref) async => 'USD'),
       ];
 
   group('New (blank) invoice — DIRECT + CASH', () {
@@ -1184,6 +1185,46 @@ void main() {
       // once as the read-only line Amount (a fresh line's qty defaults to
       // 1, so 1 × 42.50 formats to the same string).
       expect(find.text('42.50'), findsNWidgets(2));
+    });
+
+    testWidgets('cash sale only accepts the invoice total (±0.25): over and under are blocked', (tester) async {
+      stubPricedProduct();
+      tester.view.physicalSize = const Size(800, 1400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      await pumpApp(tester, const SalesInvoiceEntryScreen(), overrides: creditOverrides(), session: testSession());
+      await tester.pumpAndSettle();
+
+      final productField = find.descendant(of: find.byType(SakalAutocomplete<Map<String, dynamic>>), matching: find.byType(TextFormField)).last;
+      await tester.enterText(productField, 'Widget');
+      await tester.pumpAndSettle();
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(find.text('42.50'), findsNWidgets(2));
+
+      final collectedLocal = fieldInCard('Collected — Local Currency', () => find.byType(TextFormField));
+
+      Future<void> tryCollect(String amount) async {
+        ScaffoldMessenger.of(tester.element(find.byType(SalesInvoiceEntryScreen))).clearSnackBars();
+        await tester.enterText(collectedLocal, amount);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Save Invoice'));
+        await tester.pump();
+      }
+
+      await tryCollect('100');
+      expect(find.textContaining('is more than the invoice total'), findsOneWidget);
+
+      await tryCollect('42.80');
+      expect(find.textContaining('is more than the invoice total'), findsOneWidget);
+
+      await tryCollect('40');
+      expect(find.textContaining('is less than the invoice total'), findsOneWidget);
+
+      await tryCollect('42.70');
+      expect(find.textContaining('is more than the invoice total'), findsNothing);
+      expect(find.textContaining('is less than the invoice total'), findsNothing);
     });
   });
 
