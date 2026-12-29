@@ -8,6 +8,7 @@ import '../../../../core/router/route_names.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/utils/app_logger.dart';
 import '../widgets/pos_session_guard.dart';
+import '../../data/pos_sale_currency.dart';
 
 /// Z-report / shift summary — v1 scope. Reads `rih_sales_invoices`/
 /// `rih_pos_payouts`/`rih_pos_shift_opening_float` directly, NOT any GL
@@ -32,7 +33,7 @@ class _PosReportsScreenState extends ConsumerState<PosReportsScreen> {
   int _salesCount = 0;
   double _cashSales = 0;
   double _creditSales = 0;
-  String _localCcy = '';
+  String _saleCcy = '';
 
   // Every cash figure is kept PER CURRENCY — 1500 CDF and 10 USD can never
   // correctly be summed into one number, which is exactly the bug a live
@@ -50,7 +51,7 @@ class _PosReportsScreenState extends ConsumerState<PosReportsScreen> {
         ..._cashInByCcy.keys,
         ..._cashOutByCcy.keys,
         ..._cashDropByCcy.keys,
-        if (_localCcy.isNotEmpty) _localCcy,
+        if (_saleCcy.isNotEmpty) _saleCcy,
       };
 
   double _expectedCashFor(String currency) {
@@ -62,7 +63,7 @@ class _PosReportsScreenState extends ConsumerState<PosReportsScreen> {
     // the only currency a physical drawer ever actually holds (same "cash
     // is always local" rule New Sale enforces when forcing the invoice
     // currency for a CASH sale).
-    final cashSales = currency == _localCcy ? _cashSales : 0;
+    final cashSales = currency == _saleCcy ? _cashSales : 0;
     return opening + cashSales + cashIn - cashOut - cashDrop;
   }
 
@@ -81,9 +82,9 @@ class _PosReportsScreenState extends ConsumerState<PosReportsScreen> {
     setState(() { _loading = true; _error = null; });
     try {
       final companyRes = await DioClient.instance.get('/ric_companies', queryParameters: {
-        'id': 'eq.${session.companyId}', 'select': 'local_currency',
+        'id': 'eq.${session.companyId}', 'select': posSaleCurrencyColumns,
       });
-      _localCcy = ((companyRes.data as List).first as Map<String, dynamic>)['local_currency'] as String? ?? '';
+      _saleCcy = posSaleCurrency((companyRes.data as List).first as Map<String, dynamic>);
 
       final res = await DioClient.instance.get('/rih_pos_shifts', queryParameters: {
         'client_id': 'eq.${session.clientId}', 'company_id': 'eq.${session.companyId}',
@@ -193,7 +194,7 @@ class _PosReportsScreenState extends ConsumerState<PosReportsScreen> {
                                   padding: const EdgeInsets.only(bottom: 12),
                                   child: _sectionCard('Cash Movements ($ccy)', [
                                     _row('Opening Float', (_openingFloatByCcy[ccy] ?? 0).toStringAsFixed(2)),
-                                    if (ccy == _localCcy) _row('Cash Sales', _cashSales.toStringAsFixed(2)),
+                                    if (ccy == _saleCcy) _row('Cash Sales', _cashSales.toStringAsFixed(2)),
                                     _row('Cash In', (_cashInByCcy[ccy] ?? 0).toStringAsFixed(2)),
                                     _row('Pay Outs', (-(_cashOutByCcy[ccy] ?? 0)).toStringAsFixed(2)),
                                     _row('Cash Drops', (-(_cashDropByCcy[ccy] ?? 0)).toStringAsFixed(2)),

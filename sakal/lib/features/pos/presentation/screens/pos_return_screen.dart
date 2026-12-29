@@ -106,6 +106,11 @@ class _PosReturnScreenState extends ConsumerState<PosReturnScreen> {
   String? _receiptPrinterUrl;
 
   bool get _showRefund => _invoice != null && _invoice!['sale_type'] == 'CASH' && _invoice!['cash_collection_mode'] == 'IMMEDIATE';
+  // A sale raised in base currency (Cash Sale Currency = BASE, migration 252)
+  // collected its cash on the base leg — refund it from the same drawer.
+  bool get _refundInBase =>
+      ((_invoice?['collected_amount_base'] as num?) ?? 0) > 0 &&
+      ((_invoice?['collected_amount_local'] as num?) ?? 0) == 0;
 
   // NOT l.grossAmount — that's the RAW pre-discount line total. A POS sale
   // can carry a BILL-level scheme discount (BILL_THRESHOLD/COUPON,
@@ -273,8 +278,8 @@ class _PosReturnScreenState extends ConsumerState<PosReturnScreen> {
         'tax_amount': _taxTotal,
         'charges_amount': 0,
         'return_total': _returnTotal,
-        'refund_amount_local': _showRefund ? _returnTotal : 0,
-        'refund_amount_base': 0,
+        'refund_amount_local': _showRefund && !_refundInBase ? _returnTotal : 0,
+        'refund_amount_base': _showRefund && _refundInBase ? _returnTotal : 0,
         'reason': _reason,
         'remarks': '',
       };

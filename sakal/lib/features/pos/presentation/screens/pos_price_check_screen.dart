@@ -10,6 +10,7 @@ import '../../../../core/theme/app_colors.dart';
 import '../../../../core/utils/app_logger.dart';
 import '../../../sales/presentation/providers/sales_invoice_providers.dart';
 import '../widgets/pos_keyboard.dart';
+import '../../data/pos_sale_currency.dart';
 
 /// Kiosk-style, read-only: scan or type a barcode/SKU/name, see the price and
 /// stock on hand. Deliberately the simplest POS screen — no cart, no
@@ -43,7 +44,7 @@ class _PosPriceCheckScreenState extends ConsumerState<PosPriceCheckScreen> {
   Map<String, dynamic>? _product;
   double? _price;
   double? _stock;
-  String _localCcy = '';
+  String _saleCcy = '';
 
   @override
   void initState() {
@@ -65,10 +66,10 @@ class _PosPriceCheckScreenState extends ConsumerState<PosPriceCheckScreen> {
     final session = ref.read(sessionProvider)!;
     try {
       final res = await DioClient.instance.get('/ric_companies', queryParameters: {
-        'id': 'eq.${session.companyId}', 'select': 'local_currency',
+        'id': 'eq.${session.companyId}', 'select': posSaleCurrencyColumns,
       });
       final rows = res.data as List;
-      if (mounted && rows.isNotEmpty) setState(() => _localCcy = (rows.first as Map<String, dynamic>)['local_currency'] as String? ?? '');
+      if (mounted && rows.isNotEmpty) setState(() => _saleCcy = posSaleCurrency(rows.first as Map<String, dynamic>));
     } catch (_) {
       // Price/stock simply won't show a currency suffix if this fails —
       // not fatal, the lookup itself still works.
@@ -101,7 +102,7 @@ class _PosPriceCheckScreenState extends ConsumerState<PosPriceCheckScreen> {
         final priceRes = await ds.getActivePrice(
           clientId: session.clientId, companyId: session.companyId, locationId: locationId,
           productId: product['id'] as String, uomId: uomId, customerId: null,
-          asOfDate: _today(), currencyCode: _localCcy,
+          asOfDate: _today(), currencyCode: _saleCcy,
         );
         final costRes = await ds.getProductLocationCost(clientId: session.clientId, companyId: session.companyId, locationId: locationId, productId: product['id'] as String);
         price = (priceRes?['selling_price'] as num?)?.toDouble();
@@ -221,7 +222,7 @@ class _PosPriceCheckScreenState extends ConsumerState<PosPriceCheckScreen> {
           Text('SKU ${_product!['product_code']}', style: const TextStyle(color: AppColors.textSecondary, fontSize: 13)),
           const SizedBox(height: 18),
           Text(
-            _price != null ? '${_price!.toStringAsFixed(2)} $_localCcy' : '—',
+            _price != null ? '${_price!.toStringAsFixed(2)} $_saleCcy' : '—',
             style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 40, color: AppColors.primary),
           ),
           if (_price == null) const Text('No active price configured', style: TextStyle(color: AppColors.negative, fontSize: 12)),

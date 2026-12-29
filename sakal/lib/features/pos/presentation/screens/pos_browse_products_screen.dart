@@ -25,14 +25,14 @@ import '../widgets/pos_keyboard.dart';
 /// own customer search.
 class PosBrowseProductsScreen extends ConsumerStatefulWidget {
   final String? customerId;
-  final String localCurrency;
+  final String saleCurrency;
   /// Skips category drilling entirely and shows a flat grid of active,
   /// POS-eligible products straight away — for a cashier who just wants to
   /// tap a common item with zero scanning/typing (a "quick pick" grid, per
   /// the original Phase-1 design doc).
   final bool quickPick;
 
-  const PosBrowseProductsScreen({super.key, this.customerId, required this.localCurrency, this.quickPick = false});
+  const PosBrowseProductsScreen({super.key, this.customerId, required this.saleCurrency, this.quickPick = false});
 
   @override
   ConsumerState<PosBrowseProductsScreen> createState() => _PosBrowseProductsScreenState();
@@ -161,7 +161,7 @@ class _PosBrowseProductsScreenState extends ConsumerState<PosBrowseProductsScree
         final price = await ds.getActivePrice(
           clientId: session.clientId, companyId: session.companyId, locationId: locationId,
           productId: p['id'] as String, uomId: p['base_uom_id'] as String,
-          customerId: widget.customerId, asOfDate: today, currencyCode: widget.localCurrency,
+          customerId: widget.customerId, asOfDate: today, currencyCode: widget.saleCurrency,
         );
         final rate = (price?['selling_price'] as num?)?.toDouble();
         if (mounted) setState(() => _prices[p['id'] as String] = (rate != null && rate > 0) ? rate : null);
@@ -278,7 +278,7 @@ class _PosBrowseProductsScreenState extends ConsumerState<PosBrowseProductsScree
                               product: p,
                               price: _prices[p['id']],
                               priceLoaded: hasPrice,
-                              currency: widget.localCurrency,
+                              currency: widget.saleCurrency,
                               onTap: () => _selectProduct(p),
                             );
                           },

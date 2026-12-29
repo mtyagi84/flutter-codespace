@@ -50,7 +50,7 @@ class _PayLine {
 /// SIDE with real room, large tappable chips instead of a dropdown/popup
 /// list (a touchscreen cannot comfortably drive either of those), and a
 /// currency switch immediately shows how much to collect in the newly
-/// chosen currency via `rateToLocal` (pre-fetched by the caller before
+/// chosen currency via `rateToSale` (pre-fetched by the caller before
 /// navigating here, so this screen never needs its own network calls).
 class PosPaymentCheckoutScreen extends StatefulWidget {
   final double subtotal;
@@ -59,9 +59,9 @@ class PosPaymentCheckoutScreen extends StatefulWidget {
   final double total;
   final double dueAmount;
   final double? exchangeCreditAmount;
-  final String localCurrency;
+  final String saleCurrency;
   final List<Map<String, dynamic>> currencies; // [{'currency_id': 'USD'}, ...]
-  final Map<String, double> rateToLocal; // currencyId -> local units per 1 unit of that currency
+  final Map<String, double> rateToSale; // currencyId -> sale-currency units per 1 unit of that currency
   final List<Map<String, dynamic>> initialLines;
   // Which tender types actually have a settlement account configured
   // (Account Link Setup) — 'CASH' always included. A tender type NOT in
@@ -79,9 +79,9 @@ class PosPaymentCheckoutScreen extends StatefulWidget {
     required this.total,
     required this.dueAmount,
     this.exchangeCreditAmount,
-    required this.localCurrency,
+    required this.saleCurrency,
     required this.currencies,
-    required this.rateToLocal,
+    required this.rateToSale,
     required this.initialLines,
     required this.configuredTenderTypes,
   });
@@ -100,7 +100,7 @@ class _PosPaymentCheckoutScreenState extends State<PosPaymentCheckoutScreen> {
           ))
       .toList();
 
-  double get _collectedLocal => _lines.fold(0.0, (s, l) => s + l.amount * (l.currencyId == widget.localCurrency ? 1 : (widget.rateToLocal[l.currencyId] ?? 1)));
+  double get _collectedLocal => _lines.fold(0.0, (s, l) => s + l.amount * (l.currencyId == widget.saleCurrency ? 1 : (widget.rateToSale[l.currencyId] ?? 1)));
   double get _diff => _collectedLocal - widget.dueAmount;
 
   // Real bug fixed 2026-10-11: a foreign-currency amount can only be typed
@@ -116,8 +116,8 @@ class _PosPaymentCheckoutScreenState extends State<PosPaymentCheckoutScreen> {
   double get _roundingTolerance {
     var maxRate = 1.0;
     for (final l in _lines) {
-      if (l.currencyId == widget.localCurrency) continue;
-      final r = widget.rateToLocal[l.currencyId] ?? 1;
+      if (l.currencyId == widget.saleCurrency) continue;
+      final r = widget.rateToSale[l.currencyId] ?? 1;
       if (r > maxRate) maxRate = r;
     }
     return 0.005 * maxRate;
@@ -129,7 +129,7 @@ class _PosPaymentCheckoutScreenState extends State<PosPaymentCheckoutScreen> {
   void _addLine() {
     final unused = widget.currencies.map((c) => c['currency_id'] as String).firstWhere(
           (c) => !_lines.any((l) => l.currencyId == c),
-          orElse: () => widget.localCurrency,
+          orElse: () => widget.saleCurrency,
         );
     setState(() => _lines.add(_PayLine(tenderType: 'CASH', currencyId: unused, amount: 0)));
   }
@@ -163,12 +163,12 @@ class _PosPaymentCheckoutScreenState extends State<PosPaymentCheckoutScreen> {
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
-              Text('${widget.total.toStringAsFixed(2)} ${widget.localCurrency}', style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 17)),
+              Text('${widget.total.toStringAsFixed(2)} ${widget.saleCurrency}', style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 17)),
             ]),
             if (widget.exchangeCreditAmount != null) ...[
               const SizedBox(height: 4),
               Text(
-                'Exchange credit applied: ${widget.exchangeCreditAmount!.toStringAsFixed(2)} ${widget.localCurrency} — amount due ${widget.dueAmount.toStringAsFixed(2)} ${widget.localCurrency}',
+                'Exchange credit applied: ${widget.exchangeCreditAmount!.toStringAsFixed(2)} ${widget.saleCurrency} — amount due ${widget.dueAmount.toStringAsFixed(2)} ${widget.saleCurrency}',
                 style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: AppColors.secondary),
               ),
             ],
@@ -192,11 +192,11 @@ class _PosPaymentCheckoutScreenState extends State<PosPaymentCheckoutScreen> {
           child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
             Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
               const Text('Collected', style: TextStyle(fontSize: 13, color: AppColors.textSecondary)),
-              Text('${_collectedLocal.toStringAsFixed(2)} ${widget.localCurrency}', style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
+              Text('${_collectedLocal.toStringAsFixed(2)} ${widget.saleCurrency}', style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
             ]),
             Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
               Text(_short ? 'Short by' : 'Change Due', style: TextStyle(fontSize: 13, color: _short ? AppColors.negative : AppColors.positive, fontWeight: FontWeight.w600)),
-              Text('${_displayDiff.abs().toStringAsFixed(2)} ${widget.localCurrency}', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: _short ? AppColors.negative : AppColors.positive)),
+              Text('${_displayDiff.abs().toStringAsFixed(2)} ${widget.saleCurrency}', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800, color: _short ? AppColors.negative : AppColors.positive)),
             ]),
             const SizedBox(height: 10),
             SafeArea(
@@ -208,7 +208,7 @@ class _PosPaymentCheckoutScreenState extends State<PosPaymentCheckoutScreen> {
                   onPressed: _short ? null : _save,
                   style: FilledButton.styleFrom(backgroundColor: AppColors.secondary),
                   icon: const Icon(Icons.print_outlined),
-                  label: Text(_short ? 'Short by ${_diff.abs().toStringAsFixed(2)} ${widget.localCurrency}' : 'Save & Print', style: const TextStyle(fontWeight: FontWeight.w800)),
+                  label: Text(_short ? 'Short by ${_diff.abs().toStringAsFixed(2)} ${widget.saleCurrency}' : 'Save & Print', style: const TextStyle(fontWeight: FontWeight.w800)),
                 ),
               ),
             ),
@@ -222,9 +222,9 @@ class _PosPaymentCheckoutScreenState extends State<PosPaymentCheckoutScreen> {
     // What's still needed, converted into THIS line's own currency — so
     // switching currency immediately shows how much to actually collect
     // in it, instead of leaving the cashier to do the maths themselves.
-    final othersLocal = _lines.where((l) => l != line).fold(0.0, (s, l) => s + l.amount * (l.currencyId == widget.localCurrency ? 1 : (widget.rateToLocal[l.currencyId] ?? 1)));
+    final othersLocal = _lines.where((l) => l != line).fold(0.0, (s, l) => s + l.amount * (l.currencyId == widget.saleCurrency ? 1 : (widget.rateToSale[l.currencyId] ?? 1)));
     final remainingLocalExcl = widget.dueAmount - othersLocal;
-    final rate = line.currencyId == widget.localCurrency ? 1.0 : (widget.rateToLocal[line.currencyId] ?? 1.0);
+    final rate = line.currencyId == widget.saleCurrency ? 1.0 : (widget.rateToSale[line.currencyId] ?? 1.0);
     final neededInCcy = rate == 0 ? 0.0 : remainingLocalExcl / rate;
 
     return Container(
@@ -302,13 +302,13 @@ class _PosPaymentCheckoutScreenState extends State<PosPaymentCheckoutScreen> {
             ]),
             const SizedBox(height: 6),
             PosAmountField(label: 'Amount Collected', value: line.amount, suffixText: line.currencyId, onChanged: (v) => setState(() => line.amount = v)),
-            if (line.currencyId != widget.localCurrency)
+            if (line.currencyId != widget.saleCurrency)
               Padding(
                 padding: const EdgeInsets.only(top: 6),
                 child: Row(children: [
                   Expanded(
                     child: Text(
-                      'Collect ${neededInCcy.toStringAsFixed(2)} ${line.currencyId} to cover ${remainingLocalExcl.clamp(0.0, double.infinity).toStringAsFixed(2)} ${widget.localCurrency}',
+                      'Collect ${neededInCcy.toStringAsFixed(2)} ${line.currencyId} to cover ${remainingLocalExcl.clamp(0.0, double.infinity).toStringAsFixed(2)} ${widget.saleCurrency}',
                       style: const TextStyle(fontSize: 11, color: AppColors.textSecondary),
                     ),
                   ),

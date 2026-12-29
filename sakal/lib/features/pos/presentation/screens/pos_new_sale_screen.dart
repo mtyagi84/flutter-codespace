@@ -162,7 +162,7 @@ class _PosTenderLine {
   double amount;
   // Real tender methods (migration 218) — CASH, CARD, MOBILE_MONEY,
   // VOUCHER, GIFT_CARD, STORE_CREDIT. Only CASH counts toward the cash-
-  // drawer's own collected_amount_local (see _cashTenderTotalLocal) — a
+  // drawer's own collected amount (see _cashTenderTotal) — a
   // non-cash line settles separately via fn_settle_pos_non_cash_tenders,
   // never through the cash-collection CRV.
   String tenderType = 'CASH';
@@ -208,6 +208,9 @@ class _PosNewSaleScreenState extends ConsumerState<PosNewSaleScreen> {
 
   String _baseCcy = '';
   String _localCcy = '';
+  // Currency every POS sale is raised in — the company's Cash Sale Currency
+  // setting (ric_companies.cash_sale_currency, migration 251): base or local.
+  String _saleCcy = '';
   String? _invoiceCurrencyId;
   double _rateToBase = 1;
   double _rateToLocal = 1;
@@ -215,20 +218,20 @@ class _PosNewSaleScreenState extends ConsumerState<PosNewSaleScreen> {
   final _searchCtrl = TextEditingController();
   double? _collectedAmount; // null = not overridden, defaults to the full total
   // Multi-currency split tender — opt-in, off by default (the common case
-  // of "paid the exact total in local currency" stays exactly as simple as
+  // of "paid the exact total in the sale currency" stays exactly as simple as
   // before). See migration 211's own header comment for the GL scope.
   bool _splitTender = false;
   List<Map<String, dynamic>> _currencies = [];
   final List<_PosTenderLine> _tenderLines = [];
-  final Map<String, double> _tenderRateToLocal = {};
+  final Map<String, double> _tenderRateToSale = {};
 
-  double get _tenderTotalLocal => _tenderLines.fold(0.0, (s, t) => s + t.amount * (_tenderRateToLocal[t.currencyId] ?? 1));
+  double get _tenderTotal => _tenderLines.fold(0.0, (s, t) => s + t.amount * (_tenderRateToSale[t.currencyId] ?? 1));
   // Only the CASH portion of a split payment actually lands in the till's
-  // own cash drawer — this is what collected_amount_local must carry, so
+  // own cash drawer — this is what the collected cash amount must carry, so
   // the existing cash-collection CRV never settles money that was really
   // taken by card/mobile/voucher/gift-card/store-credit.
-  double get _cashTenderTotalLocal => _tenderLines.where((t) => t.tenderType == 'CASH').fold(0.0, (s, t) => s + t.amount * (_tenderRateToLocal[t.currencyId] ?? 1));
-  double get _tenderRemaining => _grandTotal - _tenderTotalLocal;
+  double get _cashTenderTotal => _tenderLines.where((t) => t.tenderType == 'CASH').fold(0.0, (s, t) => s + t.amount * (_tenderRateToSale[t.currencyId] ?? 1));
+  double get _tenderRemaining => _grandTotal - _tenderTotal;
   // Real bug fixed 2026-10-11: a foreign-currency tender line can only be
   // entered to 2 decimal places, but at a high local-currency rate (e.g.
   // 1 EUR ~ 3,097 CDF) a single cent of rounding is worth ~31 CDF — making
@@ -241,8 +244,8 @@ class _PosNewSaleScreenState extends ConsumerState<PosNewSaleScreen> {
   double get _tenderRoundingTolerance {
     var maxRate = 1.0;
     for (final t in _tenderLines) {
-      if (t.currencyId == _localCcy) continue;
-      final r = _tenderRateToLocal[t.currencyId] ?? 1;
+      if (t.currencyId == _saleCcy) continue;
+      final r = _tenderRateToSale[t.currencyId] ?? 1;
       if (r > maxRate) maxRate = r;
     }
     return 0.005 * maxRate;
@@ -441,12 +444,13 @@ class _PosNewSaleScreenState extends ConsumerState<PosNewSaleScreen> {
 
       final companyRes = await DioClient.instance.get('/ric_companies', queryParameters: {
         'id': 'eq.${session.companyId}',
-        'select': 'base_currency,local_currency,pos_idle_lock_minutes,'
+        'select': 'base_currency,local_currency,cash_sale_currency,pos_idle_lock_minutes,'
             'weighted_barcode_prefix_from,weighted_barcode_prefix_to,weighted_barcode_format',
       });
       final company = ((companyRes.data as List).first as Map<String, dynamic>);
       _baseCcy = company['base_currency'] as String? ?? '';
       _localCcy = company['local_currency'] as String? ?? '';
+      _saleCcy = company['cash_sale_currency'] == 'BASE' ? _baseCcy : _localCcy;
       _idleLockMinutes = (company['pos_idle_lock_minutes'] as num?)?.toInt() ?? 0;
       _weightedPrefixFrom = company['weighted_barcode_prefix_from'] as String?;
       _weightedPrefixTo = company['weighted_barcode_prefix_to'] as String?;
@@ -604,17 +608,17 @@ class _PosNewSaleScreenState extends ConsumerState<PosNewSaleScreen> {
   }
 
   Future<void> _applyCashCustomerCurrency(UserSession session) async {
-    // Cash is always forced to local currency — a drawer only holds local
-    // notes, same rule as Quick Invoice (sales_invoice_entry_screen.dart).
+    // Every POS sale is raised in the company's Cash Sale Currency (base or
+    // local) — same rule as Quick Invoice (sales_invoice_entry_screen.dart).
     if (_saleType == 'CASH') {
       if (_quickSetup == null) { _cashSetupMissing = true; return; }
       _cashSetupMissing = false;
       _customerId = _quickSetup!['cash_customer_id'] as String?;
       final cashCustomer = _quickSetup!['cash_customer'] as Map<String, dynamic>?;
       _customerDisplay = cashCustomer != null ? '[${cashCustomer['account_code']}] ${cashCustomer['account_name']}' : 'Cash Customer';
-      await _setInvoiceCurrency(_localCcy, session);
+      await _setInvoiceCurrency(_saleCcy, session);
     } else {
-      await _setInvoiceCurrency(_localCcy, session);
+      await _setInvoiceCurrency(_saleCcy, session);
     }
   }
 
@@ -651,7 +655,7 @@ class _PosNewSaleScreenState extends ConsumerState<PosNewSaleScreen> {
           discount: _discountTotal,
           tax: _taxTotal,
           total: _grandTotal,
-          currency: _localCcy,
+          currency: _saleCcy,
         ),
       ),
     );
@@ -687,7 +691,7 @@ class _PosNewSaleScreenState extends ConsumerState<PosNewSaleScreen> {
     // needs a network call of its own — it just converts using this map.
     for (final c in _currencies) {
       final ccy = c['currency_id'] as String;
-      if (ccy != _localCcy && !_tenderRateToLocal.containsKey(ccy)) {
+      if (ccy != _saleCcy && !_tenderRateToSale.containsKey(ccy)) {
         await _refreshTenderRate(ccy);
       }
     }
@@ -698,7 +702,7 @@ class _PosNewSaleScreenState extends ConsumerState<PosNewSaleScreen> {
             .map((t) => {'tenderType': t.tenderType, 'currencyId': t.currencyId, 'amount': t.amount, 'referenceNo': t.referenceNo})
             .toList()
         : [
-            {'tenderType': 'CASH', 'currencyId': _localCcy, 'amount': _collectedAmount ?? due, 'referenceNo': null}
+            {'tenderType': 'CASH', 'currencyId': _saleCcy, 'amount': _collectedAmount ?? due, 'referenceNo': null}
           ];
 
     final result = await Navigator.of(context).push<List<Map<String, dynamic>>>(
@@ -710,9 +714,9 @@ class _PosNewSaleScreenState extends ConsumerState<PosNewSaleScreen> {
           total: _grandTotal,
           dueAmount: due,
           exchangeCreditAmount: widget.exchangeCreditAmount,
-          localCurrency: _localCcy,
+          saleCurrency: _saleCcy,
           currencies: _currencies,
-          rateToLocal: Map<String, double>.from(_tenderRateToLocal),
+          rateToSale: Map<String, double>.from(_tenderRateToSale),
           initialLines: initialLines,
           configuredTenderTypes: _configuredTenderTypes,
         ),
@@ -727,12 +731,12 @@ class _PosNewSaleScreenState extends ConsumerState<PosNewSaleScreen> {
           ..tenderType = m['tenderType'] as String
           ..referenceNo = m['referenceNo'] as String?));
 
-      // The common case — a single plain Cash line in local currency —
+      // The common case — a single plain Cash line in the sale currency —
       // stays on the simple `_collectedAmount` path (no tender-lines rows
       // written, no non-cash settlement call); anything else goes through
       // the real split/multi-method tender model, exactly as before.
       final only = _tenderLines.length == 1 ? _tenderLines.first : null;
-      if (only != null && only.tenderType == 'CASH' && only.currencyId == _localCcy) {
+      if (only != null && only.tenderType == 'CASH' && only.currencyId == _saleCcy) {
         _collectedAmount = only.amount;
         _splitTender = false;
         _tenderLines.clear();
@@ -749,7 +753,7 @@ class _PosNewSaleScreenState extends ConsumerState<PosNewSaleScreen> {
   /// feeds straight into the existing `_addProduct`.
   Future<void> _browseProducts() async {
     final picked = await Navigator.of(context).push<Map<String, dynamic>>(
-      MaterialPageRoute(builder: (_) => PosBrowseProductsScreen(customerId: _customerId, localCurrency: _localCcy)),
+      MaterialPageRoute(builder: (_) => PosBrowseProductsScreen(customerId: _customerId, saleCurrency: _saleCcy)),
     );
     if (picked != null) await _addProduct(picked);
   }
@@ -759,7 +763,7 @@ class _PosNewSaleScreenState extends ConsumerState<PosNewSaleScreen> {
   /// flagged by the user early in this module's design.
   Future<void> _quickPick() async {
     final picked = await Navigator.of(context).push<Map<String, dynamic>>(
-      MaterialPageRoute(builder: (_) => PosBrowseProductsScreen(customerId: _customerId, localCurrency: _localCcy, quickPick: true)),
+      MaterialPageRoute(builder: (_) => PosBrowseProductsScreen(customerId: _customerId, saleCurrency: _saleCcy, quickPick: true)),
     );
     if (picked != null) await _addProduct(picked);
   }
@@ -864,7 +868,7 @@ class _PosNewSaleScreenState extends ConsumerState<PosNewSaleScreen> {
         final price = await ds.getActivePrice(
           clientId: session.clientId, companyId: session.companyId, locationId: locationId,
           productId: product['id'] as String, uomId: uomId, customerId: _customerId!,
-          asOfDate: _fmtDate(DateTime.now()), currencyCode: _localCcy,
+          asOfDate: _fmtDate(DateTime.now()), currencyCode: _saleCcy,
         );
         rate = (price?['selling_price'] as num?)?.toDouble() ?? 0;
       } catch (_) {
@@ -1266,10 +1270,12 @@ class _PosNewSaleScreenState extends ConsumerState<PosNewSaleScreen> {
 
   /// `rim_products.min_selling_price` — a base-currency floor no
   /// discount/override may cross (seeded since migration 205, never
-  /// consumed by any screen until now).
+  /// consumed by any screen until now). Converted into the sale currency
+  /// first (amount_base = amount_invoice * rate_to_base).
   String? _minPriceError(_PosLineRow row) {
-    final floor = row.minSellingPrice;
-    if (floor == null) return null;
+    final floorBase = row.minSellingPrice;
+    if (floorBase == null) return null;
+    final floor = _rateToBase > 0 ? floorBase / _rateToBase : floorBase;
     final effectiveRate = row.rate * (1 - row.discountPct / 100);
     if (effectiveRate < floor) {
       return '${row.productName}: rate after discount (${effectiveRate.toStringAsFixed(2)}) is below its minimum selling price (${floor.toStringAsFixed(2)}).';
@@ -1303,7 +1309,7 @@ class _PosNewSaleScreenState extends ConsumerState<PosNewSaleScreen> {
         'sales_person_name': '',
         'cashier_name': session?.fullName ?? '',
         'terminal_name': _terminalName ?? '',
-        'currency_code': _localCcy,
+        'currency_code': _saleCcy,
         'remarks': '',
         'has_loyalty': _loyaltyProfileId != null,
       },
@@ -1370,13 +1376,13 @@ class _PosNewSaleScreenState extends ConsumerState<PosNewSaleScreen> {
   // ── Multi-currency split tender ───────────────────────────────────────────
 
   Future<void> _refreshTenderRate(String currencyId) async {
-    if (currencyId == _localCcy) {
-      setState(() => _tenderRateToLocal[currencyId] = 1);
+    if (currencyId == _saleCcy) {
+      setState(() => _tenderRateToSale[currencyId] = 1);
       return;
     }
     final session = ref.read(sessionProvider)!;
-    final rate = await _lookupRate(session, currencyId, _localCcy);
-    if (mounted) setState(() => _tenderRateToLocal[currencyId] = rate ?? 1);
+    final rate = await _lookupRate(session, currencyId, _saleCcy);
+    if (mounted) setState(() => _tenderRateToSale[currencyId] = rate ?? 1);
   }
 
   /// Pure reconciliation record — see migration 211's own header comment.
@@ -1394,8 +1400,9 @@ class _PosNewSaleScreenState extends ConsumerState<PosNewSaleScreen> {
             'tender_type': e.value.tenderType,
             'currency_id': e.value.currencyId,
             'amount': e.value.amount,
-            'rate_to_local': _tenderRateToLocal[e.value.currencyId] ?? 1,
-            'amount_local': e.value.amount * (_tenderRateToLocal[e.value.currencyId] ?? 1),
+            // True local-currency value: tender -> sale currency -> local.
+            'rate_to_local': (_tenderRateToSale[e.value.currencyId] ?? 1) * _rateToLocal,
+            'amount_local': e.value.amount * (_tenderRateToSale[e.value.currencyId] ?? 1) * _rateToLocal,
             'reference_no': e.value.referenceNo,
             'created_by': session.userId,
           }).toList();
@@ -1451,10 +1458,10 @@ class _PosNewSaleScreenState extends ConsumerState<PosNewSaleScreen> {
       return;
     }
     if (_saleType == 'CASH' && _splitTender && _tenderRemaining > _tenderRoundingTolerance) {
-      _showMsg('Tendered amount is short by ${_tenderRemaining.toStringAsFixed(2)} $_localCcy.', color: AppColors.negative);
+      _showMsg('Tendered amount is short by ${_tenderRemaining.toStringAsFixed(2)} $_saleCcy.', color: AppColors.negative);
       return;
     }
-    if (_saleType == 'CASH' && _splitTender) _collectedAmount = _tenderTotalLocal;
+    if (_saleType == 'CASH' && _splitTender) _collectedAmount = _tenderTotal;
     final session = ref.read(sessionProvider)!;
 
     // Real gap fixed 2026-10-20: a tracked product's batch/serial candidates
@@ -1550,6 +1557,12 @@ class _PosNewSaleScreenState extends ConsumerState<PosNewSaleScreen> {
   }
 
   Map<String, dynamic> _buildHeader(UserSession session) {
+    final collected = _saleType == 'CASH'
+        ? (_splitTender ? _cashTenderTotal : (_collectedAmount ?? _grandTotal))
+        : null;
+    // Cash raised in base currency (Cash Sale Currency = BASE) lands in the
+    // base cash drawer, so it is recorded as the base leg — migration 252.
+    final collectedInBase = _saleCcy == _baseCcy && _baseCcy != _localCcy;
     return {
       'client_id': session.clientId,
       'company_id': session.companyId,
@@ -1568,10 +1581,8 @@ class _PosNewSaleScreenState extends ConsumerState<PosNewSaleScreen> {
       'charges_amount': 0,
       'tax_amount': _taxTotal,
       'grand_total': _grandTotal,
-      'collected_amount_local': _saleType == 'CASH'
-          ? (_splitTender ? _cashTenderTotalLocal : (_collectedAmount ?? _grandTotal))
-          : null,
-      'collected_amount_base': null,
+      'collected_amount_local': collectedInBase ? null : collected,
+      'collected_amount_base': collectedInBase ? collected : null,
       'remarks': '',
       'pos_shift_id': _shift?['id'],
       'coupon_code_entered': _couponCtrl.text.trim().isEmpty ? null : _couponCtrl.text.trim(),
@@ -2043,7 +2054,7 @@ class _PosNewSaleScreenState extends ConsumerState<PosNewSaleScreen> {
               const Divider(),
               Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
                 const Text('Total', style: TextStyle(fontWeight: FontWeight.w800, fontSize: 18)),
-                Text('${_grandTotal.toStringAsFixed(2)} $_localCcy', style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 20)),
+                Text('${_grandTotal.toStringAsFixed(2)} $_saleCcy', style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 20)),
               ]),
               if (widget.exchangeCreditAmount != null) ...[
                 const SizedBox(height: 4),
@@ -2052,14 +2063,14 @@ class _PosNewSaleScreenState extends ConsumerState<PosNewSaleScreen> {
                   decoration: BoxDecoration(color: AppColors.secondary.withValues(alpha: 0.1), borderRadius: BorderRadius.circular(6)),
                   child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
                     const Text('Exchange credit from return', style: TextStyle(fontSize: 11.5, color: AppColors.textSecondary)),
-                    Text('${widget.exchangeCreditAmount!.toStringAsFixed(2)} $_localCcy', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
+                    Text('${widget.exchangeCreditAmount!.toStringAsFixed(2)} $_saleCcy', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700)),
                   ]),
                 ),
                 const SizedBox(height: 2),
                 Text(
                   _netDueAfterExchangeCredit >= 0
-                      ? 'Collect ${_netDueAfterExchangeCredit.toStringAsFixed(2)} $_localCcy more from the customer.'
-                      : 'Refund ${(-_netDueAfterExchangeCredit).toStringAsFixed(2)} $_localCcy back to the customer.',
+                      ? 'Collect ${_netDueAfterExchangeCredit.toStringAsFixed(2)} $_saleCcy more from the customer.'
+                      : 'Refund ${(-_netDueAfterExchangeCredit).toStringAsFixed(2)} $_saleCcy back to the customer.',
                   style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
                 ),
               ],
@@ -2084,7 +2095,7 @@ class _PosNewSaleScreenState extends ConsumerState<PosNewSaleScreen> {
               style: FilledButton.styleFrom(backgroundColor: AppColors.secondary, minimumSize: const Size.fromHeight(54)),
               child: _saving
                   ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                  : Text('Charge ${_grandTotal.toStringAsFixed(2)} $_localCcy', style: const TextStyle(fontWeight: FontWeight.w800)),
+                  : Text('Charge ${_grandTotal.toStringAsFixed(2)} $_saleCcy', style: const TextStyle(fontWeight: FontWeight.w800)),
             ),
           ]),
         ),
@@ -2123,7 +2134,7 @@ class _PosNewSaleScreenState extends ConsumerState<PosNewSaleScreen> {
               ),
             ),
             const SizedBox(width: 6),
-            Text('≈ ${_loyaltyRedeemValueInvoiceCcy.toStringAsFixed(2)} $_localCcy', style: const TextStyle(fontSize: 11, color: AppColors.textSecondary)),
+            Text('≈ ${_loyaltyRedeemValueInvoiceCcy.toStringAsFixed(2)} $_saleCcy', style: const TextStyle(fontSize: 11, color: AppColors.textSecondary)),
           ]),
         ],
       ]);
