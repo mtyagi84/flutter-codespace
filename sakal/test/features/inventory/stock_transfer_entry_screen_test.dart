@@ -1,3 +1,7 @@
+import 'dart:convert';
+import 'package:drift/native.dart';
+import 'package:sakal/core/database/app_database.dart';
+import 'package:sakal/features/inventory/data/datasources/stock_transfer_local_ds.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -5,7 +9,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:sakal/core/providers/master_cache_providers.dart';
 import 'package:sakal/core/layout/screen_header.dart';
+import 'package:sakal/core/models/menu_models.dart';
+import 'package:sakal/core/router/route_names.dart';
+import 'package:sakal/core/providers/session_provider.dart';
 import 'package:sakal/core/sync/sync_engine.dart';
+import 'package:sakal/core/utils/responsive.dart';
+import 'package:sakal/core/utils/product_lookup.dart';
 import 'package:sakal/core/widgets/sakal_autocomplete.dart';
 import 'package:sakal/core/widgets/sakal_field_card.dart';
 import 'package:sakal/features/inventory/domain/repositories/stock_transfer_repository.dart';
@@ -25,12 +34,6 @@ Future<void> _pumpBriefly(WidgetTester tester, {int times = 5}) async {
   }
 }
 
-/// Line items now branch on `Responsive.isMobile` (<600px) — the default
-/// flutter_test viewport (~800x600) is BELOW the app's 1024px desktop
-/// breakpoint used elsewhere but ABOVE this feature's own 600px threshold,
-/// so lines render on the DESKTOP branch there. Tests that need the mobile
-/// `SakalLineItemCard` branch specifically (e.g. its own title text) must
-/// force a narrow viewport.
 void _useMobileViewport(WidgetTester tester) {
   tester.view.physicalSize = const Size(400, 1600);
   tester.view.devicePixelRatio = 1.0;
@@ -53,6 +56,7 @@ void main() {
   late MockStockTransferRepository mockRepo;
 
   setUpAll(() {
+    registerFallbackValue(const ProductLookup(barcodes: false, partNumbers: false));
     registerFallbackValue(_FakeStringDynamicMap());
     registerFallbackValue(_FakeStringDynamicMapList());
   });
@@ -90,13 +94,13 @@ void main() {
         )).thenAnswer((_) async => <String, num>{});
   });
 
-  List<Override> overrides() => [
+  List<Override> overrides({SyncEngine? engine}) => [
         accessibleLocationsProvider.overrideWith((ref) async => [
           {'id': 'loc-001', 'location_name': 'Main Warehouse'},
           {'id': 'loc-002', 'location_name': 'Branch Store'},
         ]),
         stockTransferRepositoryProvider.overrideWithValue(mockRepo),
-        syncEngineProvider.overrideWithValue(SyncEngine(null)),
+        syncEngineProvider.overrideWithValue(engine ?? SyncEngine(null)),
       ];
 
   group('New (blank) transfer', () {
@@ -154,7 +158,7 @@ void main() {
   });
 
   group('Editing an existing DRAFT (resume flow, DIRECT mode)', () {
-    void stubExistingDraft() {
+    void stubExistingDraft({bool request = false}) {
       when(() => mockRepo.getHeader(
             clientId: any(named: 'clientId'),
             companyId: any(named: 'companyId'),
@@ -166,9 +170,9 @@ void main() {
             'status': 'DRAFT',
             'from_location_id': 'loc-001',
             'to_location_id': 'loc-002',
-            'against_request': false,
-            'source_request_no': null,
-            'source_request_date': null,
+            'against_request': request,
+            'source_request_no': request ? 'REQ-1' : null,
+            'source_request_date': request ? '2026-07-01' : null,
             'remarks': 'Original remarks',
           });
       when(() => mockRepo.getLines(
@@ -178,6 +182,7 @@ void main() {
             transferDate: any(named: 'transferDate'),
           )).thenAnswer((_) async => [
             {
+              if (request) 'source_request_line_serial': 5,
               'product_id': 'prod-001',
               'product': {'product_code': 'WID-A', 'product_name': 'Widget A', 'tracking_type': 'NONE'},
               'uom_id': 'uom-001',
@@ -196,6 +201,59 @@ void main() {
             transferDate: any(named: 'transferDate'),
           )).thenAnswer((_) async => []);
     }
+
+    testWidgets('resuming a request draft checks the current remaining amount by source line', (t) async {
+      _useMobileViewport(t);
+      stubExistingDraft(request: true);
+      when(() => mockRepo.getRequestLines(
+            clientId: any(named: 'clientId'), companyId: any(named: 'companyId'),
+            requestNo: 'REQ-1', requestDate: '2026-07-01',
+          )).thenAnswer((_) async => [
+            {'serial_no': 1, 'product_id': 'prod-001', 'base_qty': 12, 'transferred_qty': 0},
+            {'serial_no': 5, 'product_id': 'prod-001', 'base_qty': 12, 'transferred_qty': 4},
+          ]);
+      await pumpApp(t, const StockTransferEntryScreen(editTransferNo: 'ST-001', editTransferDate: '2026-07-01'),
+          overrides: overrides(), session: testSession());
+      await t.pumpAndSettle();
+      expect(find.text('Remaining · 8 base units'), findsOneWidget);
+      expect(find.text('Find or add product'), findsNothing);
+      await t.tap(find.byKey(const Key('save_transfer')));
+      await t.pumpAndSettle();
+      expect(find.textContaining('cannot exceed'), findsOneWidget);
+      await t.tap(find.text('Close'));
+      await t.pumpAndSettle();
+    });
+
+    testWidgets('phone approval confirms the saved transfer and blocks unsaved edits', (t) async {
+      _useMobileViewport(t);
+      t.view.physicalSize = const Size(320, 640);
+      stubExistingDraft();
+      final permission = MenuFeature.fromJson({
+        'feature_code': 'ST', 'feature_name': 'Transfers', 'screen_name': RouteNames.stockTransfers,
+        'edit_allowed': true, 'approve_allowed': true,
+      });
+      await pumpApp(t, const StockTransferEntryScreen(editTransferNo: 'ST-001', editTransferDate: '2026-07-01'),
+          overrides: [...overrides(), menuProvider.overrideWith((_) => [
+            MenuModule(moduleCode: 'IN', moduleName: 'Inventory', serialNo: 1, groups: [
+              MenuGroup(groupCode: 'T', groupName: 'Transactions', serialNo: 1, features: [permission]),
+            ]),
+          ])], session: testSession());
+      await t.pumpAndSettle();
+      await t.tap(find.text('Approve'));
+      await t.pumpAndSettle();
+      expect(find.text('Approve transfer'), findsOneWidget);
+      await t.tap(find.text('Cancel'));
+      await t.pumpAndSettle();
+      await t.enterText(find.byKey(const Key('transfer_pack_prod-001')), '9');
+      await t.pumpAndSettle();
+      await t.tap(find.text('Approve'));
+      await t.pumpAndSettle();
+      expect(find.text('Save your changes before approving this transfer.'), findsOneWidget);
+      expect(find.text('Approve transfer'), findsNothing);
+      await t.tap(find.text('Close'));
+      await t.pumpAndSettle();
+      expect(find.text('9'), findsOneWidget);
+    });
 
     testWidgets('loads and displays every field from the saved header and line', (tester) async {
       stubExistingDraft();
@@ -289,84 +347,26 @@ void main() {
           matching: matcher(),
         );
 
-    void stubProductSearch() {
+    void stubProductSearch({String tracking = 'NONE'}) {
       when(() => mockRepo.getProductsForPicker(
             clientId: any(named: 'clientId'),
             companyId: any(named: 'companyId'),
             search: any(named: 'search'),
+            lookup: any(named: 'lookup'),
           )).thenAnswer((_) async => [
             {
               'id': 'prod-001',
               'product_code': 'WID-A',
               'product_name': 'Widget A',
               'base_uom_id': 'uom-001',
-              'tracking_type': 'NONE',
+              'tracking_type': tracking,
               'uom': {'description': 'Piece'},
             },
           ]);
     }
 
-    testWidgets('typing into the Product field shows the matching option, and tapping it selects the product', (tester) async {
-      // This test's final assertion counts 2 occurrences of the product's
-      // display text — one from the field itself, one from the
-      // SakalLineItemCard's own title (this screen's title has no index
-      // prefix, so it exact-matches) — which only renders on the mobile
-      // branch.
-      _useMobileViewport(tester);
-      stubProductSearch();
 
-      await pumpApp(tester, const StockTransferEntryScreen(), overrides: overrides(), session: testSession());
-      await tester.pumpAndSettle();
-
-      // Screen defaults to DIRECT mode — _addDirectLine() adds a fresh
-      // blank row, the only way to get a Product field into the tree.
-      await tester.tap(find.text('Add Line'));
-      await tester.pumpAndSettle();
-
-      // Before any product is picked, the Unit field reads its own
-      // documented placeholder for "nothing selected yet".
-      expect(fieldInCard('Unit', () => find.text('—')), findsOneWidget);
-
-      final productField = fieldInCard('Product', () => find.byType(TextFormField));
-      await tester.enterText(productField, 'Widget');
-      // Lets the async optionsBuilder -> getProductsForPicker(search:
-      // 'Widget') resolve and RawAutocomplete's OverlayEntry render the
-      // options list.
-      await tester.pumpAndSettle();
-
-      // The overlay's own option row (no optionBuilder passed on this
-      // screen's SakalAutocomplete -> falls back to a plain Text of
-      // displayStringForOption) — this is the exact string
-      // `_onProductSelected` will also set as the row's productDisplay.
-      expect(find.text('[WID-A] Widget A'), findsOneWidget);
-
-      // Tap the option directly — do NOT switch this to Enter-to-select.
-      // This test runs on a MOBILE viewport (see _useMobileViewport above),
-      // where SakalAutocomplete renders a showModalBottomSheet picker with
-      // its own search field and list rather than the inline overlay. The
-      // sheet's rows are ordinary, reliably-tappable list items, and its
-      // list is NOT driven by the inline overlay's _highlighted/_onKey
-      // pair — so Enter does nothing here, unlike on the desktop branch
-      // (proven live: converting this one to Enter broke a passing test).
-      await tester.tap(find.text('[WID-A] Widget A'));
-      // The field's own `key: ValueKey('${row.hashCode}-${row.productDisplay}')`
-      // forces a remount once productDisplay changes — pumpAndSettle lets
-      // that remount (and the Unit field's own rebuild, plus the unawaited
-      // _refreshCostPrices() this screen also fires) finish.
-      await tester.pumpAndSettle();
-
-      // _onProductSelected sets row.productId/productDisplay/uomId/uomLabel
-      // — the Unit field (a plain readOnly SakalFieldCard bound to
-      // row.uomLabel) is the simplest observable proof the selection
-      // actually landed, without needing to save and inspect a payload.
-      expect(fieldInCard('Unit', () => find.text('Piece')), findsOneWidget);
-      // Now matches both the field's own displayed value AND the
-      // SakalLineItemCard's own title (bound to the same productDisplay).
-      expect(find.text('[WID-A] Widget A'), findsNWidgets(2));
-    });
-
-    testWidgets('selecting a product via autocomplete then saving includes it in the payload', (tester) async {
-      stubProductSearch();
+    void stubTransferSave() {
       when(() => mockRepo.save(
             header: any(named: 'header'),
             lines: any(named: 'lines'),
@@ -383,7 +383,245 @@ void main() {
             serials: any(named: 'serials'),
             charges: any(named: 'charges'),
           )).thenAnswer((_) async {});
+    }
 
+    Future<void> pickWidget(WidgetTester tester) async {
+      await tester.tap(find.text('Find or add product'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const Key('mobile_product_search')), 'Widget');
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Widget A'));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('phone search cancels without a blank line and keeps the item on rotation', (tester) async {
+      _useMobileViewport(tester);
+      tester.view.physicalSize = const Size(320, 640);
+      stubProductSearch();
+      await pumpApp(tester, const TouchLayoutScope(enabled: true, child: StockTransferEntryScreen()),
+          overrides: overrides(), session: testSession());
+      await tester.pumpAndSettle();
+      expect(find.byTooltip('Scan barcode'), findsNothing);
+      await tester.tap(find.text('Find or add product'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byType(CloseButton));
+      await tester.pumpAndSettle();
+      expect(find.text('Items · 0'), findsOneWidget);
+      await pickWidget(tester);
+      expect(find.text('Piece'), findsOneWidget);
+      final qty = find.byKey(const Key('transfer_pack_prod-001'));
+      await tester.enterText(qty, '12');
+      tester.view.viewInsets = const FakeViewPadding(bottom: 240);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('save_transfer')), findsNothing);
+      tester.view.resetViewInsets();
+      tester.view.physicalSize = const Size(844, 390);
+      await tester.pumpAndSettle();
+      expect(find.text('[WID-A] Widget A'), findsOneWidget);
+      expect(find.text('12'), findsOneWidget);
+      expect(find.byKey(const Key('save_transfer')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('manual search still works with barcode on and opens serial allocation', (t) async {
+      _useMobileViewport(t);
+      t.view.physicalSize = const Size(390, 844);
+      stubProductSearch(tracking: 'SERIAL');
+      when(() => mockRepo.getAvailableSerials(
+            clientId: any(named: 'clientId'), companyId: any(named: 'companyId'),
+            locationId: 'loc-001', productId: 'prod-001',
+          )).thenAnswer((_) async => [{'serial_no': 'S-1'}]);
+      await pumpApp(t, const StockTransferEntryScreen(), overrides: overrides(),
+          session: testSession().copyWith(enableBarcode: true, enablePartNumber: true, qtyEntryMode: 'PACK_ONLY'));
+      await t.pumpAndSettle();
+      expect(find.byTooltip('Scan barcode'), findsOneWidget);
+      await pickWidget(t);
+      expect(find.text('Qty loose'), findsNothing);
+      expect(find.text('S-1'), findsOneWidget);
+      await t.enterText(find.byKey(const Key('transfer_pack_prod-001')), '1');
+      await t.pumpAndSettle();
+      expect(find.textContaining('must match the transfer quantity'), findsOneWidget);
+      await t.ensureVisible(find.text('S-1'));
+      await t.tap(find.text('S-1'));
+      await t.pumpAndSettle();
+      expect(find.textContaining('must match the transfer quantity'), findsNothing);
+    });
+
+    testWidgets('batch selection, cross-group price and charge are kept on a Direct draft', (t) async {
+      _useMobileViewport(t);
+      stubProductSearch(tracking: 'BATCH_WITH_EXPIRY');
+      stubTransferSave();
+      when(() => mockRepo.getLocations(clientId: any(named: 'clientId'), companyId: any(named: 'companyId')))
+          .thenAnswer((_) async => const [
+            {'id': 'loc-001', 'location_name': 'Main Warehouse', 'group_id': 'g1'},
+            {'id': 'loc-002', 'location_name': 'Branch Store', 'group_id': 'g2'},
+          ]);
+      when(() => mockRepo.getInterLocationModel(
+          clientId: any(named: 'clientId'), companyId: any(named: 'companyId'))).thenAnswer((_) async => 'INTER_ENTITY');
+      when(() => mockRepo.getAvailableBatches(
+          clientId: any(named: 'clientId'), companyId: any(named: 'companyId'),
+          locationId: 'loc-001', productId: 'prod-001')).thenAnswer((_) async => [
+            {'batch_no': 'B-1', 'expiry_date': '2028-12-01', 'balance': 4},
+          ]);
+      when(() => mockRepo.getAdditionalCharges(
+          clientId: any(named: 'clientId'), companyId: any(named: 'companyId'))).thenAnswer((_) async => [
+            {'id': 'freight', 'charge_name': 'Freight', 'default_gl_account_id': 'gl-1'},
+          ]);
+      await pumpApp(t, const StockTransferEntryScreen(), overrides: overrides(), session: testSession());
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const Key('transfer_to')));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Branch Store'));
+      await t.pumpAndSettle();
+      await pickWidget(t);
+      expect(find.textContaining('B-1'), findsOneWidget);
+      Future<void> fill(String label, String value) async {
+        final field = find.widgetWithText(TextFormField, label);
+        await t.ensureVisible(field);
+        await t.enterText(field, value);
+        await t.pumpAndSettle();
+      }
+      await fill('Qty pack', '2');
+      await fill('Sales price', '15');
+      await fill('Base quantity', '2');
+      for (final label in ['Additional charges', 'Add charge', 'Freight']) {
+        await t.tap(find.text(label));
+        await t.pumpAndSettle();
+      }
+      await fill('Add amount', '3');
+      await t.tap(find.byKey(const Key('save_transfer')));
+      await t.pumpAndSettle();
+      final saved = verify(() => mockRepo.save(
+            header: any(named: 'header'), lines: captureAny(named: 'lines'),
+            batches: captureAny(named: 'batches'), serials: any(named: 'serials'),
+            charges: captureAny(named: 'charges'), userId: any(named: 'userId'),
+          )).captured;
+      expect(saved[0].single['sales_price'], 15);
+      expect(saved[1].single['batch_no'], 'B-1');
+      expect(saved[1].single['base_qty'], 2);
+      expect(saved[2].single['amount'], 3);
+    });
+
+    testWidgets('Against request locks the source, destination and products and checks base units', (t) async {
+      _useMobileViewport(t);
+      t.view.physicalSize = const Size(390, 844);
+      when(() => mockRepo.getFulfillableRequests(
+            clientId: any(named: 'clientId'), companyId: any(named: 'companyId'), fromLocationId: 'loc-001',
+          )).thenAnswer((_) async => [
+            {'request_no': 'REQ-1', 'request_date': '2026-06-08', 'to_location_id': 'loc-002'},
+          ]);
+      when(() => mockRepo.getRequestLines(
+            clientId: any(named: 'clientId'), companyId: any(named: 'companyId'),
+            requestNo: 'REQ-1', requestDate: '2026-06-08',
+          )).thenAnswer((_) async => [
+            {
+              'serial_no': 3, 'product_id': 'prod-001', 'base_qty': 15, 'transferred_qty': 2,
+              'product': {'product_code': 'WID-A', 'product_name': 'Widget A'},
+              'uom': {'description': 'Case'}, 'uom_id': 'case', 'uom_conversion_factor': 6,
+            },
+          ]);
+      await pumpApp(t, const StockTransferEntryScreen(), overrides: overrides(),
+          session: testSession().copyWith(enableBarcode: true));
+      await t.pumpAndSettle();
+      for (final label in ['Direct', 'Against request', 'Choose request', 'REQ-1']) {
+        await t.tap(find.text(label).last);
+        await t.pumpAndSettle();
+      }
+      expect(find.byTooltip('Scan barcode'), findsNothing);
+      expect(find.byTooltip('Remove item'), findsNothing);
+      expect(find.text('Find or add product'), findsNothing);
+      expect(find.text('Branch Store'), findsOneWidget);
+      expect(find.text('2'), findsOneWidget);
+      expect(find.text('1.0'), findsOneWidget);
+      await t.tap(find.byKey(const Key('transfer_to')));
+      await t.pumpAndSettle();
+      expect(find.text('To location'), findsNothing);
+      await t.enterText(find.byKey(const Key('transfer_pack_prod-001')), '3');
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const Key('save_transfer')));
+      await t.pumpAndSettle();
+      expect(find.textContaining('cannot exceed'), findsOneWidget);
+      await t.pump(const Duration(seconds: 16));
+      await t.pumpAndSettle();
+      expect(find.text('Check stock transfer'), findsNothing);
+      stubTransferSave();
+      await t.enterText(find.byKey(const Key('transfer_pack_prod-001')), '2');
+      await t.pump();
+      await t.tap(find.byKey(const Key('save_transfer')));
+      await t.pumpAndSettle();
+      final saved = verify(() => mockRepo.save(
+            header: captureAny(named: 'header'), lines: captureAny(named: 'lines'),
+            batches: any(named: 'batches'), serials: any(named: 'serials'),
+            charges: any(named: 'charges'), userId: any(named: 'userId'),
+          )).captured;
+      expect(saved.first['source_request_no'], 'REQ-1');
+      expect(saved.first['to_location_id'], 'loc-002');
+      expect(saved.last.single['source_request_line_serial'], 3);
+      expect(saved.last.single['base_qty'], 13);
+    });
+
+    testWidgets('typed pack barcode and repeat offline save keep a single pending transfer', (t) async {
+      _useMobileViewport(t);
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      final local = StockTransferLocalDs(db);
+      final engine = SyncEngine(db);
+      when(() => mockRepo.getProductsForPicker(
+            clientId: any(named: 'clientId'), companyId: any(named: 'companyId'),
+            search: any(named: 'search'), lookup: any(named: 'lookup'),
+          )).thenAnswer((call) async {
+        final lookup = call.namedArguments[#lookup] as ProductLookup;
+        if (!lookup.barcodes || !lookup.exact || call.namedArguments[#search] != '00012') return [];
+        return [{
+          'id': 'prod-001', 'product_code': 'WA', 'product_name': 'Widget A', 'matched_barcode': '00012',
+          'matched_uom_id': 'case', 'matched_uom_label': 'Case', 'matched_uom_conversion_factor': 6,
+        }];
+      });
+      when(() => mockRepo.cacheTransferLocally(
+            effectiveTransferNo: any(named: 'effectiveTransferNo'), header: any(named: 'header'),
+            lines: any(named: 'lines'), batches: any(named: 'batches'), serials: any(named: 'serials'),
+            charges: any(named: 'charges'),
+          )).thenAnswer((call) {
+        final args = call.namedArguments;
+        return local.cacheFromMaps(args[#effectiveTransferNo], args[#header], args[#lines],
+            args[#batches], args[#serials], args[#charges]);
+      });
+      await pumpApp(t, const StockTransferEntryScreen(), overrides: overrides(engine: engine),
+          session: testSession(offlineMode: true).copyWith(enableBarcode: true));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const Key('transfer_to')));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Branch Store'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Find or add product'));
+      await t.pumpAndSettle();
+      await t.enterText(find.byKey(const Key('mobile_product_search')), '00012');
+      await t.testTextInput.receiveAction(TextInputAction.search);
+      await t.pumpAndSettle();
+      expect(find.textContaining('00012'), findsOneWidget);
+      for (final qty in ['2', '3']) {
+        await t.enterText(find.byKey(const Key('transfer_pack_prod-001')), qty);
+        await t.pump();
+        await t.tap(find.byKey(const Key('save_transfer')));
+        await t.pumpAndSettle();
+        expect(find.text('Approve'), findsNothing);
+      }
+      final pending = await db.select(db.pendingSyncQueue).getSingle();
+      final saved = jsonDecode(pending.payload);
+      expect(saved['p_header']['transfer_no'], isNull);
+      final line = saved['p_lines'].single;
+      expect(line['barcode'], '00012');
+      expect(line['uom_id'], 'case');
+      expect(line['base_qty'], 18);
+      final cached = await db.select(db.stockTransferLinesCache).getSingle();
+      expect(cached.transferNo, pending.documentId);
+      expect(cached.baseQty, 18);
+    });
+
+    testWidgets('selecting a product via autocomplete then saving includes it in the payload', (tester) async {
+      stubProductSearch();
+      stubTransferSave();
       await pumpApp(tester, const StockTransferEntryScreen(), overrides: overrides(), session: testSession());
       await tester.pumpAndSettle();
 

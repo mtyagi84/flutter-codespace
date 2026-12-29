@@ -1,3 +1,5 @@
+import '../../../../core/database/datasources/product_picker_local_ds.dart';
+import '../../../../core/utils/product_lookup.dart';
 import 'dart:convert';
 import 'package:drift/drift.dart' show Value, OrderingTerm;
 import '../../../../core/database/app_database.dart';
@@ -23,7 +25,13 @@ class StockTransferLocalDs {
     required String clientId,
     required String companyId,
     String? search,
+    ProductLookup? lookup,
   }) async {
+    if (lookup != null) {
+      return ProductPickerLocalDs(_db).search(
+        clientId: clientId, companyId: companyId, search: search, lookup: lookup, purchase: false,
+      );
+    }
     final products = await ProductsLocalDs(_db).getProducts(
       clientId: clientId, companyId: companyId, isActive: true, search: search, limit: 500,
     );

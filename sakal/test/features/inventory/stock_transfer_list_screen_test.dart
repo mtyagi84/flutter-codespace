@@ -120,4 +120,54 @@ void main() {
     // directly (`'Could not load stock transfers: $e'`) — no ErrorPresenter.
     expect(find.text('Could not load stock transfers: Exception: connection refused'), findsOneWidget);
   });
+
+  testWidgets('phone list searches loaded locations and requests status changes', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 640);
+    addTearDown(tester.view.reset);
+    when(() => mockRepo.listTransfers(
+          clientId: any(named: 'clientId'),
+          companyId: any(named: 'companyId'),
+          search: any(named: 'search'),
+          status: any(named: 'status'),
+          limit: any(named: 'limit'),
+          offset: any(named: 'offset'),
+        )).thenAnswer((_) async => [
+          StockTransferHeader.fromJson(const {
+            'transfer_no': 'TRF-001',
+            'transfer_date': '2026-07-07',
+            'from_location_id': 'loc-001',
+            'from_location': {'location_name': 'Warehouse'},
+            'to_location_id': 'loc-002',
+            'to_location': {'location_name': 'Retail'},
+            'against_request': false,
+            'status': 'DRAFT',
+          }),
+          StockTransferHeader.fromJson(const {
+            'transfer_no': 'TRF-002',
+            'transfer_date': '2026-07-08',
+            'from_location_id': 'loc-003',
+            'to_location_id': 'loc-004',
+            'against_request': false,
+            'status': 'CLOSED',
+          }),
+        ]);
+
+    await pumpApp(tester, const StockTransferListScreen(), overrides: overrides(), session: testSession());
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('new_transfer')), findsOneWidget);
+    expect(find.text('TRF-002'), findsOneWidget);
+    await tester.enterText(find.byKey(const Key('transfer_search')), 'RETAIL');
+    await tester.pumpAndSettle();
+    expect(find.text('TRF-001'), findsOneWidget);
+    expect(find.text('TRF-002'), findsNothing);
+    await tester.tap(find.text('Approved').first);
+    await tester.pumpAndSettle();
+    verify(() => mockRepo.listTransfers(
+          clientId: any(named: 'clientId'), companyId: any(named: 'companyId'),
+          search: any(named: 'search'), status: 'APPROVED',
+          limit: any(named: 'limit'), offset: any(named: 'offset'),
+        )).called(1);
+    expect(tester.takeException(), isNull);
+  });
 }

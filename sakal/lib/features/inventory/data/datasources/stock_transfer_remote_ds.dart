@@ -1,3 +1,5 @@
+import '../../../../core/network/product_lookup_remote.dart';
+import '../../../../core/utils/product_lookup.dart';
 import 'package:dio/dio.dart';
 import '../../../../core/network/dio_client.dart';
 import '../models/stock_transfer_model.dart';
@@ -68,7 +70,7 @@ class StockTransferRemoteDs {
       'transfer_date': 'eq.$transferDate',
       'is_deleted':    'eq.false',
       'select':        'serial_no,source_request_no,source_request_date,source_request_line_serial,'
-          'product_id,uom_id,uom_conversion_factor,qty_pack,qty_loose,base_qty,cost_price,sales_price,charge_amount,remarks,'
+          'product_id,uom_id,uom_conversion_factor,qty_pack,qty_loose,base_qty,cost_price,sales_price,charge_amount,remarks,barcode,'
           'product:rim_products!product_id(product_code,product_name,tracking_type),'
           'uom:rim_common_masters!uom_id(description)',
       'order':         'serial_no.asc',
@@ -167,6 +169,7 @@ class StockTransferRemoteDs {
     required String clientId,
     required String companyId,
     String? search,
+    ProductLookup? lookup,
   }) async {
     final params = <String, dynamic>{
       'client_id':  'eq.$clientId',
@@ -178,6 +181,7 @@ class StockTransferRemoteDs {
       'order':      'product_code.asc',
       'limit':      '500',
     };
+    if (lookup != null) return lookupProducts(_dio, params, lookup, search);
     if (search != null && search.isNotEmpty) {
       // Matches the product's own base barcode too, not just code/name —
       // see project_barcode_feature_rework_2026_10_16 point 1.

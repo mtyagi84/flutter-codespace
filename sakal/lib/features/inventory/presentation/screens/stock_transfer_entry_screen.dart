@@ -16,7 +16,6 @@ import '../../../../core/theme/theme_presets.dart';
 import '../../../../core/utils/app_logger.dart';
 import '../../../../core/utils/barcode_scan_field_controller.dart';
 import '../../../../core/utils/app_number_format.dart';
-import '../../../../core/utils/local_id.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
 import '../../../../core/widgets/offline_banner.dart';
@@ -25,11 +24,16 @@ import '../../../../core/widgets/sakal_autocomplete.dart';
 import '../../../../core/widgets/sakal_field_card.dart';
 import '../../../../core/widgets/sakal_field_row.dart';
 import '../../../../core/widgets/sakal_header_action_button.dart';
-import '../../../../core/widgets/sakal_line_item_card.dart';
+import '../../../../core/utils/product_lookup.dart';
+import '../../../../core/widgets/mobile_document_picker.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
+import '../../../../core/widgets/mobile_product_picker.dart';
 import '../../../../core/widgets/sakal_scrollable_table.dart';
 import '../../../../core/widgets/sakal_table_header_bar.dart';
 import '../../domain/repositories/stock_transfer_repository.dart';
 import '../providers/stock_transfer_providers.dart';
+
+part 'stock_transfer_phone.dart';
 
 class _TransferBatchCandidate {
   final String batchNo;
@@ -55,8 +59,8 @@ class _TransferLineRow {
   String? uomId;
   String? uomLabel;
   double  uomConversionFactor;
-  final double requestRemainingQty; // 0 for DIRECT lines — no ceiling
-  final String trackingType;
+  double requestRemainingQty; // 0 for DIRECT lines — no ceiling
+  String trackingType;
   final TextEditingController qtyPackCtrl;
   final TextEditingController qtyLooseCtrl;
   final TextEditingController salesPriceCtrl = TextEditingController();
@@ -70,6 +74,8 @@ class _TransferLineRow {
   List<_TransferBatchCandidate>  batchCandidates  = [];
   List<_TransferSerialCandidate> serialCandidates = [];
   bool candidatesLoaded = false;
+  bool candidatesFailed = false;
+  int? savedLineSerial;
 
   _TransferLineRow({
     this.sourceRequestLineSerial,
@@ -132,6 +138,11 @@ class _StockTransferEntryScreenState extends ConsumerState<StockTransferEntryScr
   @override String get screenName => RouteNames.stockTransfers;
 
   @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
+  }
+
+  @override
   ScreenHeaderInfo buildScreenHeader() {
     final badgeColor = _status == 'APPROVED' ? AppColors.positive : _status == 'CLOSED' ? AppColors.textSecondary : AppColors.secondary;
     final isOffline = ref.read(sessionProvider)?.offlineMode ?? false;
@@ -139,8 +150,13 @@ class _StockTransferEntryScreenState extends ConsumerState<StockTransferEntryScr
     final canApproveNow = !isOffline && _status == 'DRAFT' && canApprove && !_isNew;
     final showDesktopActions = !Responsive.isMobile(context);
     return ScreenHeaderInfo(
-      title: _transferNo != null ? 'Stock Transfer · $_transferNo' : 'New Stock Transfer',
-      subtitle: _status == 'DRAFT' ? (_transferNo != null ? 'Draft' : 'Unsaved draft') : null,
+      title: showDesktopActions
+          ? (_transferNo != null ? 'Stock Transfer · $_transferNo' : 'New Stock Transfer')
+          : (_transferNo ?? 'New stock transfer'),
+      subtitle: !showDesktopActions && !_isNew
+          ? (_status == 'DRAFT' ? 'Stock transfer · Draft' : 'Stock transfer')
+          : _status == 'DRAFT' ? (_transferNo != null ? 'Draft' : 'Unsaved draft') : null,
+      mobileBackgroundColor: pine,
       badgeText: _status != 'DRAFT' ? _status : null,
       badgeColor: _status != 'DRAFT' ? badgeColor : null,
       trailingBadge: _transferNo != null ? PendingSyncBadge(documentType: 'STOCK_TRANSFER', documentId: _transferNo!) : null,
@@ -150,7 +166,7 @@ class _StockTransferEntryScreenState extends ConsumerState<StockTransferEntryScr
               if (canApproveNow) SakalHeaderActionButton(label: 'Approve', icon: Icons.check_circle_outline, kind: SakalActionKind.approve, loading: _approving, onPressed: _approving ? null : _approveTransfer),
               if (_transferNo != null) SakalHeaderActionButton(label: 'Print', icon: Icons.print_outlined, kind: SakalActionKind.neutral, loading: _printing, onPressed: _printing ? null : _printTransfer),
             ]
-          : (_transferNo != null ? [_buildPrintButton()] : const []),
+          : const [],
     );
   }
 
@@ -190,6 +206,13 @@ class _StockTransferEntryScreenState extends ConsumerState<StockTransferEntryScr
   bool    _saving = false;
   bool    _approving = false;
   bool    _printing = false;
+  bool _selecting = false;
+  bool _alertOpen = false;
+  bool _dirty = false;
+  void _updatePhone(VoidCallback update) => setState(update);
+  int _priceRevision = 0;
+  bool get _busy => _saving || _approving || _selecting;
+  bool get _editable => _status == 'DRAFT' && (_isNew ? canAdd : canEdit);
 
   List<Map<String, dynamic>> _postedVouchers = [];
   final Map<String, List<Map<String, dynamic>>> _voucherLines = {};
@@ -225,6 +248,10 @@ class _StockTransferEntryScreenState extends ConsumerState<StockTransferEntryScr
     final session = ref.read(sessionProvider)!;
     setState(() { _loading = true; _error = null; });
     try {
+      for (final row in _lines) { row.dispose(); }
+      for (final charge in _charges) { charge.dispose(); }
+      _lines.clear();
+      _charges.clear();
       _fromLocationId = session.locationId;
       final results = await Future.wait([
         _ds.getLocations(clientId: session.clientId, companyId: session.companyId),
@@ -232,17 +259,26 @@ class _StockTransferEntryScreenState extends ConsumerState<StockTransferEntryScr
         _ds.getAdditionalCharges(clientId: session.clientId, companyId: session.companyId),
         _ds.getUsersForAutocomplete(clientId: session.clientId, companyId: session.companyId),
       ]);
+      if (!mounted) return;
       _locations           = results[0] as List<Map<String, dynamic>>;
       _fromLocations       = onlyAccessibleLocations(_locations, await ref.read(accessibleLocationsProvider.future));
       _interLocationModel  = results[1] as String;
       _additionalCharges   = results[2] as List<Map<String, dynamic>>;
       _users               = results[3] as List<Map<String, dynamic>>;
 
-      if (widget.editTransferNo != null) {
+      if (!mounted) return;
+      final phone = Responsive.isMobile(context);
+      if (phone && widget.editTransferNo == null && !_fromLocations.any((l) => l['id'] == _fromLocationId)) {
+        _fromLocationId = null;
+      }
+      final existing = widget.editTransferNo ?? _transferNo;
+      if (existing != null) {
         final header = await _ds.getHeader(
           clientId: session.clientId, companyId: session.companyId,
-          transferNo: widget.editTransferNo!, transferDate: widget.editTransferDate,
+          transferNo: existing, transferDate: widget.editTransferDate ?? (_transferNo == null ? null : _fmtDate(_transferDate)),
         );
+        if (!mounted) return;
+        if (phone && header == null) throw StateError('Transfer unavailable');
         if (header != null) {
           _transferNo        = header['transfer_no'] as String;
           _transferDate       = DateTime.parse(header['transfer_date'] as String);
@@ -260,6 +296,7 @@ class _StockTransferEntryScreenState extends ConsumerState<StockTransferEntryScr
             clientId: session.clientId, companyId: session.companyId,
             transferNo: _transferNo!, transferDate: _fmtDate(_transferDate),
           );
+          if (!mounted) return;
           final newRows = <_TransferLineRow>[];
           for (final sl in savedLines) {
             final product = sl['product'] as Map<String, dynamic>?;
@@ -274,6 +311,8 @@ class _StockTransferEntryScreenState extends ConsumerState<StockTransferEntryScr
               trackingType: product?['tracking_type'] as String? ?? 'NONE',
               initialQtyPack: (sl['qty_pack'] as num? ?? 0).toDouble(),
             );
+            row.matchedBarcode = sl['barcode'] as String?;
+            row.savedLineSerial = (sl['serial_no'] as num?)?.toInt() ?? newRows.length + 1;
             _wireBarcodeScan(row);
             row.qtyLooseCtrl.text = (sl['qty_loose'] as num? ?? 0).toString();
             row.remarksCtrl.text = sl['remarks'] as String? ?? '';
@@ -287,6 +326,7 @@ class _StockTransferEntryScreenState extends ConsumerState<StockTransferEntryScr
             clientId: session.clientId, companyId: session.companyId,
             transferNo: _transferNo!, transferDate: _fmtDate(_transferDate),
           );
+          if (!mounted) return;
           for (final sc in savedCharges) {
             _charges.add(_TransferChargeRow(
               chargeId: sc['charge_id'] as String, chargeName: sc['charge_name'] as String,
@@ -295,8 +335,14 @@ class _StockTransferEntryScreenState extends ConsumerState<StockTransferEntryScr
             ));
           }
 
+          if (phone && _requestLocked && _status == 'DRAFT' && _sourceRequestDate != null && !session.offlineMode) {
+            await _restoreRequestLimits();
+          }
+          if (!mounted) return;
           for (final row in newRows) {
-            if (row.isBatchTracked || row.isSerialTracked) unawaited(_loadExistingCandidates(row, newRows.indexOf(row) + 1));
+            if (row.isBatchTracked || row.isSerialTracked) {
+              unawaited(_loadExistingCandidates(row, row.savedLineSerial!));
+            }
           }
           unawaited(_refreshCostPrices());
         }
@@ -306,10 +352,10 @@ class _StockTransferEntryScreenState extends ConsumerState<StockTransferEntryScr
         unawaited(_loadFulfillableRequests());
       }
 
-      if (mounted) setState(() => _loading = false);
-      if (_status == 'APPROVED') unawaited(_loadPostedVouchers());
+      if (mounted) setState(() { _loading = false; _dirty = false; });
+      if (mounted && _status == 'APPROVED') unawaited(_loadPostedVouchers());
     } catch (e) {
-      if (mounted) setState(() { _loading = false; _error = 'Could not load: $e'; });
+      if (mounted) setState(() { _loading = false; _error = ErrorPresenter.format(e, action: 'load this stock transfer'); });
     }
   }
 
@@ -338,7 +384,7 @@ class _StockTransferEntryScreenState extends ConsumerState<StockTransferEntryScr
             manufacturingDate: s['manufacturing_date'] as String?, availableBalance: 0));
           candidates[key]!.qtyCtrl.text = (s['base_qty'] as num? ?? 0).toString();
         }
-        if (mounted) setState(() { row.batchCandidates = candidates.values.toList(); row.candidatesLoaded = true; });
+        if (mounted && _lines.contains(row) && row.savedLineSerial == lineSerial) setState(() { row.batchCandidates = candidates.values.toList(); row.candidatesLoaded = true; });
       } else if (row.isSerialTracked) {
         final saved = await _ds.getTransferLineSerials(
           clientId: session.clientId, companyId: session.companyId,
@@ -356,11 +402,13 @@ class _StockTransferEntryScreenState extends ConsumerState<StockTransferEntryScr
           candidates.putIfAbsent(s, () => _TransferSerialCandidate(serialNo: s));
           candidates[s]!.selected = true;
         }
-        if (mounted) setState(() { row.serialCandidates = candidates.values.toList(); row.candidatesLoaded = true; });
+        if (mounted && _lines.contains(row) && row.savedLineSerial == lineSerial) setState(() { row.serialCandidates = candidates.values.toList(); row.candidatesLoaded = true; });
       }
     } catch (e, st) {
       AppLogger.error('StockTransferLoadExistingCandidates', e, st);
-      if (mounted) _showSnack(ErrorPresenter.format(e, action: 'load batch/serial data for "${row.productDisplay}"'), color: AppColors.negative);
+      if (!mounted || !_lines.contains(row) || row.savedLineSerial != lineSerial) return;
+      setState(() => row.candidatesFailed = true);
+      _showSnack(ErrorPresenter.format(e, action: 'load batch/serial data for "${row.productDisplay}"'), color: AppColors.negative);
     }
   }
 
@@ -384,13 +432,15 @@ class _StockTransferEntryScreenState extends ConsumerState<StockTransferEntryScr
 
   Future<void> _loadFulfillableRequests() async {
     final session = ref.read(sessionProvider)!;
+    final from = _fromLocationId;
+    if (from == null) return;
     setState(() => _loadingRequests = true);
     try {
       final rows = await _ds.getFulfillableRequests(clientId: session.clientId, companyId: session.companyId, fromLocationId: _fromLocationId!);
-      if (mounted) setState(() { _fulfillableRequests = rows; _loadingRequests = false; });
+      if (mounted && _mode == 'AGAINST_REQUEST' && from == _fromLocationId) setState(() { _fulfillableRequests = rows; _loadingRequests = false; });
     } catch (e, st) {
       AppLogger.error('StockTransferLoadFulfillableRequests', e, st);
-      if (mounted) { setState(() => _loadingRequests = false); _showSnack(ErrorPresenter.format(e, action: 'load fulfillable requests'), color: AppColors.negative); }
+      if (mounted && _mode == 'AGAINST_REQUEST' && from == _fromLocationId) { setState(() => _loadingRequests = false); _showSnack(ErrorPresenter.format(e, action: 'load fulfillable requests'), color: AppColors.negative); }
     }
   }
 
@@ -398,6 +448,7 @@ class _StockTransferEntryScreenState extends ConsumerState<StockTransferEntryScr
     if (mode == _mode) return;
     setState(() {
       _mode = mode;
+      _loadingRequests = false;
       _sourceRequestNo = null; _sourceRequestDate = null;
       for (final l in _lines) { l.dispose(); }
       _lines.clear();
@@ -408,6 +459,7 @@ class _StockTransferEntryScreenState extends ConsumerState<StockTransferEntryScr
   Future<void> _onFromLocationChanged(String? locId) async {
     setState(() {
       _fromLocationId = locId;
+      _loadingRequests = false;
       _sourceRequestNo = null; _sourceRequestDate = null;
       for (final l in _lines) { l.dispose(); }
       _lines.clear();
@@ -418,11 +470,18 @@ class _StockTransferEntryScreenState extends ConsumerState<StockTransferEntryScr
 
   Future<void> _selectRequest(Map<String, dynamic> req) async {
     final session = ref.read(sessionProvider)!;
+    final from = _fromLocationId;
     final reqNo   = req['request_no'] as String;
     final reqDate = req['request_date'] as String;
     try {
       final reqLines = await _ds.getRequestLines(clientId: session.clientId, companyId: session.companyId, requestNo: reqNo, requestDate: reqDate);
-      if (!mounted) return;
+      if (!mounted || _mode != 'AGAINST_REQUEST' || from != _fromLocationId) return;
+      final touch = Responsive.isMobile(context);
+      if (touch && !reqLines.any((l) => (l['base_qty'] as num? ?? 0) > (l['transferred_qty'] as num? ?? 0))) {
+        _showSnack('This request has no remaining quantities. Choose another request.', color: AppColors.negative);
+        unawaited(_loadFulfillableRequests());
+        return;
+      }
       for (final l in _lines) { l.dispose(); }
       _lines.clear();
       final newRows = <_TransferLineRow>[];
@@ -446,6 +505,14 @@ class _StockTransferEntryScreenState extends ConsumerState<StockTransferEntryScr
             trackingType: product?['tracking_type'] as String? ?? 'NONE',
             initialQtyPack: remaining,
           )..matchedBarcode = rl['barcode'] as String?;
+          if (touch && row.uomConversionFactor > 1) {
+            // Request ceilings are in base units. Do not treat them as packs.
+            final packs = (remaining / row.uomConversionFactor).floor();
+            row.qtyPackCtrl.text = packs.toString();
+            if (session.qtyEntryMode != 'PACK_ONLY') {
+              row.qtyLooseCtrl.text = (remaining - packs * row.uomConversionFactor).toString();
+            }
+          }
           _wireBarcodeScan(row);
           _lines.add(row);
           newRows.add(row);
@@ -479,7 +546,7 @@ class _StockTransferEntryScreenState extends ConsumerState<StockTransferEntryScr
   });
 
   void _removeLine(_TransferLineRow row) {
-    setState(() { _lines.remove(row); row.dispose(); });
+    setState(() { _lines.remove(row); row.dispose(); _recalculateChargeApportionment(); });
     unawaited(_refreshCostPrices());
   }
 
@@ -494,10 +561,21 @@ class _StockTransferEntryScreenState extends ConsumerState<StockTransferEntryScr
     }
     setState(() {
       row.productId = productId;
+      row.savedLineSerial = null;
+      row.trackingType = product['tracking_type'] as String? ?? 'NONE';
+      row.matchedBarcode = product['matched_barcode'] as String?;
+      row.uomConversionFactor = (product['matched_uom_conversion_factor'] as num? ?? 1).toDouble();
+      row.candidatesLoaded = false;
+      row.candidatesFailed = false;
+      for (final b in row.batchCandidates) { b.dispose(); }
+      row.batchCandidates = [];
+      row.serialCandidates = [];
+      row.costPriceHint = 0;
       row.productDisplay = '[${product['product_code']}] ${product['product_name']}';
-      row.uomId = product['base_uom_id'] as String?;
+      row.uomId = (product['matched_uom_id'] ?? product['base_uom_id']) as String?;
       final uom = product['uom'] as Map<String, dynamic>?;
-      row.uomLabel = uom?['description'] as String?;
+      row.uomLabel = (product['matched_uom_label'] ?? uom?['description']) as String?;
+      _recalculateChargeApportionment();
     });
     if (row.isBatchTracked || row.isSerialTracked) unawaited(_loadCandidatesForNewLine(row));
     unawaited(_refreshCostPrices());
@@ -532,29 +610,33 @@ class _StockTransferEntryScreenState extends ConsumerState<StockTransferEntryScr
   Future<void> _loadCandidatesForNewLine(_TransferLineRow row) async {
     final session = ref.read(sessionProvider)!;
     if (_fromLocationId == null || row.productId == null) return;
+    final selected = row.productId;
     try {
       if (row.isBatchTracked) {
         final rows = await _ds.getAvailableBatches(clientId: session.clientId, companyId: session.companyId, locationId: _fromLocationId!, productId: row.productId!);
         final candidates = rows.map((b) => _TransferBatchCandidate(batchNo: b['batch_no'] as String, expiryDate: b['expiry_date'] as String?, manufacturingDate: b['manufacturing_date'] as String?, availableBalance: b['balance'] as num? ?? 0)).toList();
-        if (mounted) setState(() { row.batchCandidates = candidates; row.candidatesLoaded = true; });
+        if (mounted && _lines.contains(row) && selected == row.productId) setState(() { row.batchCandidates = candidates; row.candidatesLoaded = true; });
       } else if (row.isSerialTracked) {
         final rows = await _ds.getAvailableSerials(clientId: session.clientId, companyId: session.companyId, locationId: _fromLocationId!, productId: row.productId!);
         final candidates = rows.map((s) => _TransferSerialCandidate(serialNo: s['serial_no'] as String)).toList();
-        if (mounted) setState(() { row.serialCandidates = candidates; row.candidatesLoaded = true; });
+        if (mounted && _lines.contains(row) && selected == row.productId) setState(() { row.serialCandidates = candidates; row.candidatesLoaded = true; });
       }
     } catch (e, st) {
       AppLogger.error('StockTransferLoadCandidatesForNewLine', e, st);
-      if (mounted) _showSnack(ErrorPresenter.format(e, action: 'load batch/serial data for "${row.productDisplay}"'), color: AppColors.negative);
+      if (!mounted || !_lines.contains(row) || selected != row.productId) return;
+      setState(() => row.candidatesFailed = true);
+      _showSnack(ErrorPresenter.format(e, action: 'load batch/serial data for "${row.productDisplay}"'), color: AppColors.negative);
     }
   }
 
   Future<void> _refreshCostPrices() async {
     final session = ref.read(sessionProvider)!;
+    final revision = ++_priceRevision;
     final ids = _lines.map((l) => l.productId).whereType<String>().toSet().toList();
     if (ids.isEmpty || _fromLocationId == null) return;
     try {
       final prices = await _ds.getCostPrices(clientId: session.clientId, companyId: session.companyId, locationId: _fromLocationId!, productIds: ids);
-      if (!mounted) return;
+      if (!mounted || revision != _priceRevision) return;
       setState(() {
         for (final l in _lines) { if (l.productId != null) l.costPriceHint = prices[l.productId] ?? 0; }
         _recalculateChargeApportionment();
@@ -623,6 +705,8 @@ class _StockTransferEntryScreenState extends ConsumerState<StockTransferEntryScr
   }
 
   Future<bool> _saveDraft() async {
+    if (_busy) return false;
+    if (Responsive.isMobile(context) && !_canSubmitPhone()) return false;
     if (_fromLocationId == null || _toLocationId == null) { _showSnack('Select both From Location and To Location.', color: AppColors.negative); return false; }
     if (_fromLocationId == _toLocationId) { _showSnack('From Location and To Location cannot be the same.', color: AppColors.negative); return false; }
     final transferLines = _lines.where((l) => l.baseQty > 0).toList();
@@ -693,49 +777,53 @@ class _StockTransferEntryScreenState extends ConsumerState<StockTransferEntryScr
       }).toList();
 
       if (session.offlineMode) {
-        final localId = generateLocalId();
-        await ref.read(syncEngineProvider).enqueue(
+        final repository = _ds;
+        final localId = await ref.read(syncEngineProvider).queueDraft(
           documentType: 'STOCK_TRANSFER',
-          documentId:   localId,
-          endpoint:     '/rpc/fn_save_stock_transfer',
-          payload:      {'p_header': header, 'p_lines': lines, 'p_batches': batches, 'p_serials': serials, 'p_charges': charges, 'p_user_id': session.userId},
+          numberField: 'transfer_no',
+          endpoint: '/rpc/fn_save_stock_transfer',
+          payload: {'p_header': header, 'p_lines': lines, 'p_batches': batches, 'p_serials': serials, 'p_charges': charges, 'p_user_id': session.userId},
+          cache: (id) => repository.cacheTransferLocally(
+            effectiveTransferNo: id, header: header, lines: lines, batches: batches, serials: serials, charges: charges,
+          ),
         );
-        await _ds.cacheTransferLocally(effectiveTransferNo: localId, header: header, lines: lines, batches: batches, serials: serials, charges: charges);
         if (mounted) {
-          setState(() { _transferNo = localId; _saving = false; });
+          setState(() { _transferNo = localId; _saving = false; _dirty = false; });
           _showSnack('Saved offline — will sync when online.', color: AppColors.secondary);
           return true;
         }
       } else {
-        final transferNo = await _ds.save(header: header, lines: lines, batches: batches, serials: serials, charges: charges, userId: session.userId);
-        unawaited(_ds.cacheTransferLocally(effectiveTransferNo: transferNo, header: header, lines: lines, batches: batches, serials: serials, charges: charges));
+        final repository = _ds;
+        final transferNo = await repository.save(header: header, lines: lines, batches: batches, serials: serials, charges: charges, userId: session.userId);
+        unawaited(repository.cacheTransferLocally(effectiveTransferNo: transferNo, header: header, lines: lines, batches: batches, serials: serials, charges: charges));
         if (mounted) {
-          setState(() { _transferNo = transferNo; _saving = false; });
+          setState(() { _transferNo = transferNo; _saving = false; _dirty = false; });
           _showSnack('Stock Transfer $transferNo saved.', color: AppColors.positive);
         }
       }
       return true;
     } on DioException catch (e) {
-      setState(() { _saving = false; _actionError = e.response?.data?['message'] ?? _serverError(e); });
+      if (mounted) setState(() { _saving = false; _actionError = _serverError(e); });
       return false;
     } catch (e) {
-      setState(() { _saving = false; _actionError = 'Unexpected error: $e'; });
+      if (mounted) setState(() { _saving = false; _actionError = ErrorPresenter.format(e, action: 'save this transfer'); });
       return false;
     }
   }
 
   Future<void> _approveTransfer() async {
-    if (_transferNo == null) {
-      final saved = await _saveDraft();
-      if (!saved) return;
+    if (_transferNo == null || !canApprove || _busy || _status != 'DRAFT' ||
+        ref.read(sessionProvider)?.offlineMode != false) {
+      return;
     }
-    if (!mounted) return;
     if (_transferDate.isAfter(DateTime.now())) {
       _showSnack('Transfer date cannot be in the future.', color: AppColors.negative);
       return;
     }
 
-    final confirmed = await showDialog<bool>(
+    final confirmation = Responsive.isMobile(context)
+        ? _confirmApproval()
+        : showDialog<bool>(
       context: context,
       builder: (_) => AlertDialog(
         title: const Text('Approve Stock Transfer'),
@@ -750,7 +838,11 @@ class _StockTransferEntryScreenState extends ConsumerState<StockTransferEntryScr
         ],
       ),
     );
-    if (confirmed != true) return;
+    final confirmed = await confirmation;
+    if (!mounted || confirmed != true || !canApprove || _status != 'DRAFT' ||
+        ref.read(sessionProvider)?.offlineMode != false || _busy) {
+      return;
+    }
 
     final session = ref.read(sessionProvider)!;
     setState(() { _approving = true; _actionError = null; });
@@ -765,9 +857,9 @@ class _StockTransferEntryScreenState extends ConsumerState<StockTransferEntryScr
         await _init();
       }
     } on DioException catch (e) {
-      setState(() { _actionError = e.response?.data?['message'] ?? _serverError(e); });
+      if (mounted) setState(() { _actionError = _serverError(e); });
     } catch (e) {
-      setState(() { _actionError = 'Unexpected error: $e'; });
+      if (mounted) setState(() { _actionError = ErrorPresenter.format(e, action: 'approve this transfer'); });
     } finally {
       if (mounted) setState(() => _approving = false);
     }
@@ -780,15 +872,14 @@ class _StockTransferEntryScreenState extends ConsumerState<StockTransferEntryScr
   }
 
   String _locationLabel(String? id) =>
-      _locations.firstWhere((l) => l['id'] == id, orElse: () => const {})['location_name'] as String? ?? '';
+      _locations.where((l) => l['id'] == id).firstOrNull?['location_name'] as String? ?? '';
 
   // _users is loaded once in _init (getUsersForAutocomplete, id+full_name)
   // — reused here rather than a fresh query, same as every other
   // UUID->name resolution already done on this screen.
   String? _resolveUserName(String? userId) {
     if (userId == null) return null;
-    final match = _users.firstWhere((u) => u['id'] == userId, orElse: () => const {});
-    return match['full_name'] as String?;
+    return _users.where((u) => u['id'] == userId).firstOrNull?['full_name'] as String?;
   }
 
   Map<String, dynamic> _buildPrintDocument(Map<String, dynamic> company) => {
@@ -850,8 +941,8 @@ class _StockTransferEntryScreenState extends ConsumerState<StockTransferEntryScr
       icon: _printing
           ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
           : const Icon(Icons.print_outlined),
-      color: AppColors.primary,
-      onPressed: _printing ? null : _printTransfer,
+      color: green,
+      onPressed: _printing || _busy ? null : _printTransfer,
     ),
   );
 
@@ -865,7 +956,21 @@ class _StockTransferEntryScreenState extends ConsumerState<StockTransferEntryScr
 
   void _showSnack(String msg, {Color? color}) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg), backgroundColor: color));
+    if (color == AppColors.negative && Responsive.isMobile(context)) {
+      unawaited(_problem(msg));
+      return;
+    }
+    final phone = Responsive.isMobile(context);
+    final messenger = ScaffoldMessenger.of(context);
+    if (phone) messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(SnackBar(
+      content: Text(msg),
+      backgroundColor: phone ? pine : color,
+      behavior: phone ? SnackBarBehavior.floating : null,
+      margin: phone ? const EdgeInsets.fromLTRB(
+        DocumentUi.edge, DocumentUi.sm, DocumentUi.edge, DocumentUi.reviewHeight,
+      ) : null,
+    ));
   }
 
   Future<void> _pickDate(DateTime? current, ValueChanged<DateTime> onPicked) async {
@@ -890,18 +995,15 @@ class _StockTransferEntryScreenState extends ConsumerState<StockTransferEntryScr
     // multi-button Save/Approve row stays here as body content.
     refreshScreenHeader();
 
+    if (isMobile) {
+      return _TransferPhone(page: this, save: canSave,
+        approve: showApprove, loose: showLooseQty, barcode: showBarcode);
+    }
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (isOffline) const OfflineBanner(),
-        if (isMobile && (canSave || showApprove))
-          Padding(
-            padding: const EdgeInsets.fromLTRB(24, 20, 24, 4),
-            child: Align(
-              alignment: Alignment.centerRight,
-              child: _buildActionButtons(canSave: canSave, canApprove: showApprove),
-            ),
-          ),
         const Divider(height: 20),
         Expanded(
           child: _loading
@@ -930,19 +1032,6 @@ class _StockTransferEntryScreenState extends ConsumerState<StockTransferEntryScr
       ],
     );
   }
-
-  Widget _buildActionButtons({required bool canSave, required bool canApprove}) => Row(mainAxisSize: MainAxisSize.min, children: [
-    if (canSave) FilledButton(
-      onPressed: _saving ? null : _saveDraft,
-      child: _saving ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)) : const Text('Save Draft'),
-    ),
-    if (canSave && canApprove) const SizedBox(width: 12),
-    if (canApprove) FilledButton(
-      onPressed: _approving ? null : _approveTransfer,
-      style: FilledButton.styleFrom(backgroundColor: AppColors.secondary),
-      child: _approving ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)) : const Text('Approve'),
-    ),
-  ]);
 
   Widget _errorBanner(String msg, {VoidCallback? onRetry}) => Container(
     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
@@ -1209,28 +1298,6 @@ class _StockTransferEntryScreenState extends ConsumerState<StockTransferEntryScr
     final costField   = SakalFieldCard.readOnly(label: 'Cost', value: AppNumberFormat.amount(row.costPriceHint.toDouble(), numberFormat), numeric: true, showLabel: isMobile);
     final chargeField = SakalFieldCard.readOnly(label: '+ Charges', value: AppNumberFormat.amount(row.chargeAmount, numberFormat), numeric: true, showLabel: isMobile);
     final batchSerialBody = (row.isBatchTracked || row.isSerialTracked) ? _buildBatchSerialEditor(row, locked) : null;
-
-    if (isMobile) {
-      return SakalLineItemCard(
-        title: row.productDisplay.isEmpty ? 'Line' : row.productDisplay,
-        subtitle: _mode == 'AGAINST_REQUEST'
-            ? 'Remaining ${row.requestRemainingQty.toStringAsFixed(2)}${row.uomLabel != null ? ' ${row.uomLabel}' : ''}'
-            : null,
-        onDelete: (_mode == 'DIRECT' && !locked) ? () => _removeLine(row) : null,
-        fields: [
-          if (_mode == 'DIRECT') SizedBox(width: 240, child: productField),
-          if (_mode == 'DIRECT' && showBarcode) SizedBox(width: 140, child: barcodeField),
-          SizedBox(width: 70, child: unitField),
-          SizedBox(width: 100, child: qtyPackField),
-          if (showLooseQty) SizedBox(width: 100, child: qtyLooseField),
-          if (_isLikelyInterEntity) SizedBox(width: 100, child: salesPriceField),
-          SizedBox(width: 160, child: remarksField),
-          if (row.costPriceHint > 0) SizedBox(width: 100, child: costField),
-          if (row.chargeAmount > 0) SizedBox(width: 110, child: chargeField),
-        ],
-        body: batchSerialBody,
-      );
-    }
 
     // Desktop — a continuous row under _buildLinesHeader's dark bar, same
     // left-to-right column order/widths as that header (see the "Line-items

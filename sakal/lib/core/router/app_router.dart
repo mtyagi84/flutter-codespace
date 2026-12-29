@@ -307,7 +307,8 @@ final appRouter = GoRouter(
         final path = state.topRoute?.path ?? state.uri.path;
         final directory = path == RouteNames.dashboard || path == RouteNames.module || path == RouteNames.group;
         final document = path == RouteNames.salesInvoices || path == RouteNames.salesInvoiceEntry ||
-            path == RouteNames.goodsReceipt || path == RouteNames.grnEntry;
+            path == RouteNames.goodsReceipt || path == RouteNames.grnEntry ||
+            path == RouteNames.stockTransfers || path == RouteNames.stockTransferEntry;
         return TouchLayoutScope(
           enabled: directory || document,
           child: MobileDocumentTheme(

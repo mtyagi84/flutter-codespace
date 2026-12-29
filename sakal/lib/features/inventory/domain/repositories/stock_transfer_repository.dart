@@ -1,3 +1,4 @@
+import '../../../../core/utils/product_lookup.dart';
 import '../../data/models/stock_transfer_model.dart';
 
 abstract class StockTransferRepository {
@@ -58,6 +59,7 @@ abstract class StockTransferRepository {
     required String clientId,
     required String companyId,
     String? search,
+    ProductLookup? lookup,
   });
 
   Future<List<Map<String, dynamic>>> getAdditionalCharges({
