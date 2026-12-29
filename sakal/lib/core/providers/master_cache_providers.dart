@@ -20,6 +20,7 @@ Future<List<Map<String, dynamic>>> _cachedFetch({
   required Ref ref,
   required String cacheKey,
   required bool offlineMode,
+  bool replaceAll = false,
   required String clientId,
   required String companyId,
   required Future<List<Map<String, dynamic>>> Function() fetchRemote,
@@ -31,6 +32,12 @@ Future<List<Map<String, dynamic>>> _cachedFetch({
   final rows = await fetchRemote();
   if (!kIsWeb) {
     final local = GenericLookupLocalDs(ref.read(appDatabaseProvider));
+    if (replaceAll) {
+      await local.replaceLookups(
+        cacheKey: cacheKey, rows: rows, clientId: clientId, companyId: companyId,
+      );
+      return rows;
+    }
     unawaited(local.upsertLookups(
       cacheKey: cacheKey, rows: rows, idOf: (r) => r['id'] as String,
       clientId: clientId, companyId: companyId,
@@ -68,7 +75,8 @@ final accessibleLocationsProvider = FutureProvider<List<Map<String, dynamic>>>((
   final session = ref.watch(sessionProvider);
   if (session == null) return [];
   return _cachedFetch(
-    ref: ref, cacheKey: 'ACCESSIBLE_LOCATIONS', offlineMode: session.offlineMode,
+    ref: ref, cacheKey: 'ACCESSIBLE_LOCATIONS_${session.userId}',
+    offlineMode: session.offlineMode, replaceAll: true,
     clientId: session.clientId, companyId: session.companyId,
     fetchRemote: () async {
       final res = await DioClient.instance.get('/v_user_accessible_locations', queryParameters: {
@@ -91,9 +99,29 @@ List<Map<String, dynamic>> onlyAccessibleLocations(
   return all.where((l) => allowed.contains(l['id'])).toList();
 }
 
+// Native offline sessions have no PostgREST connection. Use one company
+// snapshot for all three currencies and never guess a missing base currency.
+final _offlineCurrencyConfig = FutureProvider<Map<String, dynamic>>((ref) async {
+  final session = ref.watch(sessionProvider)!;
+  final rows = await GenericLookupLocalDs(ref.watch(appDatabaseProvider)).getLookups(
+    cacheKey: 'COMPANY_CURRENCY_CONFIG',
+    clientId: session.clientId, companyId: session.companyId,
+  );
+  final row = rows.where((r) => r['id'] == session.companyId).firstOrNull;
+  if (row == null || (row['base_currency'] as String? ?? '').isEmpty ||
+      (row['local_currency'] as String? ?? '').isEmpty) {
+    throw StateError('Go online and sync Locations & Currencies before working offline.');
+  }
+  return row;
+});
+
 final baseCurrencyProvider = FutureProvider<String>((ref) async {
   final session = ref.watch(sessionProvider);
   if (session == null) return '';
+  if (session.offlineMode && !kIsWeb) {
+    final row = await ref.watch(_offlineCurrencyConfig.future);
+    return row['base_currency'] as String;
+  }
   final res = await DioClient.instance.get('/ric_companies', queryParameters: {
     'id':     'eq.${session.companyId}',
     'select': 'base_currency',
@@ -106,6 +134,10 @@ final baseCurrencyProvider = FutureProvider<String>((ref) async {
 final localCurrencyProvider = FutureProvider<String>((ref) async {
   final session = ref.watch(sessionProvider);
   if (session == null) return '';
+  if (session.offlineMode && !kIsWeb) {
+    final row = await ref.watch(_offlineCurrencyConfig.future);
+    return row['local_currency'] as String;
+  }
   final res = await DioClient.instance.get('/ric_companies', queryParameters: {
     'id':     'eq.${session.companyId}',
     'select': 'local_currency',
@@ -122,6 +154,10 @@ final localCurrencyProvider = FutureProvider<String>((ref) async {
 final cashSaleCurrencyProvider = FutureProvider<String>((ref) async {
   final session = ref.watch(sessionProvider);
   if (session == null) return '';
+  if (session.offlineMode && !kIsWeb) {
+    final row = await ref.watch(_offlineCurrencyConfig.future);
+    return row[row['cash_sale_currency'] == 'BASE' ? 'base_currency' : 'local_currency'] as String;
+  }
   final res = await DioClient.instance.get('/ric_companies', queryParameters: {
     'id':     'eq.${session.companyId}',
     'select': 'base_currency,local_currency,cash_sale_currency',

@@ -1,5 +1,6 @@
 import 'package:drift/drift.dart';
 import '../app_database.dart';
+import 'generic_lookup_local_ds.dart';
 
 /// Local datasource for [ProductUomCache] — per-product UOM/barcode
 /// variants and conversion factors (rim_product_uom).
@@ -23,7 +24,11 @@ class ProductUomLocalDs {
           ..where((t) => t.id.equals(productId)))
         .getSingleOrNull();
     final baseUomId = product?.baseUomId;
-    if (baseUomId == null) return [];
+    if (product == null || baseUomId == null) return [];
+    final unit = await GenericLookupLocalDs(_db).getLookupById(
+      cacheKey: 'COMMON_MASTERS_UNIT', id: baseUomId,
+      clientId: product.clientId, companyId: product.companyId,
+    );
     final uom = await (_db.select(_db.commonMastersCache)
           ..where((t) => t.id.equals(baseUomId)))
         .getSingleOrNull();
@@ -33,7 +38,7 @@ class ProductUomLocalDs {
         'conversion_factor': 1.0,
         'is_base_uom': true,
         'barcode': null,
-        'uom': {'description': uom?.description ?? ''},
+        'uom': {'description': unit?['description'] ?? uom?.description ?? product.baseUomName ?? ''},
       },
     ];
   }

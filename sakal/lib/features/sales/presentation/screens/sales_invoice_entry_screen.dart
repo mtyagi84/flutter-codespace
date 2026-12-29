@@ -556,6 +556,12 @@ class _SalesInvoiceEntryScreenState extends ConsumerState<SalesInvoiceEntryScree
       } else {
         _locationId = _quickSetup?['location_id'] as String? ?? session.locationId;
         _locationName = (_quickSetup?['location'] as Map<String, dynamic>?)?['location_name'] as String? ?? '';
+        if (session.offlineMode) {
+          final allowed = await ref.read(accessibleLocationsProvider.future);
+          if (_locationId == null || !allowed.any((l) => l['id'] == _locationId)) {
+            throw StateError('Sync Locations & Currencies and check your Quick Invoice location.');
+          }
+        }
         if (_saleType == 'CASH') await _applyCashCustomer(ds);
         _addLine();
         if (mounted) setState(() => _loading = false);
@@ -620,7 +626,7 @@ class _SalesInvoiceEntryScreenState extends ConsumerState<SalesInvoiceEntryScree
       ccyCode = currency?['currency_id'] as String? ?? baseCcy;
     }
     final currencies = await ref.read(currenciesProvider.future);
-    if (currencies.isEmpty) {
+    if (currencies.isEmpty || (session.offlineMode && !currencies.any((c) => c['currency_id'] == ccyCode))) {
       // No currency master data cached (e.g. offline and this module was
       // never synced) — bail out instead of crashing on currencies.first.
       // _saveAndApprove already blocks Save with a clear "Select a
@@ -640,7 +646,7 @@ class _SalesInvoiceEntryScreenState extends ConsumerState<SalesInvoiceEntryScree
         companyId: session.companyId, locationId: _locationId ?? '', fromCurrency: ccyCode,
         toCurrency: baseCcy, rateDate: _fmtDate(_invoiceDate),
       );
-      _rateToBaseCtrl.text = (r ?? 1).toString();
+      _rateToBaseCtrl.text = session.offlineMode && r == null ? '' : (r ?? 1).toString();
     }
     if (ccyCode == localCcy) {
       _rateToLocalCtrl.text = '1';
@@ -649,7 +655,7 @@ class _SalesInvoiceEntryScreenState extends ConsumerState<SalesInvoiceEntryScree
         companyId: session.companyId, locationId: _locationId ?? '', fromCurrency: ccyCode,
         toCurrency: localCcy, rateDate: _fmtDate(_invoiceDate),
       );
-      _rateToLocalCtrl.text = (r ?? 1).toString();
+      _rateToLocalCtrl.text = session.offlineMode && r == null ? '' : (r ?? 1).toString();
     }
   }
 
@@ -1679,6 +1685,14 @@ class _SalesInvoiceEntryScreenState extends ConsumerState<SalesInvoiceEntryScree
     if (_customerId == null) { _showSnack('Select a customer.', color: AppColors.negative); return false; }
     if (_invoiceCurrencyId == null) { _showSnack('Select a currency.', color: AppColors.negative); return false; }
     if (_locationId == null) { _showSnack('Select a location.', color: AppColors.negative); return false; }
+    final offline = ref.read(sessionProvider)!.offlineMode;
+    if (offline && [_rateToBaseCtrl, _rateToLocalCtrl].any((ctrl) {
+      final rate = double.tryParse(ctrl.text);
+      return rate == null || !rate.isFinite || rate <= 0;
+    })) {
+      _showSnack('Exchange rate unavailable. Go online and sync Locations & Currencies.', color: AppColors.negative);
+      return false;
+    }
     final validLines = _lines.where((l) => l.productId != null).toList();
     if (validLines.isEmpty) { _showSnack('Add at least one line with a product and quantity.', color: AppColors.negative); return false; }
 
@@ -1689,6 +1703,10 @@ class _SalesInvoiceEntryScreenState extends ConsumerState<SalesInvoiceEntryScree
         if (l.baseQty <= 0) { _showSnack('${l.productDisplay}: quantity must be greater than zero.', color: AppColors.negative); return false; }
         if ((double.tryParse(l.rateCtrl.text) ?? 0) < 0) {
           _showSnack('${l.productDisplay}: rate cannot be negative.', color: AppColors.negative);
+          return false;
+        }
+        if (offline && !l.priceResolved && !l.rateEditedByUser) {
+          _showSnack('No synced price for ${l.productDisplay}. Sync Products & Pricing and Locations & Currencies.', color: AppColors.negative);
           return false;
         }
         if (!l.priceResolved && !_canOverridePrice) {
@@ -1980,18 +1998,16 @@ class _SalesInvoiceEntryScreenState extends ConsumerState<SalesInvoiceEntryScree
       final bank = inv['bank'] as Map<String, dynamic>;
       if (session.offlineMode) {
         if (_isAgainstSource) throw StateError('Against-Quotation/Order invoices require an online connection.');
-        final localId = generateLocalId();
-        await ref.read(syncEngineProvider).enqueue(
-          documentType: 'SALES_INVOICE',
-          documentId: localId,
+        final localId = await ref.read(syncEngineProvider).queueDraft(
+          documentType: 'SALES_INVOICE', numberField: 'invoice_no',
           endpoint: '/rpc/fn_save_sales_invoice',
           // p_enforce_cost_check: false — no live database to check cost
           // history against on an offline device (see migration 121's
           // header comment). fn_approve_sales_invoice (migration 122) is
           // the real safety net once this DRAFT is reviewed online.
           payload: {'p_header': header, 'p_lines': lines, 'p_charges': charges, 'p_batches': batches, 'p_serials': serials, 'p_user_id': session.userId, 'p_enforce_cost_check': false},
+          cache: (id) => ds.cacheInvoiceLocally(effectiveInvoiceNo: id, header: header, lines: lines),
         );
-        await ds.cacheInvoiceLocally(effectiveInvoiceNo: localId, header: header, lines: lines);
         if (mounted) {
           setState(() { _invoiceNo = localId; _status = 'DRAFT'; _saving = false; });
           _showSnack('Saved offline as $localId — will sync when online, then wait for Pending Approvals to post.', color: AppColors.secondary);

@@ -1,3 +1,4 @@
+import '../../../../core/database/datasources/offline_pricing_local_ds.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/database/app_database.dart';
@@ -30,5 +31,8 @@ final salesInvoiceRepositoryProvider = Provider<SalesInvoiceRepository>((ref) {
     ref.watch(_salesInvoiceLocalDsProvider),
     isOffline,
     ref.watch(_posBatchSerialLocalDsProvider),
+    !kIsWeb && session != null && isOffline
+        ? OfflinePricingLocalDs(ref.watch(appDatabaseProvider), session)
+        : null,
   );
 });

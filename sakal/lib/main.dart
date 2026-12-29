@@ -2,6 +2,7 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:mobile_scanner/mobile_scanner.dart' show MobileScannerPlatform;
 import 'core/network/dio_client.dart';
 import 'core/providers/session_provider.dart';
 import 'core/router/app_router.dart';
@@ -18,6 +19,12 @@ void main() {
   // into AppLogger so a field-reported crash isn't a total black box.
   runZonedGuarded(() async {
     WidgetsFlutterBinding.ensureInitialized();
+    if (kIsWeb) {
+      // Load the fallback decoder only when scanning, from the app's base URL.
+      MobileScannerPlatform.instance.setBarcodeLibraryScriptUrl(
+        'vendor/zxing/reader.js',
+      );
+    }
 
     FlutterError.onError = (details) {
       AppLogger.error('Flutter', details.exception, details.stack);

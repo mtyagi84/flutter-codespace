@@ -1,3 +1,4 @@
+import '../../../../core/database/datasources/offline_pricing_local_ds.dart';
 import '../../../../core/utils/product_lookup.dart';
 import 'dart:async';
 import '../../../../core/database/datasources/pos_batch_serial_local_ds.dart';
@@ -7,12 +8,13 @@ import '../datasources/sales_invoice_local_ds.dart';
 import '../models/sales_invoice_header.dart';
 
 class SalesInvoiceRepositoryImpl implements SalesInvoiceRepository {
+  final OfflinePricingLocalDs? _pricing;
   final SalesInvoiceRemoteDs _remote;
   final SalesInvoiceLocalDs? _local; // null on Flutter Web (no Drift)
   final bool _isOffline;
   final PosBatchSerialLocalDs? _batchSerialLocal; // null on Flutter Web (no Drift)
 
-  SalesInvoiceRepositoryImpl(this._remote, this._local, this._isOffline, [this._batchSerialLocal]);
+  SalesInvoiceRepositoryImpl(this._remote, this._local, this._isOffline, [this._batchSerialLocal, this._pricing]);
 
   @override
   Future<List<SalesInvoiceHeader>> listInvoices({
@@ -240,11 +242,20 @@ class SalesInvoiceRepositoryImpl implements SalesInvoiceRepository {
     String? customerId,
     required String asOfDate,
     required String currencyCode,
-  }) => _remote.getActivePrice(
+  }) async {
+    if (_isOffline) {
+      return _pricing?.activePrice(
         clientId: clientId, companyId: companyId, locationId: locationId,
         productId: productId, uomId: uomId, customerId: customerId, asOfDate: asOfDate,
         currencyCode: currencyCode,
       );
+    }
+    return _remote.getActivePrice(
+        clientId: clientId, companyId: companyId, locationId: locationId,
+        productId: productId, uomId: uomId, customerId: customerId, asOfDate: asOfDate,
+        currencyCode: currencyCode,
+    );
+  }
 
   @override
   Future<Map<String, dynamic>?> getUserSalesControls({
@@ -517,10 +528,18 @@ class SalesInvoiceRepositoryImpl implements SalesInvoiceRepository {
     required String fromCurrency,
     required String toCurrency,
     required String rateDate,
-  }) => _remote.getExchangeRate(
+  }) async {
+    if (_isOffline) {
+      return _pricing?.rate(
         companyId: companyId, locationId: locationId,
         fromCurrency: fromCurrency, toCurrency: toCurrency, rateDate: rateDate,
       );
+    }
+    return _remote.getExchangeRate(
+        companyId: companyId, locationId: locationId,
+        fromCurrency: fromCurrency, toCurrency: toCurrency, rateDate: rateDate,
+    );
+  }
 
   @override
   Future<String> save({

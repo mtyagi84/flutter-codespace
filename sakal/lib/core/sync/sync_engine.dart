@@ -3,6 +3,7 @@ import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../database/app_database.dart';
+import '../utils/local_id.dart';
 import '../network/dio_client.dart';
 
 class SyncResult {
@@ -65,6 +66,49 @@ class SyncEngine {
               t.synced.equals(false)))
         .write(PendingSyncQueueCompanion(payload: Value(jsonEncode(payload))));
     return updated > 0;
+  }
+
+  /// The queue and the copy used by the offline list must commit together.
+  /// A second Save on the same pending draft replaces its payload. Preserve
+  /// the original RPC document number, never the temporary local identifier.
+  Future<String> queueDraft({
+    required String documentType,
+    required String numberField,
+    required String endpoint,
+    required Map<String, dynamic> payload,
+    required Future<void> Function(String localId) cache,
+  }) async {
+    final db = _db;
+    if (db == null) throw StateError('Offline drafts need a local database.');
+    final header = payload['p_header'] as Map<String, dynamic>;
+    final number = header[numberField] as String?;
+    final editing = number != null && RegExp(r'^LOCAL-[0-9]+-[a-z0-9]{6}(-[0-9]+)?$').hasMatch(number);
+    final id = editing ? number : generateLocalId();
+    return db.transaction(() async {
+      if (editing) {
+        final pending = await (db.select(db.pendingSyncQueue)
+          ..where((t) => t.documentId.equals(id) & t.documentType.equals(documentType)
+              & t.synced.equals(false))).getSingleOrNull();
+        if (pending == null || pending.endpoint != endpoint) {
+          throw StateError('Draft status changed. Reopen it before editing.');
+        }
+        final original = jsonDecode(pending.payload) as Map<String, dynamic>;
+        final saved = original['p_header'] as Map<String, dynamic>;
+        if (saved['client_id'] != header['client_id'] || saved['company_id'] != header['company_id'] ||
+            original['p_user_id'] != payload['p_user_id']) {
+          throw StateError('This pending draft belongs to another session.');
+        }
+        final replaced = await replacePending(
+          documentType: documentType, documentId: id,
+          payload: {...payload, 'p_header': {...header, numberField: saved[numberField]}},
+        );
+        if (!replaced) throw StateError('Draft is no longer pending.');
+      } else {
+        await enqueue(documentType: documentType, documentId: id, endpoint: endpoint, payload: payload);
+      }
+      await cache(id);
+      return id;
+    });
   }
 
   /// Reactive lookup for a single document — used by entry screens so the

@@ -1,5 +1,6 @@
 import 'package:drift/drift.dart';
 import '../app_database.dart';
+import 'generic_lookup_local_ds.dart';
 
 /// Local datasource for [AccountsCache]. Extracted from the inline Drift
 /// code that used to live directly in `accountsProvider`
@@ -20,7 +21,13 @@ class AccountsLocalDs {
           ..where((t) => t.companyId.equals(companyId))
           ..where((t) => t.isActive.equals(true)))
         .get();
-    return rows.map(_toPickerMap).toList();
+    final permissions = await GenericLookupLocalDs(_db).getLookups(
+      cacheKey: 'ACCOUNT_POSTING_FLAGS', clientId: clientId, companyId: companyId,
+    );
+    final allowed = {for (final r in permissions) if (r['posting_allowed'] == true) r['id']};
+    return [
+      for (final row in rows) {..._toPickerMap(row), 'posting_allowed': allowed.contains(row.id)},
+    ];
   }
 
   /// Full detail read for one account — backs Sales Invoice's
@@ -44,6 +51,21 @@ class AccountsLocalDs {
   }
 
   Future<void> upsertAccounts(List<Map<String, dynamic>> accounts, {required String clientId, required String companyId}) async {
+    // Both callers supply a full snapshot. Keep posting eligibility in the
+    // existing lookup table. Old caches without this flag fail closed.
+    await _db.transaction(() async {
+      await GenericLookupLocalDs(_db).replaceLookups(
+        cacheKey: 'ACCOUNT_POSTING_FLAGS', clientId: clientId, companyId: companyId,
+        rows: [
+          for (final a in accounts)
+            if (a['posting_allowed'] == true) {'id': a['id'], 'posting_allowed': true},
+        ],
+      );
+      await _writeAccounts(accounts, clientId, companyId);
+    });
+  }
+
+  Future<void> _writeAccounts(List<Map<String, dynamic>> accounts, String clientId, String companyId) async {
     final now = DateTime.now();
     await _db.batch((batch) {
       for (final a in accounts) {

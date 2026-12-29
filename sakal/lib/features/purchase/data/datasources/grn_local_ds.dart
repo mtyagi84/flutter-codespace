@@ -1,6 +1,9 @@
 import 'dart:convert';
 import 'package:drift/drift.dart' show Value, OrderingTerm;
 import '../../../../core/database/app_database.dart';
+import '../../../../core/database/datasources/product_picker_local_ds.dart';
+import '../../../../core/database/datasources/product_uom_local_ds.dart';
+import '../../../../core/utils/product_lookup.dart';
 import '../models/grn_charge_line_model.dart';
 import '../models/grn_line_model.dart';
 import '../models/grn_model.dart';
@@ -8,6 +11,26 @@ import '../models/grn_model.dart';
 class GrnLocalDs {
   final AppDatabase _db;
   GrnLocalDs(this._db);
+
+  Future<bool> hasCatalog(String clientId, String companyId) async {
+    final row = await (_db.select(_db.productsCache)
+      ..where((t) => t.clientId.equals(clientId))
+      ..where((t) => t.companyId.equals(companyId))
+      ..limit(1)).getSingleOrNull();
+    return row != null;
+  }
+
+  Future<List<ProductRow>> getProductsForPicker({
+    required String clientId,
+    required String companyId,
+    String? search,
+    ProductLookup? lookup,
+  }) => ProductPickerLocalDs(_db).search(
+    clientId: clientId, companyId: companyId, purchase: true, search: search, lookup: lookup,
+  );
+
+  Future<List<ProductRow>> getProductUoms(String productId) =>
+      ProductUomLocalDs(_db).getForProduct(productId);
 
   // ── Read ──────────────────────────────────────────────────────────────────
 

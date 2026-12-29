@@ -1,6 +1,7 @@
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import '../database/app_database.dart';
+import '../database/datasources/offline_pricing_local_ds.dart';
 import '../database/datasources/generic_lookup_local_ds.dart';
 import '../database/datasources/accounts_local_ds.dart';
 import '../database/datasources/pos_batch_serial_local_ds.dart';
@@ -78,6 +79,13 @@ Future<int> _syncProductsAndPricing(AppDatabase db, UserSession session) async {
   await TaxRatesLocalDs(db).upsert(rateRows);
   count += rateRows.length;
 
+  final locations = await _postingLocations(session);
+  final prices = await remote.getPricingRows(
+    clientId: session.clientId, companyId: session.companyId,
+    locations: locations.map((r) => r['id'] as String).toList(), prices: true,
+  );
+  await OfflinePricingLocalDs(db, session).replacePrices(prices);
+  count += prices.length;
   return count;
 }
 
@@ -110,6 +118,16 @@ Future<int> _syncCustomersSuppliers(AppDatabase db, UserSession session) async {
   return accounts.length;
 }
 
+Future<List<Map<String, dynamic>>> _postingLocations(UserSession session) async {
+  final allowed = await _dio.get('/v_user_accessible_locations', queryParameters: {
+    'client_id': 'eq.${session.clientId}',
+    'company_id': 'eq.${session.companyId}',
+    'select': 'id,location_name,location_short',
+    'order': 'location_name.asc',
+  });
+  return List<Map<String, dynamic>>.from(allowed.data as List);
+}
+
 Future<int> _syncLocationsAndCurrencies(AppDatabase db, UserSession session) async {
   final lookupDs = GenericLookupLocalDs(db);
   var count = 0;
@@ -130,33 +148,47 @@ Future<int> _syncLocationsAndCurrencies(AppDatabase db, UserSession session) asy
   );
   count += locations.length;
 
+  // The unfiltered LOCATIONS list also contains transfer destinations.
+  // Only the server's current grants may populate the posting picker.
+  final accessible = await _postingLocations(session);
+  await lookupDs.replaceLookups(
+    cacheKey: 'ACCESSIBLE_LOCATIONS_${session.userId}', rows: accessible,
+    clientId: session.clientId, companyId: session.companyId,
+  );
+  count += accessible.length;
+
   final ccyRes = await _dio.get('/rim_currencies', queryParameters: {
     'client_id': 'eq.${session.clientId}',
     'company_id': 'eq.${session.companyId}',
     'is_active': 'eq.true',
-    'select': 'id,currency_id,currency_name',
+    'select': 'id,currency_id,currency_name,rate_decimal_places',
     'order': 'currency_id.asc',
   });
   final currencies = List<Map<String, dynamic>>.from(ccyRes.data as List);
-  await lookupDs.upsertLookups(
-    cacheKey: 'CURRENCIES', rows: currencies, idOf: (r) => r['id'] as String,
-    labelOf: (r) => r['currency_id'] as String? ?? '',
-    clientId: session.clientId, companyId: session.companyId,
-  );
-  count += currencies.length;
-
   final coRes = await _dio.get('/ric_companies', queryParameters: {
-    'id': 'eq.${session.companyId}', 'select': 'id,base_currency,local_currency', 'limit': '1',
+    'id': 'eq.${session.companyId}', 'select': 'id,base_currency,local_currency,cash_sale_currency', 'limit': '1',
   });
   final coList = List<Map<String, dynamic>>.from(coRes.data as List);
-  if (coList.isNotEmpty) {
-    await lookupDs.upsertLookups(
-      cacheKey: 'COMPANY_CURRENCY_CONFIG', rows: coList, idOf: (r) => r['id'] as String,
+  if (coList.isEmpty) {
+    throw StateError('Company currencies unavailable. Check access and sync again.');
+  }
+  final rates = await MasterDataRemoteDs().getPricingRows(
+    clientId: session.clientId, companyId: session.companyId,
+    locations: accessible.map((r) => r['id'] as String).toList(), prices: false,
+  );
+  // Do not mix a new base currency with a previous sync's rates.
+  await db.transaction(() async {
+    await lookupDs.replaceLookups(
+      cacheKey: 'CURRENCIES', rows: currencies,
       clientId: session.clientId, companyId: session.companyId,
     );
-    count += 1;
-  }
-
+    await lookupDs.replaceLookups(
+      cacheKey: 'COMPANY_CURRENCY_CONFIG', rows: coList,
+      clientId: session.clientId, companyId: session.companyId,
+    );
+    await OfflinePricingLocalDs(db, session).replaceRates(rates);
+  });
+  count += currencies.length + coList.length + rates.length;
   return count;
 }
 
@@ -298,13 +330,11 @@ Future<int> _syncSalesInvoiceSetup(AppDatabase db, UserSession session) async {
     'limit': '1',
   });
   final setupList = List<Map<String, dynamic>>.from(setupRes.data as List);
-  if (setupList.isNotEmpty) {
-    await lookupDs.upsertLookups(
-      cacheKey: 'QUICK_INVOICE_SETUP', rows: setupList, idOf: (_) => session.userId,
-      clientId: session.clientId, companyId: session.companyId,
-    );
-    count += 1;
-  }
+  await lookupDs.replaceUserLookup(
+    cacheKey: 'QUICK_INVOICE_SETUP', row: setupList.firstOrNull, userId: session.userId,
+    clientId: session.clientId, companyId: session.companyId,
+  );
+  count += setupList.length;
 
   final controlsRes = await _dio.get('/ric_user_sales_controls', queryParameters: {
     'client_id': 'eq.${session.clientId}', 'company_id': 'eq.${session.companyId}',
@@ -313,13 +343,11 @@ Future<int> _syncSalesInvoiceSetup(AppDatabase db, UserSession session) async {
     'limit': '1',
   });
   final controlsList = List<Map<String, dynamic>>.from(controlsRes.data as List);
-  if (controlsList.isNotEmpty) {
-    await lookupDs.upsertLookups(
-      cacheKey: 'USER_SALES_CONTROLS', rows: controlsList, idOf: (_) => session.userId,
-      clientId: session.clientId, companyId: session.companyId,
-    );
-    count += 1;
-  }
+  await lookupDs.replaceUserLookup(
+    cacheKey: 'USER_SALES_CONTROLS', row: controlsList.firstOrNull, userId: session.userId,
+    clientId: session.clientId, companyId: session.companyId,
+  );
+  count += controlsList.length;
 
   return count;
 }

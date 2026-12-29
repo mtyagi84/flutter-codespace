@@ -1,3 +1,4 @@
+import '../../../../core/database/datasources/offline_pricing_local_ds.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/database/app_database.dart';
@@ -42,6 +43,9 @@ final grnRepositoryProvider = Provider<GrnRepository>((ref) {
     isOffline,
     session?.clientId ?? '',
     session?.companyId ?? '',
+    pricing: !kIsWeb && session != null && isOffline
+        ? OfflinePricingLocalDs(ref.watch(appDatabaseProvider), session)
+        : null,
     taxGroupMembersLocal: ref.watch(_grnTaxGroupMembersLocalDsProvider),
     taxRatesLocal: ref.watch(_grnTaxRatesLocalDsProvider),
   );

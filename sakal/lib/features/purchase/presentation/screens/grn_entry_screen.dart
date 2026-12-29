@@ -19,7 +19,6 @@ import '../../../../core/utils/app_number_format.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
 import '../../../../core/sync/sync_engine.dart';
-import '../../../../core/utils/local_id.dart';
 import '../../../../core/widgets/offline_banner.dart';
 import '../../../../core/widgets/pending_sync_badge.dart';
 import '../../../../core/widgets/sakal_autocomplete.dart';
@@ -333,6 +332,9 @@ class _GrnEntryScreenState extends ConsumerState<GrnEntryScreen>
       _departments         = results[5] as List<Map<String, dynamic>>;
       _consumptionAreas    = results[6] as List<Map<String, dynamic>>;
       _locations           = results[7] as List<Map<String, dynamic>>;
+      if (session.offlineMode && !_locations.any((l) => l['id'] == _locationId)) {
+        _locationId = null;
+      }
       _baseCurrency        = results[8] as String;
       _localCurrency       = results[9] as String;
       _users               = results[10] as List<Map<String, dynamic>>;
@@ -708,7 +710,14 @@ class _GrnEntryScreenState extends ConsumerState<GrnEntryScreen>
   }
 
   Future<void> _fetchRates() async {
-    if (_grnCurrencyCode == null || _locationId == null) return;
+    if (_grnCurrencyCode == null) return;
+    if (ref.read(sessionProvider)!.offlineMode) {
+      // A previous location's rate or a placeholder 1 must never become a
+      // conversion for a different currency. Keep manual GRN rates available.
+      _rateToBaseCtrl.text = _grnCurrencyCode == _baseCurrency ? '1' : '';
+      _rateToLocalCtrl.text = _grnCurrencyCode == _localCurrency ? '1' : '';
+    }
+    if (_locationId == null) return;
     final session = ref.read(sessionProvider)!;
     if (_grnCurrencyCode != _baseCurrency && _baseCurrency.isNotEmpty) {
       final r = await _ds.getExchangeRate(
@@ -1173,12 +1182,25 @@ class _GrnEntryScreenState extends ConsumerState<GrnEntryScreen>
   }
 
   Future<bool> _saveDraft() async {
-    if (_picking) return false;
+    if (_picking || _saving) return false;
     final orderError = _orderLineError;
     if (orderError != null) { _showSnack(orderError); return false; }
     if (_supplierId == null) { _showSnack('Select a supplier.'); return false; }
     if (_grnCurrencyId == null) { _showSnack('Select a currency.'); return false; }
     if (_locationId == null) { _showSnack('Select a location.'); return false; }
+    if (ref.read(sessionProvider)!.offlineMode) {
+      if (!_locations.any((l) => l['id'] == _locationId)) {
+        _showSnack('Check your posting location and sync Locations & Currencies.');
+        return false;
+      }
+      if ([_rateToBaseCtrl, _rateToLocalCtrl].any((ctrl) {
+        final rate = double.tryParse(ctrl.text);
+        return rate == null || !rate.isFinite || rate <= 0;
+      })) {
+        _showSnack('Enter the missing exchange rate or sync Locations & Currencies.');
+        return false;
+      }
+    }
     final activeLines = _lines.where((l) => l.productId != null).toList();
     if (activeLines.isEmpty) { _showSnack('Add at least one line item.'); return false; }
     for (final l in activeLines) {
@@ -1287,16 +1309,14 @@ class _GrnEntryScreenState extends ConsumerState<GrnEntryScreen>
       }).toList();
 
       if (session.offlineMode) {
-        final localId = generateLocalId();
-        await ref.read(syncEngineProvider).enqueue(
-          documentType: 'GRN',
-          documentId:   localId,
+        final localId = await ref.read(syncEngineProvider).queueDraft(
+          documentType: 'GRN', numberField: 'grn_no',
           endpoint:     '/rpc/fn_save_grn',
           payload:      {'p_header': header, 'p_lines': lines, 'p_batches': batches,
               'p_serials': serials, 'p_charges': charges, 'p_user_id': session.userId},
+          cache: (id) => _ds.cacheGrnLocally(
+            effectiveGrnNo: id, header: header, lines: lines, batches: batches, serials: serials, charges: charges),
         );
-        await _ds.cacheGrnLocally(
-          effectiveGrnNo: localId, header: header, lines: lines, batches: batches, serials: serials, charges: charges);
         if (mounted) {
           setState(() { _grnNo = localId; _savedValues = submitted; _saving = false; });
           _showSnack('Saved offline — will sync when online.', color: AppColors.secondary);
@@ -1591,7 +1611,9 @@ class _GrnEntryScreenState extends ConsumerState<GrnEntryScreen>
     // happens via the dedicated wizard (_startAgainstPoWizard), not by
     // typing into the header, and there's no supported way to change any of
     // the three afterward short of abandoning the draft.
-    final modeLocked = locked || _supplierId != null || (isMobile && _lines.isNotEmpty);
+    // Order consolidation requires the live list of pending order lines.
+    final offline = ref.watch(sessionProvider)?.offlineMode ?? false;
+    final modeLocked = offline || locked || _supplierId != null || (isMobile && _lines.isNotEmpty);
     final currencyLocked = locked || (_receiptMode == 'AGAINST_PO' && _supplierId != null);
     // Date locks once the document has a real number too, not just once
     // approved — a saved DRAFT's date should not be silently changeable
@@ -1615,7 +1637,10 @@ class _GrnEntryScreenState extends ConsumerState<GrnEntryScreen>
     final grnDateField = SakalFieldCard(
       label: 'GRN Date', required: true, editable: !locked,
       child: InkWell(
-        onTap: dateLocked ? null : () => _pickDate(_grnDate, (d) => setState(() => _grnDate = d)),
+        onTap: dateLocked ? null : () => _pickDate(_grnDate, (d) {
+            setState(() => _grnDate = d);
+            if (offline) _fetchRates();
+          }),
         child: Row(children: [
           Expanded(child: Text(_displayDate(_grnDate), style: style)),
           Icon(Icons.calendar_today_outlined, size: 15, color: locked ? AppColors.textDisabled : AppColors.primary),
@@ -1656,7 +1681,10 @@ class _GrnEntryScreenState extends ConsumerState<GrnEntryScreen>
         hint: isMobile ? const DocumentText('Select location', color: muted) : null,
         items: _locations.map((l) => DropdownMenuItem(value: l['id'] as String,
             child: Text(l['location_name'] as String, overflow: TextOverflow.ellipsis, style: style))).toList(),
-        onChanged: locked ? null : (v) => setState(() => _locationId = v),
+        onChanged: locked ? null : (v) {
+          setState(() => _locationId = v);
+          if (offline) _fetchRates();
+        },
       ),
     );
 

@@ -6,7 +6,7 @@ import '../../../../core/database/datasources/accounts_local_ds.dart';
 import '../../../../core/database/datasources/product_uom_local_ds.dart';
 import '../../../../core/database/datasources/tax_group_members_local_ds.dart';
 import '../../../../core/database/datasources/tax_rates_local_ds.dart';
-import '../../../master/data/datasources/products_local_ds.dart';
+import '../../../../core/database/datasources/product_picker_local_ds.dart';
 import '../models/sales_invoice_header.dart';
 
 class SalesInvoiceLocalDs {
@@ -25,45 +25,9 @@ class SalesInvoiceLocalDs {
     required String companyId,
     String? search,
     ProductLookup? lookup,
-  }) async {
-    final products = await ProductsLocalDs(_db).getProducts(
-      clientId: clientId, companyId: companyId, isActive: true, search: lookup == null ? search : null, limit: 500,
-    );
-    final packs = <String, List<ProductRow>>{};
-    if (lookup?.barcodes == true && search != null && search.trim().isNotEmpty && products.isNotEmpty) {
-      final units = await (_db.select(_db.productUomCache)
-            ..where((t) => t.productId.isIn(products.map((p) => p.id).whereType<String>())))
-          .get();
-      for (final u in units) {
-        (packs[u.productId] ??= []).add({
-          'barcode': u.barcode, 'conversion_factor': u.conversionFactor, 'uom_id': u.uomId,
-          'uom': {'description': u.uomDescription},
-        });
-      }
-    }
-    final lookupDs = GenericLookupLocalDs(_db);
-    final result = <Map<String, dynamic>>[];
-    for (final p in products) {
-      Map<String, dynamic>? uomRow;
-      if (p.baseUomId != null && p.baseUomId!.isNotEmpty) {
-        uomRow = await lookupDs.getLookupById(cacheKey: 'COMMON_MASTERS_UNIT', id: p.baseUomId!);
-      }
-      result.add({
-        'id': p.id,
-        if (lookup?.partNumbers == true) 'part_number': p.partNumber,
-        if (lookup?.barcodes == true) ...{'barcode': p.barcode, 'uoms': packs[p.id]},
-        'product_code': p.productCode,
-        'product_name': p.productName,
-        'base_uom_id': p.baseUomId,
-        'tracking_type': p.trackingType,
-        'sales_tax_group_id': p.salesTaxGroupId,
-        'cost_currency_id': p.costCurrencyId,
-        'force_invoice_currency_id': p.forceInvoiceCurrencyId,
-        'uom': {'description': uomRow?['description']},
-      });
-    }
-    return lookup?.matches(result, search ?? '') ?? result;
-  }
+  }) => ProductPickerLocalDs(_db).search(
+    clientId: clientId, companyId: companyId, purchase: false, search: search, lookup: lookup,
+  );
 
   Future<Map<String, dynamic>?> getProductByCode({
     required String clientId,
@@ -71,25 +35,17 @@ class SalesInvoiceLocalDs {
     required String code,
     required bool tryPartNumber,
   }) async {
-    final byBarcode = await ProductUomLocalDs(_db).getByBarcode(code);
-    if (byBarcode != null) return byBarcode;
+    const lookup = ProductLookup(barcodes: true, partNumbers: false);
+    final matches = await getProductsForPicker(
+      clientId: clientId, companyId: companyId, search: code, lookup: lookup.scan,
+    );
+    if (matches.isNotEmpty) return matches.singleOrNull;
     if (!tryPartNumber) return null;
-
-    final row = await (_db.select(_db.productsCache)
-          ..where((t) => t.partNumber.equals(code))
-          ..where((t) => t.isDeleted.equals(false))
-          ..where((t) => t.isActive.equals(true))
-          ..limit(1))
-        .getSingleOrNull();
-    if (row == null) return null;
-    return {
-      'id': row.id,
-      'product_code': row.productCode,
-      'product_name': row.productName,
-      'base_uom_id': row.baseUomId,
-      'tracking_type': row.trackingType,
-      'sales_tax_group_id': row.salesTaxGroupId,
-    };
+    final parts = await getProductsForPicker(
+      clientId: clientId, companyId: companyId, search: code,
+      lookup: const ProductLookup(barcodes: false, partNumbers: true),
+    );
+    return parts.where((p) => p['part_number'] == code).singleOrNull;
   }
 
   Future<List<Map<String, dynamic>>> getProductUoms(String productId) {
@@ -123,7 +79,7 @@ class SalesInvoiceLocalDs {
     required String companyId,
     required String userId,
   }) {
-    return GenericLookupLocalDs(_db).getLookupById(cacheKey: 'QUICK_INVOICE_SETUP', id: userId);
+    return GenericLookupLocalDs(_db).getLookupById(cacheKey: 'QUICK_INVOICE_SETUP', id: userId, clientId: clientId, companyId: companyId);
   }
 
   Future<Map<String, dynamic>?> getUserSalesControls({
@@ -131,7 +87,7 @@ class SalesInvoiceLocalDs {
     required String companyId,
     required String userId,
   }) {
-    return GenericLookupLocalDs(_db).getLookupById(cacheKey: 'USER_SALES_CONTROLS', id: userId);
+    return GenericLookupLocalDs(_db).getLookupById(cacheKey: 'USER_SALES_CONTROLS', id: userId, clientId: clientId, companyId: companyId);
   }
 
   Future<List<Map<String, dynamic>>> getAdditionalCharges({
@@ -478,6 +434,7 @@ class SalesInvoiceLocalDs {
               invoiceDate:         invoiceDate,
               serialNo:            (line['serial_no'] as num? ?? 0).toInt(),
               productId:           line['product_id'] as String? ?? '',
+              barcode:             Value(line['barcode'] as String? ?? ''),
               uomId:               line['uom_id'] as String? ?? '',
               uomConversionFactor: Value((line['uom_conversion_factor'] as num? ?? 1).toDouble()),
               qtyPack:             Value((line['qty_pack']  as num? ?? 0).toDouble()),

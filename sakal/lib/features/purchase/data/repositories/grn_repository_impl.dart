@@ -1,3 +1,4 @@
+import '../../../../core/database/datasources/offline_pricing_local_ds.dart';
 import '../../../../core/utils/product_lookup.dart';
 import 'dart:async';
 import '../../../../core/database/datasources/generic_lookup_local_ds.dart';
@@ -11,6 +12,7 @@ import '../models/grn_line_model.dart';
 import '../models/grn_model.dart';
 
 class GrnRepositoryImpl implements GrnRepository {
+  final OfflinePricingLocalDs? _pricing;
   final GrnRemoteDs             _remote;
   final GrnLocalDs?             _local;               // null on Flutter Web (no Drift)
   final GenericLookupLocalDs?   _lookupLocal;          // null on Flutter Web (no Drift)
@@ -27,9 +29,11 @@ class GrnRepositoryImpl implements GrnRepository {
     this._isOffline,
     this._clientId,
     this._companyId, {
+    OfflinePricingLocalDs? pricing,
     TaxGroupMembersLocalDs? taxGroupMembersLocal,
     TaxRatesLocalDs? taxRatesLocal,
-  })  : _taxGroupMembersLocal = taxGroupMembersLocal,
+  })  : _pricing = pricing,
+        _taxGroupMembersLocal = taxGroupMembersLocal,
         _taxRatesLocal = taxRatesLocal;
 
   Future<List<Map<String, dynamic>>> _cachedLookup({
@@ -37,6 +41,11 @@ class GrnRepositoryImpl implements GrnRepository {
     required Future<List<Map<String, dynamic>>> Function() fetchRemote,
   }) async {
     if (_isOffline && _lookupLocal != null) {
+      // Offline Data populates shared keys even if GRN was never opened online.
+      final synced = await _lookupLocal.getLookups(
+        cacheKey: cacheKey.replaceFirst('GRN_', ''), clientId: _clientId, companyId: _companyId,
+      );
+      if (synced.isNotEmpty) return synced;
       return _lookupLocal.getLookups(cacheKey: cacheKey, clientId: _clientId, companyId: _companyId);
     }
     final rows = await fetchRemote();
@@ -203,6 +212,13 @@ class GrnRepositoryImpl implements GrnRepository {
     String? search,
     ProductLookup? lookup,
   }) async {
+    // Prefer the complete master sync. A previous online GRN can still
+    // provide a small picker on devices without a synced catalog.
+    if (_isOffline && _local != null && await _local.hasCatalog(clientId, companyId)) {
+      return _local.getProductsForPicker(
+        clientId: clientId, companyId: companyId, search: search, lookup: lookup,
+      );
+    }
     if (_isOffline && _lookupLocal != null) {
       final all = await _lookupLocal.getLookups(cacheKey: 'GRN_PRODUCT_PICKER', clientId: clientId, companyId: companyId);
       if (lookup != null) return lookup.matches(all, search ?? "");
@@ -227,11 +243,20 @@ class GrnRepositoryImpl implements GrnRepository {
     required String clientId,
     required String companyId,
     required String barcode,
-  }) => _remote.getProductByBarcode(clientId: clientId, companyId: companyId, barcode: barcode);
+  }) async {
+    if (_isOffline && _local != null) {
+      final rows = await getProductsForPicker(
+        clientId: clientId, companyId: companyId, search: barcode,
+        lookup: const ProductLookup(barcodes: true, partNumbers: false, exact: true),
+      );
+      return rows.singleOrNull;
+    }
+    return _remote.getProductByBarcode(clientId: clientId, companyId: companyId, barcode: barcode);
+  }
 
   @override
   Future<List<Map<String, dynamic>>> getProductUoms(String productId) =>
-      _remote.getProductUoms(productId);
+      _isOffline && _local != null ? _local.getProductUoms(productId) : _remote.getProductUoms(productId);
 
   @override
   Future<List<Map<String, dynamic>>> getCommonMastersByType({
@@ -284,16 +309,28 @@ class GrnRepositoryImpl implements GrnRepository {
     required String fromCurrency,
     required String toCurrency,
     required String rateDate,
-  }) => _remote.getExchangeRate(
+  }) async {
+    if (_isOffline) {
+      return _pricing?.rate(
         companyId: companyId, locationId: locationId,
         fromCurrency: fromCurrency, toCurrency: toCurrency, rateDate: rateDate,
       );
+    }
+    return _remote.getExchangeRate(
+        companyId: companyId, locationId: locationId,
+        fromCurrency: fromCurrency, toCurrency: toCurrency, rateDate: rateDate,
+    );
+  }
 
   @override
   Future<double?> getProductLastCostPrice({
     required String productId,
     required String locationId,
-  }) => _remote.getProductLastCostPrice(productId: productId, locationId: locationId);
+  }) async {
+    // The moving-average reference is advisory and only available online.
+    if (_isOffline) return null;
+    return _remote.getProductLastCostPrice(productId: productId, locationId: locationId);
+  }
 
   @override
   Future<List<Map<String, dynamic>>> getUsers({
