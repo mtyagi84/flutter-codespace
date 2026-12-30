@@ -1,12 +1,17 @@
+import 'dart:convert';
+
+import 'package:drift/native.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
+import 'package:sakal/core/database/app_database.dart';
 import 'package:sakal/core/models/menu_models.dart';
 import 'package:sakal/core/providers/session_provider.dart';
 import 'package:sakal/core/router/route_names.dart';
 import 'package:sakal/core/sync/sync_engine.dart';
 import 'package:sakal/core/utils/product_lookup.dart';
+import 'package:sakal/features/inventory/data/datasources/stock_transfer_request_local_ds.dart';
 import 'package:sakal/features/inventory/data/models/stock_transfer_request_model.dart';
 import 'package:sakal/features/inventory/domain/repositories/stock_transfer_request_repository.dart';
 import 'package:sakal/features/inventory/presentation/providers/stock_transfer_request_providers.dart';
@@ -91,9 +96,9 @@ void main() {
         lines: any(named: 'lines'))).thenAnswer((_) async {});
   });
 
-  List<Override> overrides({bool approve = false}) => [
+  List<Override> overrides({bool approve = false, SyncEngine? engine}) => [
         stockTransferRequestRepositoryProvider.overrideWithValue(repo),
-        syncEngineProvider.overrideWithValue(SyncEngine(null)),
+        syncEngineProvider.overrideWithValue(engine ?? SyncEngine(null)),
         if (approve)
           menuProvider.overrideWith((_) => [
                 MenuModule(
@@ -165,6 +170,154 @@ void main() {
     expect(line['qty_pack'], 3.0);
     expect(line['base_qty'], 18.0);
     expect(line['barcode'], '00012');
+  });
+
+  testWidgets(
+      'offline save keeps the product name, unit and scanned barcode in the local copy',
+      (t) async {
+    _phone(t, const Size(320, 640));
+    final db = AppDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(db.close);
+    final local = StockTransferRequestLocalDs(db);
+    final engine = SyncEngine(db);
+    when(() => repo.cacheRequestLocally(
+            effectiveRequestNo: any(named: 'effectiveRequestNo'),
+            header: any(named: 'header'),
+            lines: any(named: 'lines')))
+        .thenAnswer((call) => local.cacheFromMaps(
+            call.namedArguments[#effectiveRequestNo] as String,
+            call.namedArguments[#header] as Map<String, dynamic>,
+            call.namedArguments[#lines] as List<Map<String, dynamic>>));
+    when(() => repo.getHeader(
+            clientId: any(named: 'clientId'),
+            companyId: any(named: 'companyId'),
+            requestNo: any(named: 'requestNo'),
+            requestDate: any(named: 'requestDate')))
+        .thenAnswer((call) => local.getHeader(
+            clientId: 'client-001',
+            companyId: 'company-001',
+            requestNo: call.namedArguments[#requestNo] as String,
+            requestDate: call.namedArguments[#requestDate] as String?));
+    when(() => repo.getLines(
+            clientId: any(named: 'clientId'),
+            companyId: any(named: 'companyId'),
+            requestNo: any(named: 'requestNo'),
+            requestDate: any(named: 'requestDate')))
+        .thenAnswer((call) => local.getLines(
+            clientId: 'client-001',
+            companyId: 'company-001',
+            requestNo: call.namedArguments[#requestNo] as String,
+            requestDate: call.namedArguments[#requestDate] as String));
+    final session = testSession(offlineMode: true).copyWith(enableBarcode: true);
+
+    await pumpApp(t, const StockTransferRequestEntryScreen(),
+        overrides: overrides(engine: engine), session: session);
+    await t.pumpAndSettle();
+    await pickTo(t);
+    await t.tap(find.text('Find or add product'));
+    await t.pumpAndSettle();
+    await t.enterText(find.byKey(const Key('mobile_product_search')), '00012');
+    await t.testTextInput.receiveAction(TextInputAction.search);
+    await t.pumpAndSettle();
+    await t.enterText(
+        find.byKey(const ValueKey('request_pack_prod-001')), '2');
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const Key('save_request')));
+    await t.pumpAndSettle();
+
+    expect(await db.select(db.pendingSyncQueue).get(), hasLength(1));
+    final cached = await db.select(db.stockTransferRequestLinesCache).getSingle();
+    expect(cached.productCode, 'WA');
+    expect(cached.productName, 'Widget A');
+    expect(cached.uomLabel, 'Case');
+    expect(cached.barcode, '00012');
+  });
+
+  testWidgets('offline draft reopened offline keeps its barcode when saved again',
+      (t) async {
+    _phone(t, const Size(320, 640));
+    final db = AppDatabase.forTesting(NativeDatabase.memory());
+    addTearDown(db.close);
+    final local = StockTransferRequestLocalDs(db);
+    final engine = SyncEngine(db);
+    const header = {
+      'client_id': 'client-001',
+      'company_id': 'company-001',
+      'from_location_id': 'loc-001',
+      'to_location_id': 'loc-002',
+      'request_no': null,
+      'request_date': '2026-07-05',
+      'remarks': '',
+    };
+    const line = {
+      'serial_no': 1,
+      'product_id': 'prod-001',
+      'uom_id': 'case',
+      'uom_conversion_factor': 6,
+      'qty_pack': 2,
+      'qty_loose': 0,
+      'base_qty': 12,
+      'barcode': '00012',
+      'remarks': '',
+    };
+    final localId = await engine.queueDraft(
+      documentType: 'STOCK_TRANSFER_REQUEST',
+      numberField: 'request_no',
+      endpoint: '/rpc/fn_save_stock_transfer_request',
+      payload: {'p_header': header, 'p_lines': [line], 'p_user_id': 'user-001'},
+      cache: (id) => local.cacheFromMaps(id, header, [
+        {...line, 'product_code': 'WA', 'product_name': 'Widget A', 'uom_label': 'Case'},
+      ]),
+    );
+    when(() => repo.cacheRequestLocally(
+            effectiveRequestNo: any(named: 'effectiveRequestNo'),
+            header: any(named: 'header'),
+            lines: any(named: 'lines')))
+        .thenAnswer((call) => local.cacheFromMaps(
+            call.namedArguments[#effectiveRequestNo] as String,
+            call.namedArguments[#header] as Map<String, dynamic>,
+            call.namedArguments[#lines] as List<Map<String, dynamic>>));
+    when(() => repo.getHeader(
+            clientId: any(named: 'clientId'),
+            companyId: any(named: 'companyId'),
+            requestNo: any(named: 'requestNo'),
+            requestDate: any(named: 'requestDate')))
+        .thenAnswer((call) => local.getHeader(
+            clientId: 'client-001',
+            companyId: 'company-001',
+            requestNo: call.namedArguments[#requestNo] as String,
+            requestDate: call.namedArguments[#requestDate] as String?));
+    when(() => repo.getLines(
+            clientId: any(named: 'clientId'),
+            companyId: any(named: 'companyId'),
+            requestNo: any(named: 'requestNo'),
+            requestDate: any(named: 'requestDate')))
+        .thenAnswer((call) => local.getLines(
+            clientId: 'client-001',
+            companyId: 'company-001',
+            requestNo: call.namedArguments[#requestNo] as String,
+            requestDate: call.namedArguments[#requestDate] as String));
+
+    await pumpApp(
+        t,
+        StockTransferRequestEntryScreen(
+            editRequestNo: localId, editRequestDate: '2026-07-05'),
+        overrides: overrides(engine: engine),
+        session: testSession(offlineMode: true).copyWith(enableBarcode: true));
+    await t.pumpAndSettle();
+    expect(find.text('[WA] Widget A'), findsOneWidget);
+    expect(find.text('Case · 6 base units · 00012'), findsOneWidget);
+
+    await t.enterText(
+        find.byKey(const ValueKey('request_pack_prod-001')), '3');
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const Key('save_request')));
+    await t.pumpAndSettle();
+    final queued = await db.select(db.pendingSyncQueue).get();
+    expect(queued, hasLength(1));
+    final saved = (jsonDecode(queued.single.payload)['p_lines'] as List).single;
+    expect(saved['barcode'], '00012');
+    expect(saved['base_qty'], 18);
   });
 
   testWidgets('phone blocks saving an item with no quantity', (t) async {

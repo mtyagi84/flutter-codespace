@@ -109,7 +109,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.forTesting(super.executor);
 
   @override
-  int get schemaVersion => 29;
+  int get schemaVersion => 30;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -301,6 +301,11 @@ class AppDatabase extends _$AppDatabase {
           // v29: "Always invoice in currency" (246) — Quick Invoice splits a
           // cart offline too, so the product cache must carry it.
           if (from < 29) await m.addColumn(productsCache, productsCache.forceInvoiceCurrencyId);
+          // v30: a transfer request reopened offline kept no scanned barcode,
+          // so saving it again cleared the barcode on the server too.
+          if (from < 30) {
+            await m.addColumn(stockTransferRequestLinesCache, stockTransferRequestLinesCache.barcode);
+          }
         },
       );
 }

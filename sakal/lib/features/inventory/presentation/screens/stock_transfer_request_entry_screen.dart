@@ -330,16 +330,27 @@ class _StockTransferRequestEntryScreenState extends ConsumerState<StockTransferR
         'remarks':                e.value.remarksCtrl.text.trim(),
       }).toList();
 
+      // The local copy also keeps the product names and unit, so a request
+      // reopened offline still shows what it asks for.
+      final cachedLines = [
+        for (var i = 0; i < lines.length; i++)
+          {
+            ...lines[i],
+            'product_code': _productCode(validLines[i].productDisplay),
+            'product_name': _productName(validLines[i].productDisplay),
+            'uom_label': validLines[i].uomLabel ?? '',
+          },
+      ];
+      final repository = _ds;
       if (session.offlineMode) {
         // queueDraft re-uses the pending entry when a LOCAL draft is saved
         // again, instead of queueing a second copy.
-        final repository = _ds;
         final localId = await ref.read(syncEngineProvider).queueDraft(
           documentType: 'STOCK_TRANSFER_REQUEST',
           numberField:  'request_no',
           endpoint:     '/rpc/fn_save_stock_transfer_request',
           payload:      {'p_header': header, 'p_lines': lines, 'p_user_id': session.userId},
-          cache: (id) => repository.cacheRequestLocally(effectiveRequestNo: id, header: header, lines: lines),
+          cache: (id) => repository.cacheRequestLocally(effectiveRequestNo: id, header: header, lines: cachedLines),
         );
         if (mounted) {
           setState(() { _requestNo = localId; _saving = false; _dirty = false; });
@@ -348,7 +359,7 @@ class _StockTransferRequestEntryScreenState extends ConsumerState<StockTransferR
         }
       } else {
         final requestNo = await _ds.save(header: header, lines: lines, userId: session.userId);
-        unawaited(_ds.cacheRequestLocally(effectiveRequestNo: requestNo, header: header, lines: lines));
+        unawaited(repository.cacheRequestLocally(effectiveRequestNo: requestNo, header: header, lines: cachedLines));
         if (mounted) {
           setState(() { _requestNo = requestNo; _saving = false; _dirty = false; });
           _showSnack('Stock Transfer Request $requestNo saved.', color: AppColors.positive);
@@ -361,6 +372,11 @@ class _StockTransferRequestEntryScreenState extends ConsumerState<StockTransferR
       return false;
     }
   }
+
+  String _productCode(String display) => RegExp(r'^\[(.*?)\] ').firstMatch(display)?.group(1) ?? '';
+
+  String _productName(String display) =>
+      display.contains('] ') ? display.substring(display.indexOf('] ') + 2) : display;
 
   Future<void> _approve() async {
     final phone = Responsive.isMobile(context);

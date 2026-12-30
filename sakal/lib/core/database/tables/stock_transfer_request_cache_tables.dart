@@ -38,6 +38,7 @@ class StockTransferRequestLinesCache extends Table {
   RealColumn get qtyLoose             => real().withDefault(const Constant(0.0))();
   RealColumn get baseQty              => real().withDefault(const Constant(0.0))();
   RealColumn get transferredQty       => real().withDefault(const Constant(0.0))();
+  TextColumn get barcode              => text().withDefault(const Constant(''))();
   TextColumn get remarks              => text().withDefault(const Constant(''))();
   BoolColumn get isDeleted            => boolean().withDefault(const Constant(false))();
   DateTimeColumn get cachedAt         => dateTime().nullable()();

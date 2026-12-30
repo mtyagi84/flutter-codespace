@@ -22234,6 +22234,14 @@ class $StockTransferRequestLinesCacheTable
       type: DriftSqlType.double,
       requiredDuringInsert: false,
       defaultValue: const Constant(0.0));
+  static const VerificationMeta _barcodeMeta =
+      const VerificationMeta('barcode');
+  @override
+  late final GeneratedColumn<String> barcode = GeneratedColumn<String>(
+      'barcode', aliasedName, false,
+      type: DriftSqlType.string,
+      requiredDuringInsert: false,
+      defaultValue: const Constant(''));
   static const VerificationMeta _remarksMeta =
       const VerificationMeta('remarks');
   @override
@@ -22275,6 +22283,7 @@ class $StockTransferRequestLinesCacheTable
         qtyLoose,
         baseQty,
         transferredQty,
+        barcode,
         remarks,
         isDeleted,
         cachedAt
@@ -22372,6 +22381,10 @@ class $StockTransferRequestLinesCacheTable
           transferredQty.isAcceptableOrUnknown(
               data['transferred_qty']!, _transferredQtyMeta));
     }
+    if (data.containsKey('barcode')) {
+      context.handle(_barcodeMeta,
+          barcode.isAcceptableOrUnknown(data['barcode']!, _barcodeMeta));
+    }
     if (data.containsKey('remarks')) {
       context.handle(_remarksMeta,
           remarks.isAcceptableOrUnknown(data['remarks']!, _remarksMeta));
@@ -22426,6 +22439,8 @@ class $StockTransferRequestLinesCacheTable
           .read(DriftSqlType.double, data['${effectivePrefix}base_qty'])!,
       transferredQty: attachedDatabase.typeMapping.read(
           DriftSqlType.double, data['${effectivePrefix}transferred_qty'])!,
+      barcode: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}barcode'])!,
       remarks: attachedDatabase.typeMapping
           .read(DriftSqlType.string, data['${effectivePrefix}remarks'])!,
       isDeleted: attachedDatabase.typeMapping
@@ -22458,6 +22473,7 @@ class StockTransferRequestLineCacheEntry extends DataClass
   final double qtyLoose;
   final double baseQty;
   final double transferredQty;
+  final String barcode;
   final String remarks;
   final bool isDeleted;
   final DateTime? cachedAt;
@@ -22477,6 +22493,7 @@ class StockTransferRequestLineCacheEntry extends DataClass
       required this.qtyLoose,
       required this.baseQty,
       required this.transferredQty,
+      required this.barcode,
       required this.remarks,
       required this.isDeleted,
       this.cachedAt});
@@ -22498,6 +22515,7 @@ class StockTransferRequestLineCacheEntry extends DataClass
     map['qty_loose'] = Variable<double>(qtyLoose);
     map['base_qty'] = Variable<double>(baseQty);
     map['transferred_qty'] = Variable<double>(transferredQty);
+    map['barcode'] = Variable<String>(barcode);
     map['remarks'] = Variable<String>(remarks);
     map['is_deleted'] = Variable<bool>(isDeleted);
     if (!nullToAbsent || cachedAt != null) {
@@ -22523,6 +22541,7 @@ class StockTransferRequestLineCacheEntry extends DataClass
       qtyLoose: Value(qtyLoose),
       baseQty: Value(baseQty),
       transferredQty: Value(transferredQty),
+      barcode: Value(barcode),
       remarks: Value(remarks),
       isDeleted: Value(isDeleted),
       cachedAt: cachedAt == null && nullToAbsent
@@ -22551,6 +22570,7 @@ class StockTransferRequestLineCacheEntry extends DataClass
       qtyLoose: serializer.fromJson<double>(json['qtyLoose']),
       baseQty: serializer.fromJson<double>(json['baseQty']),
       transferredQty: serializer.fromJson<double>(json['transferredQty']),
+      barcode: serializer.fromJson<String>(json['barcode']),
       remarks: serializer.fromJson<String>(json['remarks']),
       isDeleted: serializer.fromJson<bool>(json['isDeleted']),
       cachedAt: serializer.fromJson<DateTime?>(json['cachedAt']),
@@ -22575,6 +22595,7 @@ class StockTransferRequestLineCacheEntry extends DataClass
       'qtyLoose': serializer.toJson<double>(qtyLoose),
       'baseQty': serializer.toJson<double>(baseQty),
       'transferredQty': serializer.toJson<double>(transferredQty),
+      'barcode': serializer.toJson<String>(barcode),
       'remarks': serializer.toJson<String>(remarks),
       'isDeleted': serializer.toJson<bool>(isDeleted),
       'cachedAt': serializer.toJson<DateTime?>(cachedAt),
@@ -22597,6 +22618,7 @@ class StockTransferRequestLineCacheEntry extends DataClass
           double? qtyLoose,
           double? baseQty,
           double? transferredQty,
+          String? barcode,
           String? remarks,
           bool? isDeleted,
           Value<DateTime?> cachedAt = const Value.absent()}) =>
@@ -22616,6 +22638,7 @@ class StockTransferRequestLineCacheEntry extends DataClass
         qtyLoose: qtyLoose ?? this.qtyLoose,
         baseQty: baseQty ?? this.baseQty,
         transferredQty: transferredQty ?? this.transferredQty,
+        barcode: barcode ?? this.barcode,
         remarks: remarks ?? this.remarks,
         isDeleted: isDeleted ?? this.isDeleted,
         cachedAt: cachedAt.present ? cachedAt.value : this.cachedAt,
@@ -22645,6 +22668,7 @@ class StockTransferRequestLineCacheEntry extends DataClass
       transferredQty: data.transferredQty.present
           ? data.transferredQty.value
           : this.transferredQty,
+      barcode: data.barcode.present ? data.barcode.value : this.barcode,
       remarks: data.remarks.present ? data.remarks.value : this.remarks,
       isDeleted: data.isDeleted.present ? data.isDeleted.value : this.isDeleted,
       cachedAt: data.cachedAt.present ? data.cachedAt.value : this.cachedAt,
@@ -22669,6 +22693,7 @@ class StockTransferRequestLineCacheEntry extends DataClass
           ..write('qtyLoose: $qtyLoose, ')
           ..write('baseQty: $baseQty, ')
           ..write('transferredQty: $transferredQty, ')
+          ..write('barcode: $barcode, ')
           ..write('remarks: $remarks, ')
           ..write('isDeleted: $isDeleted, ')
           ..write('cachedAt: $cachedAt')
@@ -22693,6 +22718,7 @@ class StockTransferRequestLineCacheEntry extends DataClass
       qtyLoose,
       baseQty,
       transferredQty,
+      barcode,
       remarks,
       isDeleted,
       cachedAt);
@@ -22715,6 +22741,7 @@ class StockTransferRequestLineCacheEntry extends DataClass
           other.qtyLoose == this.qtyLoose &&
           other.baseQty == this.baseQty &&
           other.transferredQty == this.transferredQty &&
+          other.barcode == this.barcode &&
           other.remarks == this.remarks &&
           other.isDeleted == this.isDeleted &&
           other.cachedAt == this.cachedAt);
@@ -22737,6 +22764,7 @@ class StockTransferRequestLinesCacheCompanion
   final Value<double> qtyLoose;
   final Value<double> baseQty;
   final Value<double> transferredQty;
+  final Value<String> barcode;
   final Value<String> remarks;
   final Value<bool> isDeleted;
   final Value<DateTime?> cachedAt;
@@ -22757,6 +22785,7 @@ class StockTransferRequestLinesCacheCompanion
     this.qtyLoose = const Value.absent(),
     this.baseQty = const Value.absent(),
     this.transferredQty = const Value.absent(),
+    this.barcode = const Value.absent(),
     this.remarks = const Value.absent(),
     this.isDeleted = const Value.absent(),
     this.cachedAt = const Value.absent(),
@@ -22778,6 +22807,7 @@ class StockTransferRequestLinesCacheCompanion
     this.qtyLoose = const Value.absent(),
     this.baseQty = const Value.absent(),
     this.transferredQty = const Value.absent(),
+    this.barcode = const Value.absent(),
     this.remarks = const Value.absent(),
     this.isDeleted = const Value.absent(),
     this.cachedAt = const Value.absent(),
@@ -22804,6 +22834,7 @@ class StockTransferRequestLinesCacheCompanion
     Expression<double>? qtyLoose,
     Expression<double>? baseQty,
     Expression<double>? transferredQty,
+    Expression<String>? barcode,
     Expression<String>? remarks,
     Expression<bool>? isDeleted,
     Expression<DateTime>? cachedAt,
@@ -22826,6 +22857,7 @@ class StockTransferRequestLinesCacheCompanion
       if (qtyLoose != null) 'qty_loose': qtyLoose,
       if (baseQty != null) 'base_qty': baseQty,
       if (transferredQty != null) 'transferred_qty': transferredQty,
+      if (barcode != null) 'barcode': barcode,
       if (remarks != null) 'remarks': remarks,
       if (isDeleted != null) 'is_deleted': isDeleted,
       if (cachedAt != null) 'cached_at': cachedAt,
@@ -22849,6 +22881,7 @@ class StockTransferRequestLinesCacheCompanion
       Value<double>? qtyLoose,
       Value<double>? baseQty,
       Value<double>? transferredQty,
+      Value<String>? barcode,
       Value<String>? remarks,
       Value<bool>? isDeleted,
       Value<DateTime?>? cachedAt,
@@ -22869,6 +22902,7 @@ class StockTransferRequestLinesCacheCompanion
       qtyLoose: qtyLoose ?? this.qtyLoose,
       baseQty: baseQty ?? this.baseQty,
       transferredQty: transferredQty ?? this.transferredQty,
+      barcode: barcode ?? this.barcode,
       remarks: remarks ?? this.remarks,
       isDeleted: isDeleted ?? this.isDeleted,
       cachedAt: cachedAt ?? this.cachedAt,
@@ -22925,6 +22959,9 @@ class StockTransferRequestLinesCacheCompanion
     if (transferredQty.present) {
       map['transferred_qty'] = Variable<double>(transferredQty.value);
     }
+    if (barcode.present) {
+      map['barcode'] = Variable<String>(barcode.value);
+    }
     if (remarks.present) {
       map['remarks'] = Variable<String>(remarks.value);
     }
@@ -22958,6 +22995,7 @@ class StockTransferRequestLinesCacheCompanion
           ..write('qtyLoose: $qtyLoose, ')
           ..write('baseQty: $baseQty, ')
           ..write('transferredQty: $transferredQty, ')
+          ..write('barcode: $barcode, ')
           ..write('remarks: $remarks, ')
           ..write('isDeleted: $isDeleted, ')
           ..write('cachedAt: $cachedAt, ')
@@ -66714,6 +66752,7 @@ typedef $$StockTransferRequestLinesCacheTableCreateCompanionBuilder
   Value<double> qtyLoose,
   Value<double> baseQty,
   Value<double> transferredQty,
+  Value<String> barcode,
   Value<String> remarks,
   Value<bool> isDeleted,
   Value<DateTime?> cachedAt,
@@ -66736,6 +66775,7 @@ typedef $$StockTransferRequestLinesCacheTableUpdateCompanionBuilder
   Value<double> qtyLoose,
   Value<double> baseQty,
   Value<double> transferredQty,
+  Value<String> barcode,
   Value<String> remarks,
   Value<bool> isDeleted,
   Value<DateTime?> cachedAt,
@@ -66797,6 +66837,9 @@ class $$StockTransferRequestLinesCacheTableFilterComposer
   ColumnFilters<double> get transferredQty => $composableBuilder(
       column: $table.transferredQty,
       builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get barcode => $composableBuilder(
+      column: $table.barcode, builder: (column) => ColumnFilters(column));
 
   ColumnFilters<String> get remarks => $composableBuilder(
       column: $table.remarks, builder: (column) => ColumnFilters(column));
@@ -66864,6 +66907,9 @@ class $$StockTransferRequestLinesCacheTableOrderingComposer
       column: $table.transferredQty,
       builder: (column) => ColumnOrderings(column));
 
+  ColumnOrderings<String> get barcode => $composableBuilder(
+      column: $table.barcode, builder: (column) => ColumnOrderings(column));
+
   ColumnOrderings<String> get remarks => $composableBuilder(
       column: $table.remarks, builder: (column) => ColumnOrderings(column));
 
@@ -66928,6 +66974,9 @@ class $$StockTransferRequestLinesCacheTableAnnotationComposer
   GeneratedColumn<double> get transferredQty => $composableBuilder(
       column: $table.transferredQty, builder: (column) => column);
 
+  GeneratedColumn<String> get barcode =>
+      $composableBuilder(column: $table.barcode, builder: (column) => column);
+
   GeneratedColumn<String> get remarks =>
       $composableBuilder(column: $table.remarks, builder: (column) => column);
 
@@ -66985,6 +67034,7 @@ class $$StockTransferRequestLinesCacheTableTableManager
             Value<double> qtyLoose = const Value.absent(),
             Value<double> baseQty = const Value.absent(),
             Value<double> transferredQty = const Value.absent(),
+            Value<String> barcode = const Value.absent(),
             Value<String> remarks = const Value.absent(),
             Value<bool> isDeleted = const Value.absent(),
             Value<DateTime?> cachedAt = const Value.absent(),
@@ -67006,6 +67056,7 @@ class $$StockTransferRequestLinesCacheTableTableManager
             qtyLoose: qtyLoose,
             baseQty: baseQty,
             transferredQty: transferredQty,
+            barcode: barcode,
             remarks: remarks,
             isDeleted: isDeleted,
             cachedAt: cachedAt,
@@ -67027,6 +67078,7 @@ class $$StockTransferRequestLinesCacheTableTableManager
             Value<double> qtyLoose = const Value.absent(),
             Value<double> baseQty = const Value.absent(),
             Value<double> transferredQty = const Value.absent(),
+            Value<String> barcode = const Value.absent(),
             Value<String> remarks = const Value.absent(),
             Value<bool> isDeleted = const Value.absent(),
             Value<DateTime?> cachedAt = const Value.absent(),
@@ -67048,6 +67100,7 @@ class $$StockTransferRequestLinesCacheTableTableManager
             qtyLoose: qtyLoose,
             baseQty: baseQty,
             transferredQty: transferredQty,
+            barcode: barcode,
             remarks: remarks,
             isDeleted: isDeleted,
             cachedAt: cachedAt,
