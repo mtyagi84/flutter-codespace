@@ -15,19 +15,21 @@ import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/theme_presets.dart';
 import '../../../../core/utils/app_logger.dart';
 import '../../../../core/utils/app_number_format.dart';
-import '../../../../core/utils/local_id.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
+import '../../../../core/widgets/mobile_document_picker.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
 import '../../../../core/widgets/offline_banner.dart';
 import '../../../../core/widgets/pending_sync_badge.dart';
 import '../../../../core/widgets/sakal_field_card.dart';
 import '../../../../core/widgets/sakal_field_row.dart';
 import '../../../../core/widgets/sakal_header_action_button.dart';
-import '../../../../core/widgets/sakal_line_item_card.dart';
 import '../../../../core/widgets/sakal_scrollable_table.dart';
 import '../../../../core/widgets/sakal_table_header_bar.dart';
 import '../../domain/repositories/stock_receipt_repository.dart';
 import '../providers/stock_receipt_providers.dart';
+
+part 'stock_receipt_phone.dart';
 
 /// A batch the source transfer actually dispatched — the candidate list for
 /// a batch-tracked receipt line. Unlike Material Issue (draws from whatever
@@ -68,6 +70,8 @@ class _ReceiptLineRow {
   List<_ReceiptBatchCandidate>  batchCandidates  = [];
   List<_ReceiptSerialCandidate> serialCandidates = [];
   bool candidatesLoaded = false;
+  bool candidatesFailed = false;
+  int? savedLineSerial;
 
   _ReceiptLineRow({
     required this.sourceTransferLineSerial,
@@ -116,14 +120,24 @@ class _StockReceiptEntryScreenState extends ConsumerState<StockReceiptEntryScree
   @override String get screenName => RouteNames.stockReceipts;
 
   @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
+  }
+
+  @override
   ScreenHeaderInfo buildScreenHeader() {
     final isOffline = ref.read(sessionProvider)?.offlineMode ?? false;
     final canSaveNow = _status == 'DRAFT' && (_isNew ? canAdd : canEdit);
     final canApproveNow = !isOffline && _status == 'DRAFT' && canApprove && !_isNew;
     final showDesktopActions = !Responsive.isMobile(context);
     return ScreenHeaderInfo(
-      title: _receiptNo != null ? 'Stock Receipt · $_receiptNo' : 'New Stock Receipt',
-      subtitle: _status == 'APPROVED' ? null : (_receiptNo != null ? 'Draft' : 'Unsaved draft'),
+      title: showDesktopActions
+          ? (_receiptNo != null ? 'Stock Receipt · $_receiptNo' : 'New Stock Receipt')
+          : (_receiptNo ?? 'New stock receipt'),
+      subtitle: !showDesktopActions && !_isNew
+          ? (_status == 'DRAFT' ? 'Stock receipt · Draft' : 'Stock receipt')
+          : _status == 'APPROVED' ? null : (_receiptNo != null ? 'Draft' : 'Unsaved draft'),
+      mobileBackgroundColor: pine,
       badgeText: _status == 'APPROVED' ? 'APPROVED' : null,
       badgeColor: _status == 'APPROVED' ? AppColors.positive : null,
       trailingBadge: _receiptNo != null ? PendingSyncBadge(documentType: 'STOCK_RECEIPT', documentId: _receiptNo!) : null,
@@ -133,7 +147,7 @@ class _StockReceiptEntryScreenState extends ConsumerState<StockReceiptEntryScree
               if (canApproveNow) SakalHeaderActionButton(label: 'Approve', icon: Icons.check_circle_outline, kind: SakalActionKind.approve, loading: _approving, onPressed: _approving ? null : _approveReceipt),
               if (_receiptNo != null) SakalHeaderActionButton(label: 'Print', icon: Icons.print_outlined, kind: SakalActionKind.neutral, loading: _printing, onPressed: _printing ? null : _printReceipt),
             ]
-          : (_receiptNo != null ? [_buildPrintButton()] : const []),
+          : const [],
     );
   }
 
@@ -164,6 +178,12 @@ class _StockReceiptEntryScreenState extends ConsumerState<StockReceiptEntryScree
   bool    _saving = false;
   bool    _approving = false;
   bool    _printing = false;
+  bool _selecting = false;
+  bool _alertOpen = false;
+  bool _dirty = false;
+  void _updatePhone(VoidCallback update) => setState(update);
+  bool get _busy => _saving || _approving || _selecting;
+  bool get _editable => _status == 'DRAFT' && (_isNew ? canAdd : canEdit);
 
   List<Map<String, dynamic>> _postedVouchers = [];
   final Map<String, List<Map<String, dynamic>>> _voucherLines = {};
@@ -189,12 +209,19 @@ class _StockReceiptEntryScreenState extends ConsumerState<StockReceiptEntryScree
     final session = ref.read(sessionProvider)!;
     setState(() { _loading = true; _error = null; });
     try {
+      for (final l in _lines) { l.dispose(); }
+      _lines.clear();
       _users = await _ds.getUsersForAutocomplete(clientId: session.clientId, companyId: session.companyId);
-      if (widget.editReceiptNo != null) {
+      if (!mounted) return;
+      final phone = Responsive.isMobile(context);
+      final existing = widget.editReceiptNo ?? _receiptNo;
+      if (existing != null) {
         final header = await _ds.getHeader(
           clientId: session.clientId, companyId: session.companyId,
-          receiptNo: widget.editReceiptNo!, receiptDate: widget.editReceiptDate,
+          receiptNo: existing, receiptDate: widget.editReceiptDate ?? (_receiptNo == null ? null : _fmtDate(_receiptDate)),
         );
+        if (!mounted) return;
+        if (phone && header == null) throw StateError('Receipt unavailable');
         if (header != null) {
           _receiptNo          = header['receipt_no'] as String;
           _receiptDate         = DateTime.parse(header['receipt_date'] as String);
@@ -222,6 +249,7 @@ class _StockReceiptEntryScreenState extends ConsumerState<StockReceiptEntryScree
             clientId: session.clientId, companyId: session.companyId,
             receiptNo: _receiptNo!, receiptDate: _fmtDate(_receiptDate),
           );
+          if (!mounted) return;
           final newRows = <_ReceiptLineRow>[];
           for (final sl in savedLines) {
             final product = sl['product'] as Map<String, dynamic>?;
@@ -241,13 +269,14 @@ class _StockReceiptEntryScreenState extends ConsumerState<StockReceiptEntryScree
               initialQtyLoose: (sl['received_qty_loose'] as num? ?? 0).toDouble(),
             );
             row.remarksCtrl.text = sl['remarks'] as String? ?? '';
+            row.savedLineSerial = (sl['serial_no'] as num?)?.toInt() ?? newRows.length + 1;
             _lines.add(row);
             newRows.add(row);
           }
 
           for (final row in newRows) {
             if (row.isBatchTracked || row.isSerialTracked) {
-              unawaited(_loadExistingCandidates(row, newRows.indexOf(row) + 1));
+              unawaited(_loadExistingCandidates(row, row.savedLineSerial!));
             }
           }
         }
@@ -255,10 +284,11 @@ class _StockReceiptEntryScreenState extends ConsumerState<StockReceiptEntryScree
         unawaited(_loadReceivableTransfers());
       }
 
-      if (mounted) setState(() => _loading = false);
-      if (_status == 'APPROVED') unawaited(_loadPostedVouchers());
-    } catch (e) {
-      if (mounted) setState(() { _loading = false; _error = 'Could not load: $e'; });
+      if (mounted) setState(() { _loading = false; _dirty = false; });
+      if (mounted && _status == 'APPROVED') unawaited(_loadPostedVouchers());
+    } catch (e, st) {
+      AppLogger.error('StockReceiptInit', e, st);
+      if (mounted) setState(() { _loading = false; _error = ErrorPresenter.format(e, action: 'load this stock receipt'); });
     }
   }
 
@@ -282,7 +312,7 @@ class _StockReceiptEntryScreenState extends ConsumerState<StockReceiptEntryScree
       final transferLines = await _ds.getTransferLines(
         clientId: session.clientId, companyId: session.companyId, transferNo: transferNo, transferDate: transferDate,
       );
-      if (!mounted) return;
+      if (!mounted || !_editable) return;
       for (final l in _lines) { l.dispose(); }
       _lines.clear();
       final newRows = <_ReceiptLineRow>[];
@@ -296,6 +326,13 @@ class _StockReceiptEntryScreenState extends ConsumerState<StockReceiptEntryScree
         for (final tl in transferLines) {
           final product = tl['product'] as Map<String, dynamic>?;
           final uom     = tl['uom'] as Map<String, dynamic>?;
+          final dispatched = (tl['base_qty'] as num? ?? 0).toDouble();
+          final factor = (tl['uom_conversion_factor'] as num? ?? 1).toDouble();
+          // Dispatched qty is in base units; the Pack field is multiplied by
+          // the conversion factor, so split it back into packs + loose.
+          final packOnly = session.qtyEntryMode == 'PACK_ONLY';
+          final packs = factor > 1 ? (packOnly ? dispatched / factor : (dispatched / factor).floorToDouble()) : dispatched;
+          final loose = factor > 1 && !packOnly ? dispatched - packs * factor : 0.0;
           final row = _ReceiptLineRow(
             sourceTransferLineSerial: tl['serial_no'] as int,
             productId: tl['product_id'] as String,
@@ -307,7 +344,8 @@ class _StockReceiptEntryScreenState extends ConsumerState<StockReceiptEntryScree
             barcode: tl['barcode'] as String?,
             trackingType: product?['tracking_type'] as String? ?? 'NONE',
             // Default to fully received — user reduces to record a shortfall.
-            initialQtyPack: (tl['base_qty'] as num? ?? 0).toDouble(),
+            initialQtyPack: packs,
+            initialQtyLoose: loose,
           );
           _lines.add(row);
           newRows.add(row);
@@ -324,6 +362,7 @@ class _StockReceiptEntryScreenState extends ConsumerState<StockReceiptEntryScree
 
   Future<void> _loadCandidatesForNewLine(_ReceiptLineRow row) async {
     final session = ref.read(sessionProvider)!;
+    bool current() => mounted && _lines.contains(row);
     try {
       if (row.isBatchTracked) {
         final rows = await _ds.getDispatchedBatches(
@@ -334,23 +373,26 @@ class _StockReceiptEntryScreenState extends ConsumerState<StockReceiptEntryScree
           batchNo: b['batch_no'] as String, expiryDate: b['expiry_date'] as String?,
           manufacturingDate: b['manufacturing_date'] as String?, dispatchedQty: b['base_qty'] as num? ?? 0,
         )).toList();
-        if (mounted) setState(() { row.batchCandidates = candidates; row.candidatesLoaded = true; });
+        if (current()) setState(() { row.batchCandidates = candidates; row.candidatesLoaded = true; });
       } else if (row.isSerialTracked) {
         final rows = await _ds.getDispatchedSerials(
           clientId: session.clientId, companyId: session.companyId,
           transferNo: _sourceTransferNo!, transferDate: _sourceTransferDate!, lineSerial: row.sourceTransferLineSerial,
         );
         final candidates = rows.map((s) => _ReceiptSerialCandidate(serialNo: s['serial_no'] as String)).toList();
-        if (mounted) setState(() { row.serialCandidates = candidates; row.candidatesLoaded = true; });
+        if (current()) setState(() { row.serialCandidates = candidates; row.candidatesLoaded = true; });
       }
     } catch (e, st) {
       AppLogger.error('StockReceiptLoadCandidatesForNewLine', e, st);
-      if (mounted) _showSnack(ErrorPresenter.format(e, action: 'load batch/serial data for "${row.productDisplay}"'), color: AppColors.negative);
+      if (!current()) return;
+      setState(() => row.candidatesFailed = true);
+      _showSnack(ErrorPresenter.format(e, action: 'load batch/serial data for "${row.productDisplay}"'), color: AppColors.negative);
     }
   }
 
   Future<void> _loadExistingCandidates(_ReceiptLineRow row, int lineSerial) async {
     final session = ref.read(sessionProvider)!;
+    bool current() => mounted && _lines.contains(row) && row.savedLineSerial == lineSerial;
     try {
       if (row.isBatchTracked) {
         final dispatched = await _ds.getDispatchedBatches(
@@ -368,7 +410,7 @@ class _StockReceiptEntryScreenState extends ConsumerState<StockReceiptEntryScree
           if (savedMap.containsKey(batchNo)) c.qtyCtrl.text = savedMap[batchNo].toString();
           return c;
         }).toList();
-        if (mounted) setState(() { row.batchCandidates = candidates; row.candidatesLoaded = true; });
+        if (current()) setState(() { row.batchCandidates = candidates; row.candidatesLoaded = true; });
       } else if (row.isSerialTracked) {
         final dispatched = await _ds.getDispatchedSerials(
           clientId: session.clientId, companyId: session.companyId,
@@ -380,11 +422,13 @@ class _StockReceiptEntryScreenState extends ConsumerState<StockReceiptEntryScree
         );
         final savedSet = saved.map((s) => s['serial_no'] as String).toSet();
         final candidates = dispatched.map((s) => _ReceiptSerialCandidate(serialNo: s['serial_no'] as String, selected: savedSet.contains(s['serial_no']))).toList();
-        if (mounted) setState(() { row.serialCandidates = candidates; row.candidatesLoaded = true; });
+        if (current()) setState(() { row.serialCandidates = candidates; row.candidatesLoaded = true; });
       }
     } catch (e, st) {
       AppLogger.error('StockReceiptLoadExistingCandidates', e, st);
-      if (mounted) _showSnack(ErrorPresenter.format(e, action: 'load batch/serial data for "${row.productDisplay}"'), color: AppColors.negative);
+      if (!current()) return;
+      setState(() => row.candidatesFailed = true);
+      _showSnack(ErrorPresenter.format(e, action: 'load batch/serial data for "${row.productDisplay}"'), color: AppColors.negative);
     }
   }
 
@@ -438,6 +482,7 @@ class _StockReceiptEntryScreenState extends ConsumerState<StockReceiptEntryScree
   }
 
   Future<bool> _saveDraft() async {
+    if (_busy || !_editable) return false;
     if (_sourceTransferNo == null) { _showSnack('Select a Stock Transfer to receive.', color: AppColors.negative); return false; }
     if (_lines.isEmpty) { _showSnack('The selected transfer has no lines.', color: AppColors.negative); return false; }
     for (final l in _lines) {
@@ -489,38 +534,51 @@ class _StockReceiptEntryScreenState extends ConsumerState<StockReceiptEntryScree
       }).toList();
 
       if (session.offlineMode) {
-        final localId = generateLocalId();
-        await ref.read(syncEngineProvider).enqueue(
+        final repository = _ds;
+        // queueDraft re-uses the pending entry when a LOCAL draft is saved
+        // again, instead of queueing a second copy.
+        final localId = await ref.read(syncEngineProvider).queueDraft(
           documentType: 'STOCK_RECEIPT',
-          documentId:   localId,
-          endpoint:     '/rpc/fn_save_stock_receipt',
-          payload:      {'p_header': header, 'p_lines': lines, 'p_batches': batches, 'p_serials': serials, 'p_user_id': session.userId},
+          numberField: 'receipt_no',
+          endpoint: '/rpc/fn_save_stock_receipt',
+          payload: {'p_header': header, 'p_lines': lines, 'p_batches': batches, 'p_serials': serials, 'p_user_id': session.userId},
+          cache: (id) => repository.cacheReceiptLocally(effectiveReceiptNo: id, header: header, lines: lines, batches: batches, serials: serials),
         );
-        await _ds.cacheReceiptLocally(effectiveReceiptNo: localId, header: header, lines: lines, batches: batches, serials: serials);
         if (mounted) {
-          setState(() { _receiptNo = localId; _saving = false; });
+          setState(() { _receiptNo = localId; _saving = false; _dirty = false; });
           _showSnack('Saved offline — will sync when online.', color: AppColors.secondary);
           return true;
         }
       } else {
-        final receiptNo = await _ds.save(header: header, lines: lines, batches: batches, serials: serials, userId: session.userId);
-        unawaited(_ds.cacheReceiptLocally(effectiveReceiptNo: receiptNo, header: header, lines: lines, batches: batches, serials: serials));
+        final repository = _ds;
+        final receiptNo = await repository.save(header: header, lines: lines, batches: batches, serials: serials, userId: session.userId);
+        unawaited(repository.cacheReceiptLocally(effectiveReceiptNo: receiptNo, header: header, lines: lines, batches: batches, serials: serials));
         if (mounted) {
-          setState(() { _receiptNo = receiptNo; _saving = false; });
+          setState(() {
+            _receiptNo = receiptNo; _saving = false; _dirty = false;
+            for (var i = 0; i < _lines.length; i++) { _lines[i].savedLineSerial = i + 1; }
+          });
           _showSnack('Stock Receipt $receiptNo saved.', color: AppColors.positive);
         }
       }
       return true;
-    } on DioException catch (e) {
-      setState(() { _saving = false; _actionError = e.response?.data?['message'] ?? _serverError(e); });
+    } on DioException catch (e, st) {
+      AppLogger.error('StockReceiptSave', e, st);
+      if (mounted) setState(() { _saving = false; _actionError = _serverError(e); });
       return false;
-    } catch (e) {
-      setState(() { _saving = false; _actionError = 'Unexpected error: $e'; });
+    } catch (e, st) {
+      AppLogger.error('StockReceiptSave', e, st);
+      if (mounted) setState(() { _saving = false; _actionError = ErrorPresenter.format(e, action: 'save this receipt'); });
       return false;
     }
   }
 
   Future<void> _approveReceipt() async {
+    final phone = Responsive.isMobile(context);
+    if (phone && (_receiptNo == null || !canApprove || _busy || _status != 'DRAFT' ||
+        ref.read(sessionProvider)?.offlineMode != false)) {
+      return;
+    }
     if (_receiptNo == null) {
       final saved = await _saveDraft();
       if (!saved) return;
@@ -532,7 +590,7 @@ class _StockReceiptEntryScreenState extends ConsumerState<StockReceiptEntryScree
     }
 
     final hasShortfall = _lines.any((l) => l.shortfallQty > 0.0001);
-    final confirmed = await showDialog<bool>(
+    final confirmed = phone ? await _confirmApproval(hasShortfall) : await showDialog<bool>(
       context: context,
       builder: (_) => AlertDialog(
         title: const Text('Approve Stock Receipt'),
@@ -549,7 +607,7 @@ class _StockReceiptEntryScreenState extends ConsumerState<StockReceiptEntryScree
         ],
       ),
     );
-    if (confirmed != true) return;
+    if (!mounted || confirmed != true || _status != 'DRAFT' || _busy) return;
 
     final session = ref.read(sessionProvider)!;
     setState(() { _approving = true; _actionError = null; });
@@ -563,10 +621,12 @@ class _StockReceiptEntryScreenState extends ConsumerState<StockReceiptEntryScree
         _showSnack('Stock Receipt $_receiptNo approved.', color: AppColors.positive);
         await _init();
       }
-    } on DioException catch (e) {
-      setState(() { _actionError = e.response?.data?['message'] ?? _serverError(e); });
-    } catch (e) {
-      setState(() { _actionError = 'Unexpected error: $e'; });
+    } on DioException catch (e, st) {
+      AppLogger.error('StockReceiptApprove', e, st);
+      if (mounted) setState(() { _actionError = _serverError(e); });
+    } catch (e, st) {
+      AppLogger.error('StockReceiptApprove', e, st);
+      if (mounted) setState(() { _actionError = ErrorPresenter.format(e, action: 'approve this receipt'); });
     } finally {
       if (mounted) setState(() => _approving = false);
     }
@@ -583,8 +643,7 @@ class _StockReceiptEntryScreenState extends ConsumerState<StockReceiptEntryScree
   // UUID->name resolution already done on this screen.
   String? _resolveUserName(String? userId) {
     if (userId == null) return null;
-    final match = _users.firstWhere((u) => u['id'] == userId, orElse: () => const {});
-    return match['full_name'] as String?;
+    return _users.where((u) => u['id'] == userId).firstOrNull?['full_name'] as String?;
   }
 
   Map<String, dynamic> _buildPrintDocument(Map<String, dynamic> company) => {
@@ -639,8 +698,8 @@ class _StockReceiptEntryScreenState extends ConsumerState<StockReceiptEntryScree
       icon: _printing
           ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
           : const Icon(Icons.print_outlined),
-      color: AppColors.primary,
-      onPressed: _printing ? null : _printReceipt,
+      color: Responsive.isMobile(context) ? green : AppColors.primary,
+      onPressed: _printing || _busy ? null : _printReceipt,
     ),
   );
 
@@ -654,7 +713,21 @@ class _StockReceiptEntryScreenState extends ConsumerState<StockReceiptEntryScree
 
   void _showSnack(String msg, {Color? color}) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg), backgroundColor: color));
+    final phone = Responsive.isMobile(context);
+    if (color == AppColors.negative && phone) {
+      unawaited(_problem(msg));
+      return;
+    }
+    final messenger = ScaffoldMessenger.of(context);
+    if (phone) messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(SnackBar(
+      content: Text(msg),
+      backgroundColor: phone ? pine : color,
+      behavior: phone ? SnackBarBehavior.floating : null,
+      margin: phone ? const EdgeInsets.fromLTRB(
+        DocumentUi.edge, DocumentUi.sm, DocumentUi.edge, DocumentUi.reviewHeight,
+      ) : null,
+    ));
   }
 
   Future<void> _pickDate(DateTime? current, ValueChanged<DateTime> onPicked) async {
@@ -678,18 +751,14 @@ class _StockReceiptEntryScreenState extends ConsumerState<StockReceiptEntryScree
     // multi-button Save/Approve row stays here as body content.
     refreshScreenHeader();
 
+    if (isMobile) {
+      return _ReceiptPhone(page: this, save: canSave, approve: showApprove, loose: showLooseQty);
+    }
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (isOffline) const OfflineBanner(),
-        if (isMobile && (canSave || showApprove))
-          Padding(
-            padding: const EdgeInsets.fromLTRB(24, 20, 24, 4),
-            child: Align(
-              alignment: Alignment.centerRight,
-              child: _buildActionButtons(canSave: canSave, canApprove: showApprove),
-            ),
-          ),
         const Divider(height: 20),
         Expanded(
           child: _loading
@@ -716,19 +785,6 @@ class _StockReceiptEntryScreenState extends ConsumerState<StockReceiptEntryScree
       ],
     );
   }
-
-  Widget _buildActionButtons({required bool canSave, required bool canApprove}) => Row(mainAxisSize: MainAxisSize.min, children: [
-    if (canSave) FilledButton(
-      onPressed: _saving ? null : _saveDraft,
-      child: _saving ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)) : const Text('Save Draft'),
-    ),
-    if (canSave && canApprove) const SizedBox(width: 12),
-    if (canApprove) FilledButton(
-      onPressed: _approving ? null : _approveReceipt,
-      style: FilledButton.styleFrom(backgroundColor: AppColors.secondary),
-      child: _approving ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)) : const Text('Approve'),
-    ),
-  ]);
 
   Widget _errorBanner(String msg, {VoidCallback? onRetry}) => Container(
     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
@@ -836,10 +892,7 @@ class _StockReceiptEntryScreenState extends ConsumerState<StockReceiptEntryScree
           const Text('Dispatched quantity is pre-filled as fully received — reduce a line to record a shortfall.',
               style: TextStyle(fontSize: 11, color: AppColors.textSecondary)),
           const SizedBox(height: 12),
-          if (isMobile)
-            ...lineWidgets
-          else
-            SakalScrollableTable(
+          SakalScrollableTable(
               header: _buildLinesHeader(showLooseQty),
               rows: lineWidgets,
             ),
@@ -905,19 +958,6 @@ class _StockReceiptEntryScreenState extends ConsumerState<StockReceiptEntryScree
             if (row.isBatchTracked || row.isSerialTracked) _buildBatchSerialEditor(row, locked),
           ])
         : null;
-
-    if (isMobile) {
-      return SakalLineItemCard(
-        title: row.productDisplay.isEmpty ? 'Line' : row.productDisplay,
-        subtitle: 'Dispatched ${row.dispatchedQty.toStringAsFixed(2)}${row.uomLabel != null ? ' ${row.uomLabel}' : ''}',
-        fields: [
-          SizedBox(width: 70, height: 56, child: unitField),
-          SizedBox(width: 110, child: qtyPackField),
-          if (showLooseQty) SizedBox(width: 110, child: qtyLooseField),
-        ],
-        body: extraBody,
-      );
-    }
 
     // Desktop — a continuous row under _buildLinesHeader's dark bar, same
     // left-to-right column order/widths as that header (see the "Line-items

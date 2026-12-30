@@ -9,12 +9,16 @@ import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/theme_presets.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
+import '../../../../core/widgets/mobile_document_list.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
 import '../../../../core/widgets/offline_banner.dart';
 import '../../../../core/widgets/pending_sync_badge.dart';
 import '../../../../core/widgets/sakal_adaptive_list.dart';
 import '../../../../core/widgets/sakal_field_card.dart';
 import '../../data/models/stock_receipt_model.dart';
 import '../providers/stock_receipt_providers.dart';
+
+part 'stock_receipt_list_phone.dart';
 
 class StockReceiptListScreen extends ConsumerStatefulWidget {
   const StockReceiptListScreen({super.key});
@@ -29,8 +33,10 @@ class _StockReceiptListScreenState extends ConsumerState<StockReceiptListScreen>
 
   @override
   ScreenHeaderInfo buildScreenHeader() => ScreenHeaderInfo(
-        title: 'Stock Receipt',
-        actions: canAdd
+        title: Responsive.isMobile(context) ? 'Stock receipts' : 'Stock Receipt',
+        subtitle: Responsive.isMobile(context) ? ref.read(sessionProvider)?.companyName : null,
+        mobileBackgroundColor: pine,
+        actions: canAdd && !Responsive.isMobile(context)
             ? [
                 Padding(
                   padding: const EdgeInsets.only(right: 8),
@@ -70,7 +76,15 @@ class _StockReceiptListScreenState extends ConsumerState<StockReceiptListScreen>
     super.dispose();
   }
 
+  int _loadVersion = 0;
+
+  @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
+  }
+
   Future<void> _load() async {
+    final version = ++_loadVersion;
     final session = ref.read(sessionProvider)!;
     setState(() { _loading = true; _error = null; });
     try {
@@ -80,7 +94,7 @@ class _StockReceiptListScreenState extends ConsumerState<StockReceiptListScreen>
         ),
         ref.read(syncEngineProvider).pendingDocumentIds('STOCK_RECEIPT'),
       ]);
-      if (mounted) {
+      if (mounted && version == _loadVersion) {
         setState(() {
           _rows       = results[0] as List<StockReceiptHeader>;
           _pendingIds = results[1] as Set<String>;
@@ -88,7 +102,7 @@ class _StockReceiptListScreenState extends ConsumerState<StockReceiptListScreen>
         });
       }
     } catch (e) {
-      if (mounted) setState(() { _loading = false; _error = 'Could not load stock receipts: $e'; });
+      if (mounted && version == _loadVersion) setState(() { _loading = false; _error = 'Could not load stock receipts: $e'; });
     }
   }
 
@@ -121,6 +135,15 @@ class _StockReceiptListScreenState extends ConsumerState<StockReceiptListScreen>
     final isOffline = session?.offlineMode ?? false;
     final rows = _filtered;
     final isMobile = Responsive.isMobile(context);
+
+    refreshScreenHeader();
+    if (isMobile) {
+      final visible = _searchText.isEmpty ? _rows : _rows.where((r) =>
+        [r.receiptNo, r.fromLocationName, r.toLocationName, r.sourceTransferNo ?? '']
+            .any((s) => s.toLowerCase().contains(_searchText))).toList();
+      // AppShell already owns the mobile offline banner.
+      return _ReceiptList(page: this, rows: visible);
+    }
 
     final statusField = SakalFieldCard(
       label: 'Status', editable: true,
