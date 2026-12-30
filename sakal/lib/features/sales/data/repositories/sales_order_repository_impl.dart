@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../../../../core/utils/product_lookup.dart';
 import '../../domain/repositories/sales_order_repository.dart';
 import '../datasources/sales_order_remote_ds.dart';
 import '../datasources/sales_order_local_ds.dart';
@@ -193,7 +194,8 @@ class SalesOrderRepositoryImpl implements SalesOrderRepository {
     required String clientId,
     required String companyId,
     String? search,
-  }) => _remote.getProductsForPicker(clientId: clientId, companyId: companyId, search: search);
+    ProductLookup? lookup,
+  }) => _remote.getProductsForPicker(clientId: clientId, companyId: companyId, search: search, lookup: lookup);
 
   @override
   Future<Map<String, dynamic>?> getProductByCode({

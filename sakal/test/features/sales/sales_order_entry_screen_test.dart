@@ -1,7 +1,16 @@
+import 'dart:convert';
+import 'package:drift/native.dart';
+import 'package:sakal/core/database/app_database.dart';
+import 'package:sakal/features/sales/data/datasources/sales_order_local_ds.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
+import 'package:sakal/core/models/menu_models.dart';
+import 'package:sakal/core/providers/session_provider.dart';
+import 'package:sakal/core/router/route_names.dart';
+import 'package:sakal/core/utils/responsive.dart';
+import 'package:sakal/core/utils/product_lookup.dart';
 import 'package:sakal/core/layout/screen_header.dart';
 import 'package:sakal/core/providers/master_cache_providers.dart';
 import 'package:sakal/core/sync/sync_engine.dart';
@@ -51,14 +60,7 @@ Finder _findFieldLabel(String label) => find.byWidgetPredicate(
 ScreenHeaderInfo? _readHeader(WidgetTester tester, Finder screenFinder) =>
     ProviderScope.containerOf(tester.element(screenFinder)).read(screenHeaderProvider);
 
-/// Forces a viewport narrower than the app's 600px mobile breakpoint —
-/// flutter_test's own default (~800x600) falls on the DESKTOP side of that
-/// threshold, so the Lines section's isMobile branch (SakalLineItemCard,
-/// whose title carries the '${idx+1}. ...' numeric prefix — the desktop row
-/// never renders that prefixed string, only the bare product value) would
-/// otherwise never render; these tests were written against that
-/// mobile-card shape. Tall enough (1600) that autocomplete overlays / below-
-/// the-fold content still build.
+/// Tall enough for all details after expanding the phone sections.
 void _useMobileViewport(WidgetTester tester) {
   tester.view.physicalSize = const Size(400, 1600);
   tester.view.devicePixelRatio = 1.0;
@@ -69,6 +71,7 @@ void main() {
   late MockSalesOrderRepository mockRepo;
 
   setUpAll(() {
+    registerFallbackValue(const ProductLookup(barcodes:false, partNumbers:false));
     registerFallbackValue(_FakeStringDynamicMap());
     registerFallbackValue(_FakeStringDynamicMapList());
   });
@@ -144,9 +147,9 @@ void main() {
   // DioClient/a real datasource. accountsProvider is overridden defensively
   // too even though it's only read lazily inside the Customer picker's own
   // optionsBuilder (never invoked by these tests, which don't type into it).
-  List<Override> overrides() => [
+  List<Override> overrides({SyncEngine? engine}) => [
         salesOrderRepositoryProvider.overrideWithValue(mockRepo),
-        syncEngineProvider.overrideWithValue(SyncEngine(null)),
+        syncEngineProvider.overrideWithValue(engine ?? SyncEngine(null)),
         accountsProvider.overrideWith((ref) async => [
               {'id': 'cust-001', 'account_code': 'CUS01', 'account_name': 'Customer One', 'account_nature': 'Customer', 'posting_allowed': true},
             ]),
@@ -232,7 +235,7 @@ void main() {
   });
 
   group('Editing an existing DRAFT DIRECT order (resume flow, untracked line)', () {
-    void stubExistingDraft() {
+    void stubExistingDraft({String? barcode, bool quoted = false, String status = 'DRAFT'}) {
       when(() => mockRepo.getHeader(
             clientId: any(named: 'clientId'),
             companyId: any(named: 'companyId'),
@@ -241,10 +244,10 @@ void main() {
           )).thenAnswer((_) async => {
             'order_no': 'SO-001',
             'order_date': '2026-07-01',
-            'status': 'DRAFT',
-            'order_mode': 'DIRECT',
-            'source_quotation_no': null,
-            'source_quotation_date': null,
+            'status': status,
+            'order_mode': quoted ? 'AGAINST_QUOTATION' : 'DIRECT',
+            'source_quotation_no': quoted ? 'SQ-001' : null,
+            'source_quotation_date': quoted ? '2026-07-01' : null,
             'location_id': 'loc-001',
             'customer_id': 'cust-001',
             'customer': {'account_code': 'CUS01', 'account_name': 'Customer One'},
@@ -290,11 +293,11 @@ void main() {
               'tax_group_id': null,
               'delivered_qty': 0,
               'price_source': 'PRICE_MASTER',
-              'source_quotation_line_serial': null,
+              'source_quotation_line_serial': quoted ? 2 : null,
               'item_description': '',
               'price_override_reason': '',
               'remarks': '',
-              'barcode': null,
+              'barcode': barcode,
             },
           ]);
       when(() => mockRepo.getCharges(
@@ -320,7 +323,7 @@ void main() {
       expect(find.byType(CircularProgressIndicator), findsNothing);
 
       final header = _readHeader(tester, find.byType(SalesOrderEntryScreen));
-      expect(header?.title, 'Sales Order · SO-001');
+      expect(header?.title, 'SO-001');
       // buildScreenHeader's badgeText is _status.replaceAll('_', ' ')
       // whenever _orderNo != null, regardless of status value — for a
       // still-DRAFT resumed order that renders the literal 'DRAFT' (all caps).
@@ -328,25 +331,359 @@ void main() {
       expect(find.text('[CUS01] Customer One'), findsOneWidget); // Customer autocomplete field text
       expect(find.text('Main Warehouse'), findsOneWidget); // Location dropdown
       expect(find.text('USD'), findsOneWidget); // Currency dropdown — bare currency_id
+      for (final label in ['Order details','Delivery']) {
+        await tester.tap(find.text(label));
+        await tester.pumpAndSettle();
+      }
       expect(find.text('PO-REF-1'), findsOneWidget); // Customer PO Ref
       expect(find.text('Ship To Address'), findsOneWidget);
       expect(find.text('Bill To Address'), findsOneWidget);
-      expect(find.text('Original remarks'), findsOneWidget); // Remarks — not behind any collapsed section
+      expect(find.text('Original remarks'), findsOneWidget);
 
       // Line — untracked product, single line loaded from the saved draft.
-      expect(find.text('1. [WID-A] Widget A'), findsOneWidget);
+      expect(find.text('[WID-A] Widget A'), findsOneWidget);
       expect(find.text('Piece'), findsOneWidget);
       expect(find.text('10.0'), findsOneWidget); // qtyPackCtrl set via sl['qty_pack'].toString()
       expect(find.text('25.0'), findsOneWidget); // rateCtrl set via sl['rate'].toString()
 
-      // This test forces a MOBILE viewport (_useMobileViewport above) — the
-      // button-consolidation pilot is desktop-only, so Save Draft still
-      // comes from the body's own Wrap row here; header.actions stays
-      // exactly as it always was on mobile (Print only).
       expect(find.text('Save Draft'), findsOneWidget);
-      expect(find.text('Approve'), findsNothing); // canApprove defaults false from the harness's empty menuProvider
-      expect(find.text('Cancel Order'), findsNothing); // showCancel also gated on canApprove
-      expect(header?.actions.length, 1); // Print only, on mobile
+      expect(find.text('Approve'), findsNothing);
+      expect(find.byTooltip('Cancel order'), findsNothing);
+      expect(find.byTooltip('Print / Save as PDF'), findsOneWidget);
+      expect(header?.actions, isEmpty);
+    });
+
+
+    Future<void> openDraft(WidgetTester t,
+        {bool edit = true, bool approve = true, bool offline = false}) async {
+      _useMobileViewport(t);
+      t.view.physicalSize = const Size(320, 700);
+      await pumpApp(
+          t,
+          const TouchLayoutScope(
+              enabled: true, child: SalesOrderEntryScreen(editOrderNo: 'SO-001', editOrderDate: '2026-07-01')),
+          session: testSession(offlineMode: offline).copyWith(enableBarcode: true),
+          overrides: [
+            ...overrides(),
+            menuProvider.overrideWith((_) => [
+                  MenuModule.fromJson({
+                    'module_code': 'SALE',
+                    'module_name': 'Sales',
+                    'groups': [
+                      {
+                        'group_code': 'TX',
+                        'group_name': 'Transactions',
+                        'features': [
+                          {
+                            'feature_code': 'SO',
+                            'feature_name': 'Orders',
+                            'screen_name': RouteNames.salesOrders,
+                            'edit_allowed': edit,
+                            'approve_allowed': approve,
+                          }
+                        ],
+                      }
+                    ],
+                  })
+                ]),
+          ]);
+      await t.pumpAndSettle();
+    }
+
+    testWidgets('approval review respects view-only access and stays in touch mode across rotation', (t) async {
+      stubExistingDraft();
+      await openDraft(t, edit: false);
+      expect(find.byKey(const Key('save_order')), findsNothing);
+      expect(find.text('Find or add product'), findsNothing);
+      expect(find.byTooltip('Remove item'), findsNothing);
+      expect(find.text('Override price'), findsNothing);
+      await t.tap(find.text('Approve'));
+      await t.pumpAndSettle();
+      expect(find.text('Approve sales order'), findsOneWidget);
+      expect(find.text('Approve order'), findsOneWidget);
+      await t.tap(find.byTooltip('Close'));
+      await t.pumpAndSettle();
+      for (final size in [const Size(844, 390), const Size(1280, 800)]) {
+        t.view.physicalSize = size;
+        await t.pumpAndSettle();
+        expect(find.text('Order total'), findsOneWidget);
+        expect(find.text('Approve'), findsOneWidget);
+        expect(t.takeException(), isNull);
+      }
+      verifyNever(() => mockRepo.approve(
+          clientId: any(named: 'clientId'),
+          companyId: any(named: 'companyId'),
+          orderNo: any(named: 'orderNo'),
+          orderDate: any(named: 'orderDate'),
+          approvedBy: any(named: 'approvedBy')));
+    });
+
+    testWidgets('mobile keeps draft edits, hides actions under keyboard and blocks stale approval', (t) async {
+      stubExistingDraft();
+      await openDraft(t);
+      expect(find.byTooltip('Scan barcode'), findsOneWidget);
+      final quantity = find.widgetWithText(TextFormField, '10.0');
+      await t.ensureVisible(quantity);
+      await t.enterText(quantity, '3');
+      t.view.viewInsets = const FakeViewPadding(bottom: 240);
+      await t.pumpAndSettle();
+      expect(find.byKey(const Key('save_order')), findsNothing);
+      t.view.resetViewInsets();
+      await t.pumpAndSettle();
+      await t.tap(find.text('Approve'));
+      await t.pumpAndSettle();
+      expect(find.textContaining('Save your changes'), findsOneWidget);
+      await t.pump(const Duration(seconds: 16));
+      await t.pumpAndSettle();
+      expect(find.text('Check sales order'), findsNothing);
+      expect(find.widgetWithText(TextFormField, '3'), findsOneWidget);
+      expect(find.text('USD 75.00'), findsWidgets);
+    });
+
+    testWidgets('mobile cancellation requires a trimmed reason and preserves the order identity', (t) async {
+      stubExistingDraft();
+      when(() => mockRepo.cancel(
+          clientId: 'client-001',
+          companyId: 'company-001',
+          orderNo: 'SO-001',
+          orderDate: '2026-07-01',
+          reason: 'Duplicate',
+          userId: 'user-001')).thenAnswer((_) async {});
+      await openDraft(t);
+      await t.tap(find.byTooltip('Cancel order'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Cancel order'));
+      await t.pumpAndSettle();
+      expect(find.text('Enter a cancellation reason.'), findsOneWidget);
+      await t.enterText(find.byType(TextFormField).last, '  Duplicate  ');
+      await t.pumpAndSettle();
+      stubExistingDraft(status: 'CANCELLED');
+      await t.tap(find.text('Cancel order'));
+      await _pumpBriefly(t, times: 12);
+      verify(() => mockRepo.cancel(
+          clientId: 'client-001',
+          companyId: 'company-001',
+          orderNo: 'SO-001',
+          orderDate: '2026-07-01',
+          reason: 'Duplicate',
+          userId: 'user-001')).called(1);
+      expect(find.text('Approve'), findsNothing);
+      expect(find.byKey(const Key('save_order')), findsNothing);
+    });
+
+    testWidgets('reopened quotation draft uses the matching source serial and rejects excess', (t) async {
+      stubExistingDraft(quoted: true);
+      when(() =>
+          mockRepo.getQuotationLines(
+              clientId: 'client-001',
+              companyId: 'company-001',
+              quotationNo: 'SQ-001',
+              quotationDate: '2026-07-01')).thenAnswer((_) async => [
+            {'serial_no': 1, 'product_id': 'prod-001', 'base_qty': 80, 'converted_qty': 1},
+            {'serial_no': 2, 'product_id': 'prod-001', 'base_qty': 12, 'converted_qty': 4},
+          ]);
+      await openDraft(t);
+      expect(find.text('Remaining · 8.00'), findsOneWidget);
+      expect(find.byTooltip('Scan barcode'), findsNothing);
+      expect(find.text('Find or add product'), findsNothing);
+      await t.tap(find.byKey(const Key('save_order')));
+      await t.pumpAndSettle();
+      expect(find.textContaining('cannot convert more than the remaining'), findsOneWidget);
+      await t.pump(const Duration(seconds: 16));
+      await t.pumpAndSettle();
+      when(() => mockRepo.save(
+          header: any(named: 'header'),
+          lines: any(named: 'lines'),
+          charges: any(named: 'charges'),
+          userId: any(named: 'userId'))).thenAnswer((_) async => 'SO-001');
+      when(() => mockRepo.cacheOrderLocally(
+          effectiveOrderNo: any(named: 'effectiveOrderNo'),
+          header: any(named: 'header'),
+          lines: any(named: 'lines'),
+          charges: any(named: 'charges'))).thenAnswer((_) async {});
+      await t.enterText(find.widgetWithText(TextFormField, '10.0'), '6');
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const Key('save_order')));
+      await _pumpBriefly(t);
+      final lines = verify(() => mockRepo.save(
+          header: any(named: 'header'),
+          lines: captureAny(named: 'lines'),
+          charges: any(named: 'charges'),
+          userId: any(named: 'userId'))).captured.single as List;
+      expect(lines.single['source_quotation_line_serial'], 2);
+      expect(lines.single['base_qty'], 6);
+      expect(lines.single['rate'], 25);
+    });
+
+    testWidgets('offline quotation draft stays view-only', (t) async {
+      stubExistingDraft(quoted: true);
+      await openDraft(t, offline: true);
+      expect(find.byKey(const Key('save_order')), findsNothing);
+      expect(find.byTooltip('Cancel order'), findsNothing);
+      expect(find.text('Approve'), findsNothing);
+      expect(find.text('Connect to edit a quotation order.'), findsOneWidget);
+      verifyNever(() => mockRepo.getQuotationLines(
+          clientId: any(named: 'clientId'),
+          companyId: any(named: 'companyId'),
+          quotationNo: any(named: 'quotationNo'),
+          quotationDate: any(named: 'quotationDate')));
+    });
+
+    testWidgets('Direct order keeps the scanned packaging, lookup options, quantity and price in the save',
+        (t) async {
+      stubExistingDraft();
+      when(() => mockRepo.getProductsForPicker(
+          clientId: 'client-001',
+          companyId: 'company-001',
+          lookup: any(named: 'lookup'),
+          search: any(named: 'search'))).thenAnswer((call) async {
+        final flags = call.namedArguments[#lookup] as ProductLookup?;
+        if (flags == null) return [];
+        return flags.matches([
+          {
+            'id': 'prod-002',
+            'product_code': 'WID-B',
+            'product_name': 'Widget B',
+            'base_uom_id': 'piece',
+            'part_number': 'PN-002',
+            'uoms': [
+              {
+                'uom_id': 'box',
+                'barcode': 'B-12',
+                'conversion_factor': 12,
+                'uom': {'description': 'Box'}
+              }
+            ],
+          }
+        ], call.namedArguments[#search] as String);
+      });
+      when(() => mockRepo.getActivePrice(
+          clientId: 'client-001',
+          companyId: 'company-001',
+          locationId: 'loc-001',
+          productId: 'prod-002',
+          uomId: 'box',
+          customerId: 'cust-001',
+          asOfDate: '2026-07-01',
+          currencyCode: 'USD')).thenAnswer((_) async => {'selling_price': 4});
+      when(() => mockRepo.save(
+          header: any(named: 'header'),
+          lines: any(named: 'lines'),
+          charges: any(named: 'charges'),
+          userId: any(named: 'userId'))).thenAnswer((_) async => 'SO-001');
+      when(() => mockRepo.cacheOrderLocally(
+          effectiveOrderNo: any(named: 'effectiveOrderNo'),
+          header: any(named: 'header'),
+          lines: any(named: 'lines'),
+          charges: any(named: 'charges'))).thenAnswer((_) async {});
+      _useMobileViewport(t);
+      await pumpApp(t, const SalesOrderEntryScreen(editOrderNo: 'SO-001', editOrderDate: '2026-07-01'),
+          session: testSession().copyWith(enableBarcode: true, enablePartNumber: true), overrides: overrides());
+      await t.pumpAndSettle();
+      await t.tap(find.text('Find or add product'));
+      await t.pumpAndSettle();
+      final search = find.byKey(const Key('mobile_product_search'));
+      await t.enterText(search, 'PN-002');
+      await t.pump(const Duration(milliseconds: 400));
+      await t.pumpAndSettle();
+      expect(find.textContaining('Part PN-002'), findsOneWidget);
+      await t.enterText(search, 'B-12');
+      await t.pump(const Duration(milliseconds: 400));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Widget B'));
+      await t.pumpAndSettle();
+      expect(find.text('Box'), findsOneWidget);
+      final quantity = find.widgetWithText(TextFormField, 'Qty pack').last;
+      await t.enterText(quantity, '2');
+      await t.enterText(find.widgetWithText(TextFormField, 'Qty loose').last, '3');
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const Key('save_order')));
+      await _pumpBriefly(t);
+      final lines = verify(() => mockRepo.save(
+          header: any(named: 'header'),
+          lines: captureAny(named: 'lines'),
+          charges: any(named: 'charges'),
+          userId: any(named: 'userId'))).captured.single as List;
+      expect(lines.last['uom_id'], 'box');
+      expect(lines.last['barcode'], 'B-12');
+      expect(lines.last['rate'], 4);
+      expect(lines.last['base_qty'], 27);
+    });
+
+    testWidgets('mobile price override requires a reason', (t) async {
+      stubExistingDraft();
+      await openDraft(t);
+      await t.ensureVisible(find.text('Override price'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Override price'));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const Key('save_order')));
+      await t.pumpAndSettle();
+      expect(find.textContaining('enter a reason for the price override'), findsOneWidget);
+      await t.pump(const Duration(seconds: 16));
+      await t.pumpAndSettle();
+    });
+
+    testWidgets('profile without sales controls hides cost and prevents price override and discount',
+        (t) async {
+      stubExistingDraft();
+      when(() => mockRepo.getUserSalesControls(
+          clientId: 'client-001', companyId: 'company-001', userId: 'user-001')).thenAnswer((_) async => null);
+      await openDraft(t);
+      expect(find.textContaining('Cost ·'), findsNothing);
+      expect(find.text('Override price'), findsNothing);
+      expect(find.text('Discount %'), findsNothing);
+      expect(t.widget<TextFormField>(find.widgetWithText(TextFormField, 'Rate')).controller?.text, '25.0');
+      expect(
+          t
+              .widget<EditableText>(find.descendant(
+                  of: find.widgetWithText(TextFormField, 'Rate'), matching: find.byType(EditableText)))
+              .readOnly,
+          isTrue);
+    });
+
+    testWidgets('two offline edits retain one pending payload and the order display data', (t) async {
+      stubExistingDraft(barcode: '00012');
+      final db = AppDatabase.forTesting(NativeDatabase.memory());
+      addTearDown(db.close);
+      final local = SalesOrderLocalDs(db);
+      when(() => mockRepo.cacheOrderLocally(
+            effectiveOrderNo: any(named: 'effectiveOrderNo'),
+            header: any(named: 'header'),
+            lines: any(named: 'lines'),
+            charges: any(named: 'charges'),
+          )).thenAnswer((call) {
+        final args = call.namedArguments;
+        return local.cacheFromMaps(args[#effectiveOrderNo], args[#header], args[#lines], args[#charges]);
+      });
+      _useMobileViewport(t);
+      await pumpApp(t, const SalesOrderEntryScreen(editOrderNo: 'SO-001', editOrderDate: '2026-07-01'),
+          session: testSession(offlineMode: true).copyWith(enableBarcode: true),
+          overrides: overrides(engine: SyncEngine(db)));
+      await t.pumpAndSettle();
+      for (final qty in ['3', '4']) {
+        await t.enterText(find.widgetWithText(TextFormField, 'Qty pack'), qty);
+        await t.pump();
+        await t.tap(find.byKey(const Key('save_order')));
+        await t.pumpAndSettle();
+        expect(find.text('Approve'), findsNothing);
+      }
+      final pending = await db.select(db.pendingSyncQueue).getSingle();
+      final payload = jsonDecode(pending.payload);
+      expect(payload['p_header']['order_no'], 'SO-001');
+      expect(payload['p_header'].containsKey('customer'), isFalse);
+      expect(payload['p_lines'].single['base_qty'], 4);
+      expect(payload['p_lines'].single.containsKey('product'), isFalse);
+      final header = await db.select(db.salesOrdersCache).getSingle();
+      expect(header.orderNo, pending.documentId);
+      expect(header.orderCurrencyCode, 'USD');
+      expect(header.customerName, 'Customer One');
+      final line = await db.select(db.salesOrderLinesCache).getSingle();
+      expect(line.orderNo, pending.documentId);
+      expect(line.productName, 'Widget A');
+      expect(line.barcode, '00012');
+      expect(line.uomLabel, 'Piece');
+      expect(line.baseQty, 4);
     });
 
     testWidgets('editing remarks and saving calls the repository with the updated payload', (tester) async {
@@ -449,22 +786,27 @@ void main() {
 
       expect(find.text('[CUS01] Customer One'), findsOneWidget);
 
-      await tester.tap(find.text('[CUS01] Customer One'));
+      // The desktop overlay extends past the field's right edge.
+      final option = find.text('[CUS01] Customer One');
+      await tester.tapAt(tester.getTopLeft(option) + const Offset(8, 8));
       await tester.pumpAndSettle();
 
+      verify(() => mockRepo.getCustomerDetails(customerId: 'cust-001')).called(1);
       // _onCustomerSelected sets _customerId/_customerDisplay — the field's
       // own displayed value is the simplest observable proof of selection.
       expect(find.text('[CUS01] Customer One'), findsOneWidget);
     });
 
     testWidgets(
-        'after selecting a customer and adding a line, typing into the Product field shows the matching option, and selecting it updates the line title and unit',
+        'manual search adds a product only after choosing a customer on mobile',
         (tester) async {
       when(() => mockRepo.getCustomerDetails(customerId: any(named: 'customerId')))
           .thenAnswer((_) async => null);
       when(() => mockRepo.getProductsForPicker(
             clientId: any(named: 'clientId'),
             companyId: any(named: 'companyId'),
+            search: any(named: 'search'),
+            lookup: any(named: 'lookup'),
           )).thenAnswer((_) async => [
             {
               'id': 'prod-001',
@@ -477,52 +819,22 @@ void main() {
             },
           ]);
 
-      // Needs BOTH a narrow width (<600px, to reach the isMobile branch —
-      // this test asserts '1. New Line'/'1. [WID-A] Widget A', text that
-      // only SakalLineItemCard renders) AND extra height: by this point in
-      // the flow (Customer already picked + a line card already on
-      // screen), the Product field sits low enough that its options
-      // overlay renders right at the default ~600px-tall test viewport's
-      // bottom edge — the overlay's own outer TapRegion barrier then wins
-      // the hit-test over the specific option Text beneath it.
-      // RawAutocomplete's overlay is positioned via CompositedTransformFollower
-      // (screen-absolute), so it lives outside any Scrollable an
-      // ensureVisible() could act on — a taller viewport is the actual fix.
-      // _useMobileViewport's Size(400, 1600) satisfies both needs at once.
       _useMobileViewport(tester);
-
       await pumpApp(tester, const SalesOrderEntryScreen(), overrides: overrides(), session: testSession());
       await tester.pumpAndSettle();
-
-      // _addLine() hard-requires a customer to already be selected — pick
-      // one first via the same Customer autocomplete driven above.
-      final customerField = fieldInCard('Customer', () => find.byType(TextFormField));
-      await tester.enterText(customerField, 'Customer');
+      expect(find.text('Find or add product'), findsNothing);
+      await tester.tap(find.byKey(const Key('order_customer')));
       await tester.pumpAndSettle();
       await tester.tap(find.text('[CUS01] Customer One'));
       await tester.pumpAndSettle();
-
-      expect(find.text('No lines yet.'), findsOneWidget);
-      await tester.tap(find.text('Add Line'));
+      await tester.tap(find.text('Find or add product'));
       await tester.pumpAndSettle();
-      expect(find.text('1. New Line'), findsOneWidget);
-
-      final productField = fieldInCard('Product', () => find.byType(TextFormField));
-      await tester.enterText(productField, 'Widget');
+      await tester.enterText(find.byKey(const Key('mobile_product_search')), 'Widget');
+      await tester.pump(const Duration(milliseconds: 400));
       await tester.pumpAndSettle();
-
+      await tester.tap(find.text('Widget A'));
+      await tester.pumpAndSettle();
       expect(find.text('[WID-A] Widget A'), findsOneWidget);
-
-      await tester.tap(find.text('[WID-A] Widget A'));
-      await tester.pumpAndSettle();
-
-      // _onProductSelected sets row.productId/productDisplay (line title)
-      // and row.uomLabel from the product's own nested 'uom' map. Rate
-      // stays unresolved/unchanged here since _resolvePrice's own
-      // _orderCurrencyCode == null guard short-circuits before any network
-      // call (no currency picked in this test) — only title/unit are
-      // asserted, matching what this test actually exercises.
-      expect(find.text('1. [WID-A] Widget A'), findsOneWidget);
       expect(find.text('Piece'), findsOneWidget); // Unit field, readOnly
     });
   });
@@ -619,12 +931,10 @@ void main() {
       expect(find.text('[CUS01] Customer One'), findsOneWidget);
       expect(find.text('USD'), findsOneWidget);
 
-      // Line — _buildQuotationLineRow's own title carries a numeric prefix
-      // ('1. ...'), a DIFFERENT string from the read-only Product field's
-      // own bare value text, so both can be asserted unambiguously without
-      // scoping.
-      expect(find.text('1. [WID-A] Widget A'), findsOneWidget);
-      expect(find.text('[WID-A] Widget A'), findsOneWidget); // read-only Product field value
+      expect(find.text('Find or add product'), findsNothing);
+      expect(find.byTooltip('Scan barcode'), findsNothing);
+      expect(find.byTooltip('Remove item'), findsNothing);
+      expect(find.text('[WID-A] Widget A'), findsOneWidget);
       expect(find.text('Piece'), findsOneWidget); // read-only Unit field value
 
       // "Qty to Convert" defaults to the FULL remaining (base_qty -
@@ -632,7 +942,7 @@ void main() {
       // rate/discount) — see _OrderLineRow's own comment on why
       // qtyPackCtrl is repurposed as this single field in this mode.
       expect(find.text('10.0'), findsOneWidget); // "Qty to Convert" TextFormField
-      expect(find.text('10.00'), findsOneWidget); // "of" read-only remaining, toStringAsFixed(2)
+      expect(find.text('Remaining · 10.00'), findsOneWidget);
       expect(find.text('25.00'), findsOneWidget); // "Rate (frozen)" read-only, row.rate.toStringAsFixed(2)
       // discount_percent is 0 on this line, so 'Disc % (frozen)' doesn't render at all.
       expect(find.text('Disc % (frozen)'), findsNothing);

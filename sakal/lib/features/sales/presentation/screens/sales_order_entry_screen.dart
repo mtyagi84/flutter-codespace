@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/errors/error_presenter.dart';
@@ -17,7 +18,7 @@ import '../../../../core/utils/app_logger.dart';
 import '../../../../core/utils/barcode_scan_field_controller.dart';
 import '../../../../core/utils/product_barcode_search.dart';
 import '../../../../core/utils/app_number_format.dart';
-import '../../../../core/utils/local_id.dart';
+import '../../../../core/utils/product_lookup.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
 import '../../../../core/widgets/offline_banner.dart';
@@ -27,16 +28,24 @@ import '../../../../core/widgets/sakal_field_card.dart';
 import '../../../../core/widgets/sakal_field_row.dart';
 import '../../../../core/widgets/sakal_financial_summary_card.dart';
 import '../../../../core/widgets/sakal_header_action_button.dart';
-import '../../../../core/widgets/sakal_line_item_card.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
+import '../../../../core/widgets/mobile_document_picker.dart';
+import '../../../../core/widgets/mobile_product_picker.dart';
 import '../../../../core/widgets/sakal_table_header_bar.dart';
 import '../../../../core/widgets/sakal_scrollable_table.dart';
 import '../../domain/repositories/sales_order_repository.dart';
 import '../providers/sales_order_providers.dart';
 import '../widgets/prospect_conversion_dialog.dart';
 
+part 'sales_order_phone.dart';
+
 class _OrderLineRow {
+  int priceRequest = 0;
+  int stockRequest = 0;
+  bool priceFailed = false;
   String? productId;
-  String  productDisplay = '';
+  Map<String, dynamic>? product;
+  String get productDisplay => product == null ? '' : '[${product!['product_code']}] ${product!['product_name']}';
   String? costCurrencyId;
   final TextEditingController descCtrl = TextEditingController();
   final TextEditingController barcodeCtrl = TextEditingController();
@@ -145,24 +154,26 @@ class _SalesOrderEntryScreenState extends ConsumerState<SalesOrderEntryScreen>
   @override String get screenName => RouteNames.salesOrders;
 
   @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
+  }
+
+  @override
   ScreenHeaderInfo buildScreenHeader() {
-    // Desktop-only (user-confirmed) — all action buttons consolidated into
-    // the TopBar via SakalHeaderActionButton for consistent label+icon
-    // styling app-wide. Mobile keeps the body-level Wrap row (see
-    // _buildActionButtons/build()) since there's no spare AppBar width
-    // there — same reasoning as the company-name fix.
     final isOffline = ref.read(sessionProvider)?.offlineMode ?? false;
     final canSaveNow    = _status == 'DRAFT' && (_isNew ? canAdd : canEdit);
     final showApproveNow = !isOffline && _status == 'DRAFT' && canApprove && !_isNew;
     final showCancelNow  = !isOffline && (_status == 'DRAFT' || _status == 'APPROVED') && canApprove && !_isNew;
     final showDesktopActions = !Responsive.isMobile(context);
     return ScreenHeaderInfo(
-      title: _orderNo != null ? 'Sales Order · $_orderNo' : 'New Sales Order',
+      mobileBackgroundColor: pine,
+      title: !showDesktopActions && _orderNo != null ? _orderNo! :
+          _orderNo != null ? 'Sales Order · $_orderNo' : 'New Sales Order',
       subtitle: _orderNo == null
           ? (_isAgainstQuotation ? 'Unsaved draft · From $_sourceQuotationNo' : 'Unsaved draft')
           : (_isAgainstQuotation ? 'From $_sourceQuotationNo' : null),
       badgeText: _orderNo != null ? _status.replaceAll('_', ' ') : null,
-      badgeColor: _orderNo != null ? _statusColor(_status) : null,
+      badgeColor: _orderNo == null ? null : showDesktopActions ? _statusColor(_status) : mint,
       trailingBadge: _orderNo != null ? PendingSyncBadge(documentType: 'SALES_ORDER', documentId: _orderNo!) : null,
       actions: showDesktopActions
           ? [
@@ -187,7 +198,7 @@ class _SalesOrderEntryScreenState extends ConsumerState<SalesOrderEntryScreen>
                   loading: _printing, onPressed: _printing ? null : _printOrder,
                 ),
             ]
-          : (_orderNo != null ? [_buildPrintButton()] : const []),
+          : const [],
     );
   }
 
@@ -201,7 +212,8 @@ class _SalesOrderEntryScreenState extends ConsumerState<SalesOrderEntryScreen>
   String?  _sourceQuotationDate;
   String?  _locationId;
   String?  _customerId;
-  String   _customerDisplay = '';
+  Map<String, dynamic>? _customer;
+  String get _customerDisplay => _customer == null ? '' : '[${_customer!['account_code']}] ${_customer!['account_name']}';
   Map<String, dynamic>? _customerInfo;
   final _customerPoRefCtrl = TextEditingController();
   String?  _salesPersonId;
@@ -257,6 +269,13 @@ class _SalesOrderEntryScreenState extends ConsumerState<SalesOrderEntryScreen>
   bool    _cancelling = false;
   bool    _printing = false;
 
+  bool _resolving = false;
+  bool _showingError = false;
+  bool get _canEditOrder => _status == 'DRAFT' && (_isNew ? canAdd : canEdit);
+  bool get _busy => _saving || _approving || _cancelling || _printing || _resolving;
+  List<Object?> _savedValues = const [];
+  void _updatePhone(VoidCallback update) => setState(update);
+
   bool get _isNew => _orderNo == null;
   bool get _isAgainstQuotation => _orderMode == 'AGAINST_QUOTATION';
 
@@ -281,6 +300,7 @@ class _SalesOrderEntryScreenState extends ConsumerState<SalesOrderEntryScreen>
   }
 
   Future<void> _init() async {
+    if (!mounted) return;
     setState(() { _loading = true; _error = null; });
     final session = ref.read(sessionProvider)!;
     _locationId = session.locationId;
@@ -317,7 +337,12 @@ class _SalesOrderEntryScreenState extends ConsumerState<SalesOrderEntryScreen>
       _maxDiscountPercent = (controls?['max_discount_percent'] as num?)?.toDouble();
       _canViewCostPrice   = controls?['can_view_cost_price'] as bool? ?? false;
 
+      if (!mounted) return;
+      if (Responsive.isMobile(context) && !_locations.any((l) => l['id'] == _locationId)) {
+        _locationId = null;
+      }
       await _loadTaxRates();
+      if (!mounted) return;
 
       if (widget.editOrderNo != null) {
         await _loadExisting(widget.editOrderNo!, widget.editOrderDate);
@@ -356,7 +381,11 @@ class _SalesOrderEntryScreenState extends ConsumerState<SalesOrderEntryScreen>
       clientId: session.clientId, companyId: session.companyId,
       orderNo: orderNo, orderDate: orderDate,
     );
-    if (header == null || !mounted) { setState(() => _loading = false); return; }
+    if (!mounted) return;
+    if (header == null) {
+      setState(() { _loading = false; _error = 'Sales order not found.'; });
+      return;
+    }
 
     final customer    = header['customer'] as Map<String, dynamic>?;
     final salesPerson = header['sales_person'] as Map<String, dynamic>?;
@@ -374,7 +403,7 @@ class _SalesOrderEntryScreenState extends ConsumerState<SalesOrderEntryScreen>
     _sourceQuotationDate = header['source_quotation_date'] as String?;
     _locationId          = header['location_id'] as String?;
     _customerId          = header['customer_id'] as String?;
-    _customerDisplay     = customer != null ? '[${customer['account_code']}] ${customer['account_name']}' : '';
+    _customer = customer;
     _customerPoRefCtrl.text = header['customer_po_ref'] as String? ?? '';
     _shipToCtrl.text        = header['ship_to'] as String? ?? '';
     _billToCtrl.text        = header['bill_to'] as String? ?? '';
@@ -400,6 +429,7 @@ class _SalesOrderEntryScreenState extends ConsumerState<SalesOrderEntryScreen>
       clientId: session.clientId, companyId: session.companyId,
       orderNo: _orderNo!, orderDate: _fmtDate(_orderDate),
     );
+    if (!mounted) return;
     for (final l in _lines) { l.dispose(); }
     _lines.clear();
     for (final sl in savedLines) {
@@ -407,7 +437,7 @@ class _SalesOrderEntryScreenState extends ConsumerState<SalesOrderEntryScreen>
       final uom     = sl['uom'] as Map<String, dynamic>?;
       final row = _newLineRow()
         ..productId = sl['product_id'] as String?
-        ..productDisplay = product != null ? '[${product['product_code']}] ${product['product_name']}' : ''
+        ..product = product
         ..uomId = sl['uom_id'] as String?
         ..uomLabel = uom?['description'] as String?
         ..uomConversionFactor = (sl['uom_conversion_factor'] as num? ?? 1).toDouble()
@@ -436,6 +466,7 @@ class _SalesOrderEntryScreenState extends ConsumerState<SalesOrderEntryScreen>
       clientId: session.clientId, companyId: session.companyId,
       orderNo: _orderNo!, orderDate: _fmtDate(_orderDate),
     );
+    if (!mounted) return;
     for (final c in _charges) { c.dispose(); }
     _charges.clear();
     for (final sc in savedCharges) {
@@ -452,7 +483,11 @@ class _SalesOrderEntryScreenState extends ConsumerState<SalesOrderEntryScreen>
       _charges.add(row);
     }
 
-    if (mounted) setState(() => _loading = false);
+    if (_isAgainstQuotation && _status == 'DRAFT' && !session.offlineMode &&
+        _sourceQuotationNo != null && _sourceQuotationDate != null) {
+      await _restoreQuotationLimits();
+    }
+    if (mounted) setState(() { _savedValues = _formValues(); _loading = false; });
   }
 
   /// Against-Quotation entry point. If the source quotation is still
@@ -460,11 +495,19 @@ class _SalesOrderEntryScreenState extends ConsumerState<SalesOrderEntryScreen>
   /// is only built once a real customer_id exists.
   Future<void> _loadFromQuotation(String quotationNo, String quotationDate) async {
     final session = ref.read(sessionProvider)!;
+    if (Responsive.isMobile(context) && (session.offlineMode || !canAdd)) {
+      setState(() {
+        _loading = false;
+        _error = session.offlineMode ? 'Connect to convert a quotation.' : 'You cannot create sales orders.';
+      });
+      return;
+    }
     var quote = await _ds.getQuotationHeader(
       clientId: session.clientId, companyId: session.companyId,
       quotationNo: quotationNo, quotationDate: quotationDate,
     );
-    if (quote == null || !mounted) {
+    if (!mounted) return;
+    if (quote == null) {
       setState(() { _loading = false; _error = 'Quotation not found.'; });
       return;
     }
@@ -489,7 +532,11 @@ class _SalesOrderEntryScreenState extends ConsumerState<SalesOrderEntryScreen>
         clientId: session.clientId, companyId: session.companyId,
         quotationNo: quotationNo, quotationDate: quotationDate,
       );
-      if (quote == null || !mounted) { setState(() => _loading = false); return; }
+      if (!mounted) return;
+      if (quote == null || quote['customer_id'] == null) {
+        setState(() { _loading = false; _error = 'Customer conversion was not completed.'; });
+        return;
+      }
     }
 
     final customer = quote['customer'] as Map<String, dynamic>?;
@@ -497,7 +544,7 @@ class _SalesOrderEntryScreenState extends ConsumerState<SalesOrderEntryScreen>
     _sourceQuotationNo   = quotationNo;
     _sourceQuotationDate = quotationDate;
     _customerId      = quote['customer_id'] as String?;
-    _customerDisplay = customer != null ? '[${customer['account_code']}] ${customer['account_name']}' : '';
+    _customer = customer;
     _locationId          = quote['location_id'] as String? ?? _locationId;
     _salesPersonId        = quote['sales_person_id'] as String?;
     _orderCurrencyId       = quote['quotation_currency_id'] as String?;
@@ -505,12 +552,15 @@ class _SalesOrderEntryScreenState extends ConsumerState<SalesOrderEntryScreen>
     _rateToBaseCtrl.text  = (quote['rate_to_base']  as num? ?? 1).toString();
     _rateToLocalCtrl.text = (quote['rate_to_local'] as num? ?? 1).toString();
 
+    _salesPersonDisplay = _salesExecutives.where((p) => p['id'] == _salesPersonId)
+        .firstOrNull?['full_name'] as String? ?? '';
     if (_customerId != null) unawaited(_loadCustomerInfo(_customerId!));
 
     final qLines = await _ds.getQuotationLines(
       clientId: session.clientId, companyId: session.companyId,
       quotationNo: quotationNo, quotationDate: quotationDate,
     );
+    if (!mounted) return;
     for (final l in _lines) { l.dispose(); }
     _lines.clear();
     for (final ql in qLines) {
@@ -520,7 +570,7 @@ class _SalesOrderEntryScreenState extends ConsumerState<SalesOrderEntryScreen>
       final uom      = ql['uom'] as Map<String, dynamic>?;
       final row = _newLineRow()
         ..productId = ql['product_id'] as String?
-        ..productDisplay = product != null ? '[${product['product_code']}] ${product['product_name']}' : ''
+        ..product = product
         ..uomId = ql['uom_id'] as String?
         ..uomLabel = uom?['description'] as String?
         ..uomConversionFactor = (ql['uom_conversion_factor'] as num? ?? 1).toDouble()
@@ -545,6 +595,7 @@ class _SalesOrderEntryScreenState extends ConsumerState<SalesOrderEntryScreen>
       clientId: session.clientId, companyId: session.companyId,
       quotationNo: quotationNo, quotationDate: quotationDate,
     );
+    if (!mounted) return;
     for (final c in _charges) { c.dispose(); }
     _charges.clear();
     for (final qc in qCharges) {
@@ -567,7 +618,7 @@ class _SalesOrderEntryScreenState extends ConsumerState<SalesOrderEntryScreen>
   Future<void> _loadCustomerInfo(String customerId) async {
     try {
       final info = await _ds.getCustomerDetails(customerId: customerId);
-      if (mounted) setState(() => _customerInfo = info);
+      if (mounted && _customerId == customerId) setState(() => _customerInfo = info);
     } catch (_) {
       // Display-only convenience — never blocks the screen.
     }
@@ -575,22 +626,23 @@ class _SalesOrderEntryScreenState extends ConsumerState<SalesOrderEntryScreen>
 
   Future<void> _onCustomerSelected(Map<String, dynamic> account) async {
     final customerId = account['id'] as String;
-    setState(() { _customerId = customerId; _customerDisplay = '[${account['account_code']}] ${account['account_name']}'; _customerInfo = null; });
+    setState(() { _customerId = customerId; _customer = account; _customerInfo = null; });
     await _loadCustomerInfo(customerId);
-    if (!mounted) return;
+    if (!mounted || _customerId != customerId) return;
     final currRel = _customerInfo?['rim_currencies'];
     final customerCurrency = currRel is Map ? currRel['currency_id'] as String? : null;
     if (customerCurrency != null) {
       final match = _currencies.where((c) => c['currency_id'] == customerCurrency).toList();
-      if (match.isNotEmpty) await _onCurrencySelected(match.first);
+      if (match.isNotEmpty) await _onCurrencySelected(match.first, refreshPrices: false);
     }
+    if (!mounted || _customerId != customerId) return;
     // Price is customer-specific — re-resolve every existing line.
     for (final row in _lines) {
       if (row.productId != null) unawaited(_resolvePrice(row));
     }
   }
 
-  Future<void> _onCurrencySelected(Map<String, dynamic> currency) async {
+  Future<void> _onCurrencySelected(Map<String, dynamic> currency, {bool refreshPrices = true}) async {
     setState(() {
       _orderCurrencyId   = currency['id'] as String;
       _orderCurrencyCode = currency['currency_id'] as String;
@@ -598,7 +650,7 @@ class _SalesOrderEntryScreenState extends ConsumerState<SalesOrderEntryScreen>
       _rateToLocalCtrl.text = '1';
     });
     await _fetchRates();
-    if (!_isAgainstQuotation) {
+    if (mounted && refreshPrices && !_isAgainstQuotation) {
       for (final row in _lines) {
         if (row.productId != null && row.priceSource == 'PRICE_MASTER') unawaited(_resolvePrice(row));
       }
@@ -657,15 +709,22 @@ class _SalesOrderEntryScreenState extends ConsumerState<SalesOrderEntryScreen>
     }
     setState(() {
       row.productId = productId;
-      row.productDisplay = '[${product['product_code']}] ${product['product_name']}';
-      row.uomId = product['base_uom_id'] as String?;
+      row.product = product;
+      row.uomId = (product['matched_uom_id'] ?? product['base_uom_id']) as String?;
+      row.matchedBarcode = product['matched_barcode'] as String?;
+      row.uomConversionFactor = (product['matched_uom_conversion_factor'] as num? ?? 1).toDouble();
+      row.priceResolved = false;
+      row.overrideEnabled = false;
+      row.priceSource = 'PRICE_MASTER';
+      row.rateCtrl.text = '0';
+      row.overrideReasonCtrl.clear();
       final uom = product['uom'] as Map<String, dynamic>?;
-      row.uomLabel = uom?['description'] as String?;
+      row.uomLabel = (product['matched_uom_label'] ?? uom?['description']) as String?;
       row.taxGroupId ??= product['sales_tax_group_id'] as String?;
       row.costCurrencyId = product['cost_currency_id'] as String?;
     });
-    await _resolvePrice(row);
     unawaited(_refreshLineStockInfo(row));
+    await _resolvePrice(row);
   }
 
   /// Direct mode only. Resolves fn_get_active_price; a missing price
@@ -675,7 +734,8 @@ class _SalesOrderEntryScreenState extends ConsumerState<SalesOrderEntryScreen>
   /// currency — never assume the Price Master batch already matches it.
   Future<void> _resolvePrice(_OrderLineRow row) async {
     if (row.productId == null || row.uomId == null || _customerId == null || _locationId == null || _orderCurrencyCode == null) return;
-    setState(() => row.priceLoading = true);
+    final request = ++row.priceRequest;
+    setState(() { row.priceLoading = true; row.priceFailed = false; });
     final session = ref.read(sessionProvider)!;
     try {
       final price = await _ds.getActivePrice(
@@ -684,7 +744,7 @@ class _SalesOrderEntryScreenState extends ConsumerState<SalesOrderEntryScreen>
         customerId: _customerId!, asOfDate: _fmtDate(_orderDate),
         currencyCode: _orderCurrencyCode!,
       );
-      if (!mounted) return;
+      if (!mounted || !_lines.contains(row) || request != row.priceRequest) return;
       setState(() {
         row.priceLoading = false;
         if (price != null) {
@@ -700,7 +760,9 @@ class _SalesOrderEntryScreenState extends ConsumerState<SalesOrderEntryScreen>
         }
       });
     } catch (e) {
-      if (mounted) setState(() => row.priceLoading = false);
+      if (mounted && _lines.contains(row) && request == row.priceRequest) {
+        setState(() { row.priceLoading = false; row.priceFailed = true; });
+      }
     }
   }
 
@@ -713,6 +775,7 @@ class _SalesOrderEntryScreenState extends ConsumerState<SalesOrderEntryScreen>
   /// alongside since it rides the same row).
   Future<void> _refreshLineStockInfo(_OrderLineRow row) async {
     if (row.productId == null || _locationId == null) return;
+    final request = ++row.stockRequest;
     setState(() => row.costLoading = true);
     final session = ref.read(sessionProvider)!;
     try {
@@ -720,14 +783,16 @@ class _SalesOrderEntryScreenState extends ConsumerState<SalesOrderEntryScreen>
         clientId: session.clientId, companyId: session.companyId,
         locationId: _locationId!, productId: row.productId!,
       );
-      if (!mounted) return;
+      if (!mounted || !_lines.contains(row) || request != row.stockRequest) return;
       setState(() {
         row.availableStock = (pl?['current_stock'] as num? ?? 0).toDouble();
         row.costPrice = (pl?['cost_price'] as num? ?? 0).toDouble();
         row.costLoading = false;
       });
     } catch (_) {
-      if (mounted) setState(() => row.costLoading = false);
+      if (mounted && _lines.contains(row) && request == row.stockRequest) {
+        setState(() => row.costLoading = false);
+      }
     }
   }
 
@@ -748,9 +813,10 @@ class _SalesOrderEntryScreenState extends ConsumerState<SalesOrderEntryScreen>
     }
     if (!mounted) return;
     if (match == null) { _showSnack('No product found for "$code".', color: AppColors.negative); return; }
+    if (!_lines.contains(row)) return;
     final matchedProduct = match;
     await _onProductSelected(row, matchedProduct);
-    if (mounted && row.productId == matchedProduct['id']) {
+    if (mounted && _lines.contains(row) && row.productId == matchedProduct['id']) {
       setState(() {
         row.uomId = matchedProduct['matched_uom_id'] as String? ?? row.uomId;
         row.uomConversionFactor = (matchedProduct['matched_uom_conversion_factor'] as num? ?? 1).toDouble();
@@ -818,6 +884,8 @@ class _SalesOrderEntryScreenState extends ConsumerState<SalesOrderEntryScreen>
   // ── Save / Approve / Cancel ──────────────────────────────────────────────
 
   Future<bool> _saveDraft() async {
+    if (_busy || !_canEditOrder) return false;
+    if (Responsive.isMobile(context) && !_validateOrder()) return false;
     if (_customerId == null) { _showSnack('Select a customer.', color: AppColors.negative); return false; }
     if (_orderCurrencyId == null) { _showSnack('Select a currency.', color: AppColors.negative); return false; }
     if (_locationId == null) { _showSnack('Select a location.', color: AppColors.negative); return false; }
@@ -967,50 +1035,69 @@ class _SalesOrderEntryScreenState extends ConsumerState<SalesOrderEntryScreen>
         'allocation_factor':  e.value.allocationFactor,
       }).toList();
 
+      // Keep display metadata in the device cache only. Both the RPC and
+      // the sync queue continue to receive the ERP's existing save maps.
+      final repository = _ds;
+      final cacheHeader = <String, dynamic>{
+        ...header,
+        'location': {'location_name': _locationName()},
+        'customer': _customer,
+        'currency': {'currency_id': _orderCurrencyCode},
+        'sales_person': {'full_name': _salesPersonDisplay},
+        'payment_term': {'term_name': _paymentTermDisplay},
+        'incoterm': {'description': _incotermDisplay},
+      };
+      final cacheLines = <Map<String, dynamic>>[
+        for (final (index, row) in validLines.indexed) {
+          ...lines[index],
+          'product': row.product,
+          'uom': {'description': row.uomLabel},
+          'price_source': row.priceSource,
+          'tax_group': _taxGroups.where((t) => t['id'] == row.taxGroupId).firstOrNull,
+        },
+      ];
+      Future<void> cache(String id) => repository.cacheOrderLocally(
+        effectiveOrderNo: id, header: cacheHeader, lines: cacheLines, charges: charges,
+      );
+
       if (session.offlineMode) {
         if (_isAgainstQuotation) {
           throw StateError('Against-Quotation orders require an online connection.');
         }
-        final localId = generateLocalId();
-        await ref.read(syncEngineProvider).enqueue(
+        final localId = await ref.read(syncEngineProvider).queueDraft(
           documentType: 'SALES_ORDER',
-          documentId:   localId,
-          endpoint:     '/rpc/fn_save_sales_order',
-          payload:      {'p_header': header, 'p_lines': lines, 'p_charges': charges, 'p_user_id': session.userId},
+          numberField: 'order_no',
+          endpoint: '/rpc/fn_save_sales_order',
+          payload: {'p_header': header, 'p_lines': lines, 'p_charges': charges, 'p_user_id': session.userId},
+          cache: cache,
         );
-        await _ds.cacheOrderLocally(effectiveOrderNo: localId, header: header, lines: lines, charges: charges);
         if (mounted) {
-          setState(() { _orderNo = localId; _saving = false; });
+          setState(() { _orderNo = localId; _saving = false; _savedValues = _formValues(); });
           _showSnack('Saved offline — will sync when online.', color: AppColors.secondary);
           return true;
         }
       } else {
-        final orderNo = await _ds.save(header: header, lines: lines, charges: charges, userId: session.userId);
-        unawaited(_ds.cacheOrderLocally(effectiveOrderNo: orderNo, header: header, lines: lines, charges: charges));
+        final orderNo = await repository.save(header: header, lines: lines, charges: charges, userId: session.userId);
+        unawaited(cache(orderNo));
         if (mounted) {
-          setState(() { _orderNo = orderNo; _saving = false; });
+          setState(() { _orderNo = orderNo; _saving = false; _savedValues = _formValues(); });
           _showSnack('Sales Order $orderNo saved.', color: AppColors.positive);
         }
       }
       return true;
     } on DioException catch (e) {
-      setState(() { _saving = false; _actionError = e.response?.data?['message'] ?? _serverError(e); });
+      if (mounted) setState(() { _saving = false; _actionError = _serverError(e); });
       return false;
     } catch (e, st) {
       AppLogger.error('SalesOrderSave', e, st);
-      setState(() { _saving = false; _actionError = ErrorPresenter.format(e, action: 'save this sales order'); });
+      if (mounted) setState(() { _saving = false; _actionError = ErrorPresenter.format(e, action: 'save this sales order'); });
       return false;
     }
   }
 
   Future<void> _approve() async {
-    if (_orderNo == null) {
-      final saved = await _saveDraft();
-      if (!saved) return;
-    }
-    if (!mounted) return;
-
-    final confirmed = await showDialog<bool>(
+    if (!_canAct || _status != 'DRAFT') return;
+    final confirmation = Responsive.isMobile(context) ? _reviewApproval() : showDialog<bool>(
       context: context,
       builder: (_) => AlertDialog(
         title: const Text('Approve Sales Order'),
@@ -1025,7 +1112,8 @@ class _SalesOrderEntryScreenState extends ConsumerState<SalesOrderEntryScreen>
         ],
       ),
     );
-    if (confirmed != true) return;
+    final confirmed = await confirmation;
+    if (!mounted || confirmed != true || !_canAct || _status != 'DRAFT') return;
 
     final session = ref.read(sessionProvider)!;
     setState(() { _approving = true; _actionError = null; });
@@ -1040,17 +1128,19 @@ class _SalesOrderEntryScreenState extends ConsumerState<SalesOrderEntryScreen>
         await _loadExisting(_orderNo!, _fmtDate(_orderDate));
       }
     } on DioException catch (e) {
-      setState(() { _actionError = e.response?.data?['message'] ?? _serverError(e); });
+      if (mounted) setState(() { _actionError = _serverError(e); });
     } catch (e, st) {
       AppLogger.error('SalesOrderApprove', e, st);
-      setState(() { _actionError = ErrorPresenter.format(e, action: 'approve this sales order'); });
+      if (mounted) setState(() { _actionError = ErrorPresenter.format(e, action: 'approve this sales order'); });
     } finally {
       if (mounted) setState(() => _approving = false);
     }
   }
 
-  Future<void> _cancel() async {
-    if (_orderNo == null) return;
+  bool get _canAct => !_busy && canApprove && !_isNew &&
+      ref.read(sessionProvider)?.offlineMode == false && (_status == 'DRAFT' || _status == 'APPROVED');
+
+  Future<String?> _desktopCancelReason() async {
     final reasonCtrl = TextEditingController();
     final reason = await showDialog<String>(
       context: context,
@@ -1085,7 +1175,13 @@ class _SalesOrderEntryScreenState extends ConsumerState<SalesOrderEntryScreen>
       ),
     );
     reasonCtrl.dispose();
-    if (reason == null || reason.isEmpty) return;
+    return reason;
+  }
+
+  Future<void> _cancel() async {
+    if (!_canAct) return;
+    final reason = await (Responsive.isMobile(context) ? _cancelReason() : _desktopCancelReason());
+    if (!mounted || reason == null || reason.isEmpty || !_canAct) return;
 
     final session = ref.read(sessionProvider)!;
     setState(() { _cancelling = true; _actionError = null; });
@@ -1095,14 +1191,15 @@ class _SalesOrderEntryScreenState extends ConsumerState<SalesOrderEntryScreen>
         orderNo: _orderNo!, orderDate: _fmtDate(_orderDate), reason: reason, userId: session.userId,
       );
       if (mounted) {
+        setState(() => _status = 'CANCELLED');
         _showSnack('Sales Order $_orderNo cancelled.', color: AppColors.positive);
         await _loadExisting(_orderNo!, _fmtDate(_orderDate));
       }
     } on DioException catch (e) {
-      setState(() { _actionError = e.response?.data?['message'] ?? _serverError(e); });
+      if (mounted) setState(() { _actionError = _serverError(e); });
     } catch (e, st) {
       AppLogger.error('SalesOrderCancel', e, st);
-      setState(() { _actionError = ErrorPresenter.format(e, action: 'cancel this sales order'); });
+      if (mounted) setState(() { _actionError = ErrorPresenter.format(e, action: 'cancel this sales order'); });
     } finally {
       if (mounted) setState(() => _cancelling = false);
     }
@@ -1192,8 +1289,8 @@ class _SalesOrderEntryScreenState extends ConsumerState<SalesOrderEntryScreen>
       icon: _printing
           ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
           : const Icon(Icons.print_outlined),
-      color: AppColors.primary,
-      onPressed: _printing ? null : _printOrder,
+      color: green,
+      onPressed: _busy ? null : _printOrder,
     ),
   );
 
@@ -1207,6 +1304,16 @@ class _SalesOrderEntryScreenState extends ConsumerState<SalesOrderEntryScreen>
 
   void _showSnack(String msg, {Color? color}) {
     if (!mounted) return;
+    if (Responsive.isMobile(context)) {
+      if (color == AppColors.negative) {
+        unawaited(_problem(msg));
+        return;
+      }
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg), backgroundColor: pine,
+          behavior: SnackBarBehavior.floating,
+          margin: const EdgeInsets.fromLTRB(DocumentUi.edge, DocumentUi.sm, DocumentUi.edge, DocumentUi.reviewHeight)));
+      return;
+    }
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg), backgroundColor: color));
   }
 
@@ -1214,14 +1321,13 @@ class _SalesOrderEntryScreenState extends ConsumerState<SalesOrderEntryScreen>
   // — reused here for print's Prepared By/Authorised Signatory names.
   String? _resolveUserName(String? userId) {
     if (userId == null) return null;
-    final match = _users.firstWhere((u) => u['id'] == userId, orElse: () => const {});
-    return match['full_name'] as String?;
+    return _users.where((u) => u['id'] == userId).firstOrNull?['full_name'] as String?;
   }
 
   Future<void> _pickDate(DateTime? current, ValueChanged<DateTime> onPicked) async {
     final d = await showDatePicker(context: context, initialDate: current ?? DateTime.now(),
         firstDate: DateTime(2020), lastDate: DateTime(2100));
-    if (d != null) onPicked(d);
+    if (mounted && d != null) onPicked(d);
   }
 
   static Widget _req(String text) => RichText(
@@ -1234,11 +1340,6 @@ class _SalesOrderEntryScreenState extends ConsumerState<SalesOrderEntryScreen>
 
   @override
   Widget build(BuildContext context) {
-    // Title/status badge/Print now live in the shared TopBar via
-    // ScreenHeaderMixin — see CLAUDE.md's "Screen header" pattern. The
-    // Save/Approve/Cancel action buttons deliberately stay here as their
-    // own body row (more than one can be visible at once, and the AppBar's
-    // actions row has no reflow mechanism).
     refreshScreenHeader();
     _recompute();
     final session   = ref.watch(sessionProvider);
@@ -1252,15 +1353,23 @@ class _SalesOrderEntryScreenState extends ConsumerState<SalesOrderEntryScreen>
     final showCancel  = !isOffline && (_status == 'DRAFT' || _status == 'APPROVED') && canApprove && !_isNew;
     final locked      = _status != 'DRAFT';
 
+    if (isMobile) {
+      final editable = canSave && !(isOffline && _isAgainstQuotation);
+      return _OrderPhone(this, edit: editable, approve: showApprove,
+        cancel: showCancel, barcode: showBarcode, offline: isOffline,
+        items: [
+          if (!_loading && _error == null)
+            for (final row in _lines)
+              _OrderItem(this, row, key: GlobalObjectKey(row), locked: !editable,
+                barcode: showBarcode, showLoose: showLooseQty),
+        ],
+      );
+    }
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (isOffline) const OfflineBanner(),
-        if (isMobile && (canSave || showApprove || showCancel))
-          Padding(
-            padding: const EdgeInsets.fromLTRB(24, 16, 24, 8),
-            child: _buildActionButtons(canSave: canSave, showApprove: showApprove, showCancel: showCancel),
-          ),
         Expanded(
           child: _loading
               ? const Center(child: CircularProgressIndicator())
@@ -1291,30 +1400,6 @@ class _SalesOrderEntryScreenState extends ConsumerState<SalesOrderEntryScreen>
     'CANCELLED'                => AppColors.negative,
     _                            => AppColors.positive,
   };
-
-  Widget _buildActionButtons({required bool canSave, required bool showApprove, required bool showCancel}) =>
-      Wrap(spacing: 12, runSpacing: 8, children: [
-        if (canSave) FilledButton(
-          onPressed: _saving ? null : _saveDraft,
-          child: _saving
-              ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-              : const Text('Save Draft'),
-        ),
-        if (showApprove) FilledButton(
-          onPressed: _approving ? null : _approve,
-          style: FilledButton.styleFrom(backgroundColor: AppColors.secondary),
-          child: _approving
-              ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-              : const Text('Approve'),
-        ),
-        if (showCancel) OutlinedButton(
-          onPressed: _cancelling ? null : _cancel,
-          style: OutlinedButton.styleFrom(foregroundColor: AppColors.negative, side: const BorderSide(color: AppColors.negative)),
-          child: _cancelling
-              ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
-              : const Text('Cancel Order'),
-        ),
-      ]);
 
   Widget _errorBanner(String msg, {VoidCallback? onRetry}) => Container(
     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
@@ -1601,7 +1686,8 @@ class _SalesOrderEntryScreenState extends ConsumerState<SalesOrderEntryScreen>
     final isCompact = ref.watch(isCompactDensityProvider);
     const bare  = SakalFieldCard.bareDecoration;
     final style = SakalFieldCard.valueTextStyle(isCompact);
-    final rateEditable = !locked && (row.overrideEnabled || !row.priceResolved);
+    final rateEditable = !locked &&
+        (row.overrideEnabled || !row.priceResolved);
 
     final productField = SakalFieldCard(
       label: 'Product', required: true, editable: !locked,
@@ -1661,7 +1747,7 @@ class _SalesOrderEntryScreenState extends ConsumerState<SalesOrderEntryScreen>
               controller: row.rateCtrl, enabled: rateEditable,
               keyboardType: const TextInputType.numberWithOptions(decimal: true),
               decoration: bare.copyWith(
-                  suffixIcon: (!locked && _canOverridePrice && row.priceResolved && !row.overrideEnabled)
+                  suffixIcon: (!isMobile && !locked && _canOverridePrice && row.priceResolved && !row.overrideEnabled)
                       ? IconButton(icon: const Icon(Icons.edit, size: 14), tooltip: 'Override price', onPressed: () => _onToggleOverride(row))
                       : null),
               style: style,
@@ -1710,44 +1796,6 @@ class _SalesOrderEntryScreenState extends ConsumerState<SalesOrderEntryScreen>
             child: TextFormField(controller: row.overrideReasonCtrl, enabled: !locked, decoration: bare, style: style),
           )
         : const SizedBox.shrink();
-
-    if (isMobile) {
-      // 2-column grid for secondary fields instead of a loose Wrap —
-      // predictable pairing regardless of which optional fields
-      // (barcode/qty loose/stock/cost) are present for this particular line.
-      final secondaryFields = <Widget>[
-        if (showBarcode) barcodeField,
-        unitField,
-        qtyPackField,
-        if (showLooseQty) qtyLooseField,
-        rateField,
-        if (_canGiveDiscount) discField,
-        taxGroupField,
-        amountField,
-        landedField,
-        if (row.productId != null) stockField,
-        if (_canViewCostPrice) costField,
-      ];
-      final pairedRows = <Widget>[];
-      for (var i = 0; i < secondaryFields.length; i += 2) {
-        pairedRows.add(SakalFieldRow(
-          isMobile: true,
-          children: secondaryFields.sublist(i, (i + 2).clamp(0, secondaryFields.length)),
-        ));
-        if (i + 2 < secondaryFields.length) pairedRows.add(const SizedBox(height: 8));
-      }
-      return SakalLineItemCard(
-        title: '${idx + 1}. ${row.productDisplay.isEmpty ? 'New Line' : row.productDisplay}',
-        onDelete: locked ? null : () => _removeLine(row),
-        fields: const [],
-        body: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          productField,
-          const SizedBox(height: 8),
-          ...pairedRows,
-          if (overrideReasonVisible) ...[const SizedBox(height: 8), overrideReasonField],
-        ]),
-      );
-    }
 
     // Desktop — a continuous row under _buildDirectLinesHeader's dark bar,
     // same left-to-right column order/widths as that header so the two
@@ -1827,35 +1875,6 @@ class _SalesOrderEntryScreenState extends ConsumerState<SalesOrderEntryScreen>
         : const SizedBox.shrink();
     final amountField = SakalFieldCard.readOnly(label: 'Amount', value: row.finalAmount.toStringAsFixed(2), numeric: true, showLabel: isMobile);
     final landedField = SakalFieldCard.readOnly(label: 'Landed', value: row.landedAmount.toStringAsFixed(2), numeric: true, showLabel: isMobile);
-
-    if (isMobile) {
-      final secondaryFields = <Widget>[
-        SizedBox(height: 56, child: SakalFieldCard.readOnly(label: 'Unit', value: row.uomLabel ?? '—', showLabel: isMobile)),
-        qtyToConvertField,
-        SizedBox(height: 56, child: ofField),
-        SizedBox(height: 56, child: rateFrozenField),
-        if (row.discountPct > 0) SizedBox(height: 56, child: discFrozenField),
-        SizedBox(height: 56, child: amountField),
-        SizedBox(height: 56, child: landedField),
-      ];
-      final pairedRows = <Widget>[];
-      for (var i = 0; i < secondaryFields.length; i += 2) {
-        pairedRows.add(SakalFieldRow(
-          isMobile: true,
-          children: secondaryFields.sublist(i, (i + 2).clamp(0, secondaryFields.length)),
-        ));
-        if (i + 2 < secondaryFields.length) pairedRows.add(const SizedBox(height: 8));
-      }
-      return SakalLineItemCard(
-        title: '${idx + 1}. ${row.productDisplay.isEmpty ? 'New Line' : row.productDisplay}',
-        fields: const [],
-        body: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          SakalFieldCard.readOnly(label: 'Product', value: row.productDisplay, showLabel: isMobile),
-          const SizedBox(height: 8),
-          ...pairedRows,
-        ]),
-      );
-    }
 
     return Container(
       padding: const EdgeInsets.symmetric(vertical: 8),

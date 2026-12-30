@@ -6,6 +6,9 @@ import '../../../../core/network/dio_client.dart';
 import '../../../../core/providers/master_cache_providers.dart';
 import '../../../../core/providers/session_provider.dart';
 import '../../../../core/theme/app_colors.dart';
+import '../../../../core/utils/responsive.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
+import '../../../../core/errors/error_presenter.dart';
 import '../providers/sales_order_providers.dart';
 
 const _partyTypes = ['Individual', 'Company', 'Partnership', 'Government'];
@@ -31,10 +34,12 @@ Future<bool?> showProspectConversionDialog(
   required String prefillEmail,
   required String prefillAddress,
 }) {
+  final phone = Responsive.isMobile(context);
   return showDialog<bool>(
     context: context,
     barrierDismissible: false,
     builder: (_) => _ProspectConversionDialog(
+      phone: phone,
       ref: ref,
       quotationNo: quotationNo,
       quotationDate: quotationDate,
@@ -47,6 +52,7 @@ Future<bool?> showProspectConversionDialog(
 }
 
 class _ProspectConversionDialog extends ConsumerStatefulWidget {
+  final bool phone;
   final WidgetRef ref;
   final String quotationNo;
   final String quotationDate;
@@ -56,6 +62,7 @@ class _ProspectConversionDialog extends ConsumerStatefulWidget {
   final String prefillAddress;
 
   const _ProspectConversionDialog({
+    required this.phone,
     required this.ref,
     required this.quotationNo,
     required this.quotationDate,
@@ -129,7 +136,11 @@ class _ProspectConversionDialogState extends ConsumerState<_ProspectConversionDi
         });
       }
     } catch (e) {
-      if (mounted) setState(() { _loading = false; _error = 'Could not load currencies: $e'; });
+      if (!mounted) return;
+      setState(() {
+        _loading = false;
+        _error = widget.phone ? ErrorPresenter.format(e, action: 'load currencies') : 'Could not load currencies: $e';
+      });
     }
   }
 
@@ -160,13 +171,22 @@ class _ProspectConversionDialogState extends ConsumerState<_ProspectConversionDi
   }
 
   Future<void> _confirm() async {
+    if (_saving || _loading) return;
     if (!_formKey.currentState!.validate()) {
+      if (widget.phone) {
+        await _problem('Check the customer name and email address.');
+        return;
+      }
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Please fill in all required fields.'), backgroundColor: Colors.orange),
       );
       return;
     }
     if (_currencyId == null) {
+      if (widget.phone) {
+        await _problem('Select a currency.');
+        return;
+      }
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Select a currency.'), backgroundColor: Colors.orange),
       );
@@ -199,13 +219,25 @@ class _ProspectConversionDialogState extends ConsumerState<_ProspectConversionDi
       // it here, a newly-converted customer didn't show up anywhere else
       // in the app (other pickers, lists) until the user logged out and
       // back in. Same fix already applied to Customer Master's own save.
+      if (!mounted) return;
       ref.invalidate(accountsProvider);
-      if (mounted) Navigator.of(context, rootNavigator: true).pop(true);
-    } on DioException catch (e) {
-      setState(() { _saving = false; _error = e.response?.data?['message'] ?? e.message ?? '$e'; });
+      Navigator.of(context, rootNavigator: true).pop(true);
     } catch (e) {
-      setState(() { _saving = false; _error = 'Unexpected error: $e'; });
+      if (!mounted) return;
+      setState(() {
+        _saving = false;
+        if (!widget.phone) {
+          _error = e is DioException ? (e.response?.data?['message'] ?? e.message ?? '$e') : 'Unexpected error: $e';
+        }
+      });
+      if (widget.phone) await _problem(ErrorPresenter.format(e, action: 'create this customer'));
     }
+  }
+
+  Future<void> _problem(String message) async {
+    FocusScope.of(context).unfocus();
+    await showDialog<bool>(context: context, builder: (_) => DocumentProblemDialog(
+      title: 'Check customer details', message: message));
   }
 
   static Widget _req(String text) => RichText(
@@ -221,9 +253,8 @@ class _ProspectConversionDialogState extends ConsumerState<_ProspectConversionDi
     const dec = InputDecoration(border: OutlineInputBorder(), isDense: true,
         contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 10));
 
-    return AlertDialog(
-      title: const Text('Convert Prospect to Customer'),
-      content: SizedBox(
+    const title = 'Convert Prospect to Customer';
+    final content = SizedBox(
         width: 480,
         child: _loading
             ? const SizedBox(height: 120, child: Center(child: CircularProgressIndicator()))
@@ -262,7 +293,7 @@ class _ProspectConversionDialogState extends ConsumerState<_ProspectConversionDi
                     TextFormField(controller: _contactCtrl, decoration: dec.copyWith(labelText: 'Contact Person')),
                     const SizedBox(height: 10),
                     Row(children: [
-                      Expanded(child: TextFormField(controller: _phoneCtrl, decoration: dec.copyWith(labelText: 'Phone'))),
+                      Expanded(child: TextFormField(controller: _phoneCtrl, keyboardType: TextInputType.phone, decoration: dec.copyWith(labelText: 'Phone'))),
                       const SizedBox(width: 10),
                       Expanded(child: TextFormField(
                         controller: _emailCtrl,
@@ -319,8 +350,8 @@ class _ProspectConversionDialogState extends ConsumerState<_ProspectConversionDi
                   ]),
                 ),
               ),
-      ),
-      actions: [
+      );
+    final actions = [
         TextButton(
           onPressed: _saving ? null : () => Navigator.of(context, rootNavigator: true).pop(false),
           child: const Text('Cancel'),
@@ -331,7 +362,28 @@ class _ProspectConversionDialogState extends ConsumerState<_ProspectConversionDi
               ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
               : const Text('Create Customer & Continue'),
         ),
-      ],
+      ];
+    if (!widget.phone) return AlertDialog(title: const Text(title), content: content, actions: actions);
+    return PopScope(
+      canPop: !_saving,
+      child: Dialog.fullscreen(
+        child: SafeArea(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(DocumentUi.edge),
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 480),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                  const DocumentText(title, size: DocumentUi.heading, bold: true),
+                  space, AbsorbPointer(absorbing: _saving, child: content), space,
+                  ...actions.reversed,
+                ]),
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

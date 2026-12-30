@@ -1,3 +1,4 @@
+import '../../../../core/utils/product_lookup.dart';
 import '../../data/models/sales_order_header.dart';
 
 abstract class SalesOrderRepository {
@@ -127,6 +128,7 @@ abstract class SalesOrderRepository {
     required String clientId,
     required String companyId,
     String? search,
+    ProductLookup? lookup,
   });
 
   Future<Map<String, dynamic>?> getProductByCode({

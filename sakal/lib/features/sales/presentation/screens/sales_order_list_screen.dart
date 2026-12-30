@@ -10,12 +10,17 @@ import '../../../../core/theme/theme_presets.dart';
 import '../../../../core/utils/app_number_format.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
+import '../../../../core/widgets/mobile_document_list.dart';
+import '../../../../core/widgets/mobile_document_picker.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
 import '../../../../core/widgets/offline_banner.dart';
 import '../../../../core/widgets/pending_sync_badge.dart';
 import '../../../../core/widgets/sakal_adaptive_list.dart';
 import '../../../../core/widgets/sakal_field_card.dart';
 import '../../data/models/sales_order_header.dart';
 import '../providers/sales_order_providers.dart';
+
+part 'sales_order_list_phone.dart';
 
 class SalesOrderListScreen extends ConsumerStatefulWidget {
   const SalesOrderListScreen({super.key});
@@ -30,8 +35,10 @@ class _SalesOrderListScreenState extends ConsumerState<SalesOrderListScreen>
 
   @override
   ScreenHeaderInfo buildScreenHeader() => ScreenHeaderInfo(
-        title: 'Sales Order',
-        actions: canAdd
+        title: Responsive.isMobile(context) ? 'Sales orders' : 'Sales Order',
+        subtitle: Responsive.isMobile(context) ? ref.read(sessionProvider)?.companyName : null,
+        mobileBackgroundColor: pine,
+        actions: canAdd && !Responsive.isMobile(context)
             ? [
                 Padding(
                   padding: const EdgeInsets.only(right: 8),
@@ -87,7 +94,17 @@ class _SalesOrderListScreenState extends ConsumerState<SalesOrderListScreen>
     _load();
   }
 
+  int _loadVersion = 0;
+  bool _choosing = false;
+
+  @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
+  }
+
   Future<void> _load() async {
+    if (!mounted) return;
+    final version = ++_loadVersion;
     final session = ref.read(sessionProvider)!;
     setState(() { _loading = true; _error = null; });
     try {
@@ -98,7 +115,7 @@ class _SalesOrderListScreenState extends ConsumerState<SalesOrderListScreen>
         ),
         ref.read(syncEngineProvider).pendingDocumentIds('SALES_ORDER'),
       ]);
-      if (mounted) {
+      if (mounted && version == _loadVersion) {
         setState(() {
           _rows       = results[0] as List<SalesOrderHeader>;
           _pendingIds = results[1] as Set<String>;
@@ -106,7 +123,7 @@ class _SalesOrderListScreenState extends ConsumerState<SalesOrderListScreen>
         });
       }
     } catch (e) {
-      if (mounted) setState(() { _loading = false; _error = 'Could not load orders: $e'; });
+      if (mounted && version == _loadVersion) setState(() { _loading = false; _error = 'Could not load orders: $e'; });
     }
   }
 
@@ -125,7 +142,9 @@ class _SalesOrderListScreenState extends ConsumerState<SalesOrderListScreen>
   }
 
   Future<void> _openNew() async {
-    final mode = await showDialog<String>(
+    if (!canAdd || _choosing) return;
+    final touch = Responsive.isMobile(context);
+    final mode = await (touch ? _newOrderMode() : showDialog<String>(
       context: context,
       builder: (_) => SimpleDialog(
         title: const Text('New Sales Order'),
@@ -148,8 +167,8 @@ class _SalesOrderListScreenState extends ConsumerState<SalesOrderListScreen>
           ),
         ],
       ),
-    );
-    if (mode == null || !mounted) return;
+    ));
+    if (mode == null || !mounted || !canAdd) return;
 
     if (mode == 'DIRECT') {
       await context.push(RouteNames.salesOrderEntry, extra: {'newOrderMode': 'DIRECT'});
@@ -157,8 +176,11 @@ class _SalesOrderListScreenState extends ConsumerState<SalesOrderListScreen>
       return;
     }
 
+    if (touch && ref.read(sessionProvider)?.offlineMode != false) return;
+    setState(() => _choosing = true);
     final picked = await _pickQuotation();
-    if (picked == null || !mounted) return;
+    if (!mounted) return;
+    if (picked == null || !canAdd || (touch && ref.read(sessionProvider)?.offlineMode != false)) return;
     await context.push(RouteNames.salesOrderEntry, extra: {
       'newOrderMode': 'AGAINST_QUOTATION',
       'sourceQuotationNo':   picked['quotation_no'],
@@ -180,6 +202,10 @@ class _SalesOrderListScreenState extends ConsumerState<SalesOrderListScreen>
     }
     if (!mounted) return null;
 
+    setState(() => _choosing = false);
+    if (Responsive.isMobile(context)) {
+      return _chooseQuotation(quotations, failed: loadError != null);
+    }
     if (loadError != null) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Could not load quotations: $loadError'), backgroundColor: AppColors.negative),
@@ -242,6 +268,10 @@ class _SalesOrderListScreenState extends ConsumerState<SalesOrderListScreen>
     final isOffline = session?.offlineMode ?? false;
     final rows = _filtered;
     final isMobile = Responsive.isMobile(context);
+
+    if (isMobile) {
+      return _OrdersPhone(this, rows, session?.numberFormat ?? 'INTERNATIONAL');
+    }
 
     final modeField = SakalFieldCard(
       label: 'Mode', editable: true,

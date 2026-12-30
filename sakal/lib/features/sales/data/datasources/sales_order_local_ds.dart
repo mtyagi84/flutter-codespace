@@ -232,123 +232,21 @@ class SalesOrderLocalDs {
     }
   }
 
-  // ── Write — from raw save-payload Maps (offline save path, Direct only) ───
-
+  // Use the same projection as a downloaded order. In particular, preserve
+  // the selected package barcode, labels and source line when saving a draft.
   Future<void> cacheFromMaps(
     String effectiveOrderNo,
-    Map<String, dynamic> headerMap,
-    List<Map<String, dynamic>> lineMaps,
-    List<Map<String, dynamic>> chargeMaps,
-  ) async {
-    final now       = DateTime.now();
-    final clientId  = headerMap['client_id']  as String? ?? '';
-    final companyId = headerMap['company_id'] as String? ?? '';
-    final orderDate = headerMap['order_date'] as String? ?? '';
-
-    await _db.into(_db.salesOrdersCache).insertOnConflictUpdate(
-          SalesOrdersCacheCompanion.insert(
-            clientId:            clientId,
-            companyId:           companyId,
-            locationId:          Value(headerMap['location_id'] as String? ?? ''),
-            orderNo:             effectiveOrderNo,
-            orderDate:           orderDate,
-            orderMode:           Value(headerMap['order_mode'] as String? ?? 'DIRECT'),
-            sourceQuotationNo:   Value(headerMap['source_quotation_no'] as String? ?? ''),
-            sourceQuotationDate: Value(headerMap['source_quotation_date'] as String? ?? ''),
-            customerId:          headerMap['customer_id'] as String? ?? '',
-            customerPoRef:       Value(headerMap['customer_po_ref'] as String? ?? ''),
-            shipTo:              Value(headerMap['ship_to'] as String? ?? ''),
-            billTo:              Value(headerMap['bill_to'] as String? ?? ''),
-            expectedDeliveryDate: Value(headerMap['expected_delivery_date'] as String? ?? ''),
-            salesPersonId:       Value(headerMap['sales_person_id'] as String? ?? ''),
-            orderCurrencyId:     headerMap['order_currency_id'] as String? ?? '',
-            rateToBase:          Value((headerMap['rate_to_base'] as num? ?? 1).toDouble()),
-            rateToLocal:         Value((headerMap['rate_to_local'] as num? ?? 1).toDouble()),
-            paymentTermId:       Value(headerMap['payment_term_id'] as String? ?? ''),
-            incotermId:          Value(headerMap['incoterm_id'] as String? ?? ''),
-            deliveryInstructions: Value(headerMap['delivery_instructions'] as String? ?? ''),
-            grossAmount:         Value((headerMap['gross_amount'] as num? ?? 0).toDouble()),
-            discountAmount:      Value((headerMap['discount_amount'] as num? ?? 0).toDouble()),
-            chargesAmount:       Value((headerMap['charges_amount'] as num? ?? 0).toDouble()),
-            taxAmount:           Value((headerMap['tax_amount'] as num? ?? 0).toDouble()),
-            grandTotal:          Value((headerMap['grand_total'] as num? ?? 0).toDouble()),
-            status:              const Value('DRAFT'),
-            remarks:             Value(headerMap['remarks'] as String? ?? ''),
-            isDeleted:           const Value(false),
-            cachedAt:            Value(now),
-          ),
-        );
-
-    await (_db.delete(_db.salesOrderLinesCache)
-          ..where((t) => t.clientId.equals(clientId))
-          ..where((t) => t.companyId.equals(companyId))
-          ..where((t) => t.orderNo.equals(effectiveOrderNo))
-          ..where((t) => t.orderDate.equals(orderDate)))
-        .go();
-    for (final line in lineMaps) {
-      await _db.into(_db.salesOrderLinesCache).insert(
-            SalesOrderLinesCacheCompanion.insert(
-              clientId:                 clientId,
-              companyId:                companyId,
-              orderNo:                  effectiveOrderNo,
-              orderDate:                orderDate,
-              serialNo:                 (line['serial_no'] as num? ?? 0).toInt(),
-              productId:                line['product_id'] as String? ?? '',
-              uomId:                    line['uom_id'] as String? ?? '',
-              uomConversionFactor:      Value((line['uom_conversion_factor'] as num? ?? 1).toDouble()),
-              qtyPack:                  Value((line['qty_pack']  as num? ?? 0).toDouble()),
-              qtyLoose:                 Value((line['qty_loose'] as num? ?? 0).toDouble()),
-              baseQty:                  Value((line['base_qty']  as num? ?? 0).toDouble()),
-              rate:                     Value((line['rate'] as num? ?? 0).toDouble()),
-              priceSource:              Value(line['price_source'] as String? ?? 'PRICE_MASTER'),
-              priceOverrideReason:      Value(line['price_override_reason'] as String? ?? ''),
-              grossAmount:              Value((line['gross_amount'] as num? ?? 0).toDouble()),
-              discountPercent:          Value((line['discount_percent'] as num? ?? 0).toDouble()),
-              discountAmount:           Value((line['discount_amount'] as num? ?? 0).toDouble()),
-              taxGroupId:               Value(line['tax_group_id'] as String? ?? ''),
-              taxAmount:                Value((line['tax_amount'] as num? ?? 0).toDouble()),
-              finalAmount:              Value((line['final_amount'] as num? ?? 0).toDouble()),
-              baseAmount:               Value((line['base_amount'] as num? ?? 0).toDouble()),
-              localAmount:              Value((line['local_amount'] as num? ?? 0).toDouble()),
-              chargeAmount:             Value((line['charge_amount'] as num? ?? 0).toDouble()),
-              landedAmount:             Value((line['landed_amount'] as num? ?? 0).toDouble()),
-              priceSourceEntryNo:       Value(line['price_source_entry_no'] as String? ?? ''),
-              remarks:                  Value(line['remarks'] as String? ?? ''),
-              cachedAt:                 Value(now),
-            ),
-          );
-    }
-
-    await (_db.delete(_db.salesOrderChargeLinesCache)
-          ..where((t) => t.clientId.equals(clientId))
-          ..where((t) => t.companyId.equals(companyId))
-          ..where((t) => t.orderNo.equals(effectiveOrderNo))
-          ..where((t) => t.orderDate.equals(orderDate)))
-        .go();
-    for (final charge in chargeMaps) {
-      await _db.into(_db.salesOrderChargeLinesCache).insert(
-            SalesOrderChargeLinesCacheCompanion.insert(
-              clientId:        clientId,
-              companyId:       companyId,
-              orderNo:         effectiveOrderNo,
-              orderDate:       orderDate,
-              serialNo:        (charge['serial_no'] as num? ?? 0).toInt(),
-              chargeId:        charge['charge_id'] as String? ?? '',
-              chargeName:      Value(charge['charge_name'] as String? ?? ''),
-              isTaxable:       Value(charge['is_taxable'] as bool? ?? false),
-              taxId:           Value(charge['tax_id'] as String? ?? ''),
-              nature:          Value(charge['nature'] as String? ?? 'ADD'),
-              glAccountId:     Value(charge['gl_account_id'] as String? ?? ''),
-              amountOrPercent: Value(charge['amount_or_percent'] as String? ?? 'AMOUNT'),
-              percent:         Value((charge['percent'] as num?)?.toDouble()),
-              amount:          Value((charge['amount'] as num? ?? 0).toDouble()),
-              taxAmount:       Value((charge['tax_amount'] as num? ?? 0).toDouble()),
-              allocationFactor: Value((charge['allocation_factor'] as num?)?.toDouble()),
-              cachedAt:        Value(now),
-            ),
-          );
-    }
-  }
+    Map<String, dynamic> header,
+    List<Map<String, dynamic>> lines,
+    List<Map<String, dynamic>> charges,
+  ) => _db.transaction(() async {
+    final client = header['client_id'] as String;
+    final company = header['company_id'] as String;
+    final date = header['order_date'] as String;
+    await cacheHeader({...header, 'order_no': effectiveOrderNo, 'status': 'DRAFT'});
+    await cacheLines(client, company, effectiveOrderNo, date, lines);
+    await cacheCharges(client, company, effectiveOrderNo, date, charges);
+  });
 
   // ── Converters ────────────────────────────────────────────────────────────
 
