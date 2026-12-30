@@ -25,17 +25,8 @@ Future<void> _pumpBriefly(WidgetTester tester, {int times = 5}) async {
   }
 }
 
-/// Line items now branch on `Responsive.isMobile` (<600px) — the default
-/// flutter_test viewport (~800x600) is BELOW the app's 1024px desktop
-/// breakpoint used elsewhere but ABOVE this feature's own 600px threshold,
-/// so lines render on the DESKTOP branch there. Tests that need the mobile
-/// `SakalLineItemCard` branch specifically (e.g. its own title text) must
-/// force a narrow viewport.
-void _useMobileViewport(WidgetTester tester) {
-  tester.view.physicalSize = const Size(400, 1600);
-  tester.view.devicePixelRatio = 1.0;
-  addTearDown(tester.view.reset);
-}
+/// The default flutter_test viewport (~800x600) renders the desktop table;
+/// the phone layout is tested in stock_adjustment_touch_test.dart.
 
 Finder _findFieldLabel(String label) => find.byWidgetPredicate(
       (w) => w is RichText && w.maxLines == 1 && w.text.toPlainText().toUpperCase().contains(label.toUpperCase()),
@@ -283,74 +274,8 @@ void main() {
           ]);
     }
 
-    testWidgets('typing into the Product field shows the matching option, and tapping it selects the product on a "+" line', (tester) async {
-      // This test's final assertion counts 2 occurrences of the product's
-      // display text — one from the field itself, one from the
-      // SakalLineItemCard's own title (this screen's title has no index
-      // prefix, so it exact-matches) — which only renders on the mobile
-      // branch.
-      _useMobileViewport(tester);
-      stubProductSearch();
-      // _refreshSystemQty runs (unawaited) as soon as a product lands on
-      // the row — advisory only (wrapped in its own try/catch on the
-      // screen), but stub it anyway so the test isn't relying on that catch.
-      when(() => mockRepo.getCurrentStock(
-            clientId: any(named: 'clientId'),
-            companyId: any(named: 'companyId'),
-            locationId: any(named: 'locationId'),
-            productId: any(named: 'productId'),
-          )).thenAnswer((_) async => 0);
-
-      await pumpApp(tester, const StockAdjustmentEntryScreen(), overrides: overrides(), session: testSession());
-      await tester.pumpAndSettle();
-
-      // _addLine() adds a fresh blank row, defaulting adjustFlag to '+'
-      // (Increase) — this is already the "+" line the task calls for, no
-      // Direction dropdown change needed.
-      await tester.tap(find.text('Add Line'));
-      await tester.pumpAndSettle();
-
-      // Before any product is picked, the Unit field reads its own
-      // documented placeholder for "nothing selected yet".
-      expect(fieldInCard('Unit', () => find.text('—')), findsOneWidget);
-
-      final productField = fieldInCard('Product', () => find.byType(TextFormField));
-      await tester.enterText(productField, 'Widget');
-      // Lets the async optionsBuilder -> getProductsForPicker(search:
-      // 'Widget') resolve and RawAutocomplete's OverlayEntry render the
-      // options list.
-      await tester.pumpAndSettle();
-
-      // The overlay's own option row (no optionBuilder passed on this
-      // screen's SakalAutocomplete -> falls back to a plain Text of
-      // displayStringForOption) — this is the exact string
-      // `_onProductSelected` will also set as the row's productDisplay.
-      expect(find.text('[WID-A] Widget A'), findsOneWidget);
-
-      // Tap the option directly — do NOT switch this to Enter-to-select.
-      // This test runs on a MOBILE viewport (see _useMobileViewport above),
-      // where SakalAutocomplete renders a showModalBottomSheet picker with
-      // its own search field and list rather than the inline overlay. The
-      // sheet's rows are ordinary, reliably-tappable list items, and its
-      // list is NOT driven by the inline overlay's _highlighted/_onKey
-      // pair — so Enter does nothing here, unlike on the desktop branch
-      // (proven live: converting this one to Enter broke a passing test).
-      await tester.tap(find.text('[WID-A] Widget A'));
-      // The field's own `key: ValueKey('${row.hashCode}-${row.productDisplay}')`
-      // forces a remount once productDisplay changes — pumpAndSettle lets
-      // that remount (and the Unit field's own rebuild) finish.
-      await tester.pumpAndSettle();
-
-      // _onProductSelected sets row.productId/productDisplay/uomId/uomLabel
-      // — the Unit field (a plain readOnly SakalFieldCard bound to
-      // row.uomLabel) is the simplest observable proof the selection
-      // actually landed, without needing to save and inspect a payload.
-      expect(fieldInCard('Unit', () => find.text('Piece')), findsOneWidget);
-      // Now matches both the field's own displayed value AND the
-      // SakalLineItemCard's own title (bound to the same productDisplay).
-      expect(find.text('[WID-A] Widget A'), findsNWidgets(2));
-    });
-
+    // Picking a product on a phone is covered in stock_adjustment_touch_test.dart;
+    // the old mobile line card this group used to test no longer exists.
     testWidgets('selecting a product via autocomplete on a "+" line then saving includes it in the payload', (tester) async {
       stubProductSearch();
       when(() => mockRepo.getCurrentStock(

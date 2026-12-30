@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/errors/error_presenter.dart';
@@ -16,26 +15,31 @@ import '../../../../core/theme/theme_presets.dart';
 import '../../../../core/utils/app_logger.dart';
 import '../../../../core/utils/barcode_scan_field_controller.dart';
 import '../../../../core/utils/app_number_format.dart';
-import '../../../../core/utils/local_id.dart';
+import '../../../../core/utils/deferred_row_disposal.dart';
+import '../../../../core/utils/product_lookup.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
+import '../../../../core/widgets/mobile_document_picker.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
+import '../../../../core/widgets/mobile_product_picker.dart';
 import '../../../../core/widgets/offline_banner.dart';
 import '../../../../core/widgets/pending_sync_badge.dart';
 import '../../../../core/widgets/sakal_autocomplete.dart';
 import '../../../../core/widgets/sakal_field_card.dart';
 import '../../../../core/widgets/sakal_field_row.dart';
 import '../../../../core/widgets/sakal_header_action_button.dart';
-import '../../../../core/widgets/sakal_line_item_card.dart';
 import '../../../../core/widgets/sakal_scrollable_table.dart';
 import '../../../../core/widgets/sakal_table_header_bar.dart';
 import '../../domain/repositories/stock_adjustment_repository.dart';
 import '../providers/stock_adjustment_providers.dart';
 
+part 'stock_adjustment_phone.dart';
+
 /// A NEW batch/serial being created on a '+' (increase) line — same shape
 /// as GRN's own new-lot entry, since increasing stock for a batch/serial-
 /// tracked product is exactly like receiving it: the user types the lot
 /// identity fresh.
-class _AdjNewBatchRow {
+class _AdjNewBatchRow implements DisposableRow {
   final TextEditingController batchNoCtrl = TextEditingController();
   DateTime? expiryDate;
   DateTime? manufacturingDate;
@@ -45,18 +49,20 @@ class _AdjNewBatchRow {
   double get qtyPack  => double.tryParse(qtyPackCtrl.text) ?? 0;
   double get qtyLoose => double.tryParse(qtyLooseCtrl.text) ?? 0;
 
+  @override
   void dispose() { batchNoCtrl.dispose(); qtyPackCtrl.dispose(); qtyLooseCtrl.dispose(); }
 }
 
-class _AdjNewSerialRow {
+class _AdjNewSerialRow implements DisposableRow {
   final TextEditingController serialCtrl = TextEditingController();
+  @override
   void dispose() => serialCtrl.dispose();
 }
 
 /// An EXISTING batch/serial on hand — the candidate list for a '-'
 /// (decrease) line, same shape as Material Issue's own picker (based on
 /// live on-hand balance, not any originating document).
-class _AdjBatchCandidate {
+class _AdjBatchCandidate implements DisposableRow {
   final String batchNo;
   final String? expiryDate;
   final String? manufacturingDate;
@@ -66,6 +72,7 @@ class _AdjBatchCandidate {
   _AdjBatchCandidate({required this.batchNo, this.expiryDate, this.manufacturingDate, required this.availableBalance});
 
   double get allocatedQty => double.tryParse(qtyCtrl.text) ?? 0;
+  @override
   void dispose() => qtyCtrl.dispose();
 }
 
@@ -75,7 +82,7 @@ class _AdjSerialCandidate {
   _AdjSerialCandidate({required this.serialNo});
 }
 
-class _AdjLineRow {
+class _AdjLineRow implements DisposableRow {
   String? productId;
   String  productDisplay = '';
   final TextEditingController barcodeCtrl = TextEditingController();
@@ -101,6 +108,8 @@ class _AdjLineRow {
   List<_AdjBatchCandidate>  batchCandidates  = [];
   List<_AdjSerialCandidate> serialCandidates = [];
   bool candidatesLoaded = false;
+  bool candidatesFailed = false;
+  int? savedLineSerial;
 
   double get qtyPack     => double.tryParse(qtyPackCtrl.text) ?? 0;
   double get qtyLoose    => double.tryParse(qtyLooseCtrl.text) ?? 0;
@@ -114,6 +123,7 @@ class _AdjLineRow {
   double get existingBatchQtySum => batchCandidates.fold(0.0, (s, b) => s + b.allocatedQty);
   int    get selectedExistingSerialCount => serialCandidates.where((s) => s.selected).length;
 
+  @override
   void dispose() {
     barcodeScan?.dispose();
     barcodeCtrl.dispose(); barcodeFocusNode.dispose();
@@ -134,7 +144,8 @@ class StockAdjustmentEntryScreen extends ConsumerStatefulWidget {
 }
 
 class _StockAdjustmentEntryScreenState extends ConsumerState<StockAdjustmentEntryScreen>
-    with ScreenPermissionMixin<StockAdjustmentEntryScreen>, ScreenHeaderMixin<StockAdjustmentEntryScreen> {
+    with ScreenPermissionMixin<StockAdjustmentEntryScreen>, ScreenHeaderMixin<StockAdjustmentEntryScreen>,
+        DeferredRowDisposal<StockAdjustmentEntryScreen> {
   @override String get screenName => RouteNames.stockAdjustments;
 
   @override
@@ -145,8 +156,13 @@ class _StockAdjustmentEntryScreenState extends ConsumerState<StockAdjustmentEntr
     final canApproveNow = !isOffline && _status == 'DRAFT' && canApprove && !_isNew;
     final showDesktopActions = !Responsive.isMobile(context);
     return ScreenHeaderInfo(
-      title: _adjustmentNo != null ? 'Stock Adjustment · $_adjustmentNo' : 'New Stock Adjustment',
-      subtitle: locked ? null : (_adjustmentNo != null ? 'Draft' : 'Unsaved draft'),
+      title: showDesktopActions
+          ? (_adjustmentNo != null ? 'Stock Adjustment · $_adjustmentNo' : 'New Stock Adjustment')
+          : (_adjustmentNo ?? 'New stock adjustment'),
+      subtitle: !showDesktopActions && !_isNew
+          ? (_status == 'DRAFT' ? 'Stock adjustment · Draft' : 'Stock adjustment')
+          : locked ? null : (_adjustmentNo != null ? 'Draft' : 'Unsaved draft'),
+      mobileBackgroundColor: pine,
       badgeText: locked ? _status : null,
       badgeColor: locked ? AppColors.positive : null,
       trailingBadge: _adjustmentNo != null ? PendingSyncBadge(documentType: 'STOCK_ADJUSTMENT', documentId: _adjustmentNo!) : null,
@@ -156,8 +172,13 @@ class _StockAdjustmentEntryScreenState extends ConsumerState<StockAdjustmentEntr
               if (canApproveNow) SakalHeaderActionButton(label: 'Approve', icon: Icons.check_circle_outline, kind: SakalActionKind.approve, loading: _approving, onPressed: _approving ? null : _approveAdjustment),
               if (_adjustmentNo != null) SakalHeaderActionButton(label: 'Print', icon: Icons.print_outlined, kind: SakalActionKind.neutral, loading: _printing, onPressed: _printing ? null : _printAdjustment),
             ]
-          : (_adjustmentNo != null ? [_buildPrintButton()] : const []),
+          : const [],
     );
+  }
+
+  @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
   }
 
   StockAdjustmentRepository get _ds => ref.read(stockAdjustmentRepositoryProvider);
@@ -192,6 +213,13 @@ class _StockAdjustmentEntryScreenState extends ConsumerState<StockAdjustmentEntr
 
   bool get _isNew => _adjustmentNo == null;
 
+  bool _selecting = false;
+  bool _alertOpen = false;
+  bool _dirty = false;
+  void _updatePhone(VoidCallback update) => setState(update);
+  bool get _busy => _saving || _approving || _selecting;
+  bool get _editable => _status == 'DRAFT' && (_isNew ? canAdd : canEdit);
+
   @override
   void initState() {
     super.initState();
@@ -202,26 +230,40 @@ class _StockAdjustmentEntryScreenState extends ConsumerState<StockAdjustmentEntr
   void dispose() {
     _remarksCtrl.dispose();
     for (final l in _lines) { l.dispose(); }
+    disposeDeferredRows();
     super.dispose();
   }
 
   Future<void> _init() async {
     final session = ref.read(sessionProvider)!;
-    setState(() { _loading = true; _error = null; });
+    // Re-running after Approve must reload an adjustment created in this
+    // same session, and must not keep the previous lines.
+    final existing = widget.editAdjustmentNo ?? _adjustmentNo;
+    final existingDate = widget.editAdjustmentDate ?? (_adjustmentNo != null ? _fmtDate(_adjustmentDate) : null);
+    setState(() {
+      _loading = true; _error = null;
+      for (final l in _lines) { deferRowDisposal(l); }
+      _lines.clear();
+    });
     try {
-      _locationId = session.locationId;
+      if (existing == null) _locationId = session.locationId;
 
       _locations = onlyAccessibleLocations(
           await _ds.getLocations(clientId: session.clientId, companyId: session.companyId),
           await ref.read(accessibleLocationsProvider.future));
       _reasons   = await _ds.getReasons(clientId: session.clientId, companyId: session.companyId);
       _users     = await _ds.getUsersForAutocomplete(clientId: session.clientId, companyId: session.companyId);
+      if (!mounted) return;
 
-      if (widget.editAdjustmentNo != null) {
+      if (existing != null) {
         final header = await _ds.getHeader(
           clientId: session.clientId, companyId: session.companyId,
-          adjustmentNo: widget.editAdjustmentNo!, adjustmentDate: widget.editAdjustmentDate,
+          adjustmentNo: existing, adjustmentDate: existingDate,
         );
+        if (!mounted) return;
+        if (header == null && Responsive.isMobile(context)) {
+          throw StateError('This stock adjustment could not be found.');
+        }
         if (header != null) {
           _adjustmentNo   = header['adjustment_no'] as String;
           _adjustmentDate = DateTime.parse(header['adjustment_date'] as String);
@@ -236,8 +278,7 @@ class _StockAdjustmentEntryScreenState extends ConsumerState<StockAdjustmentEntr
             clientId: session.clientId, companyId: session.companyId,
             adjustmentNo: _adjustmentNo!, adjustmentDate: _fmtDate(_adjustmentDate),
           );
-          for (final l in _lines) { l.dispose(); }
-          _lines.clear();
+          if (!mounted) return;
           for (final sl in savedLines) {
             final product = sl['product'] as Map<String, dynamic>?;
             final uom     = sl['uom'] as Map<String, dynamic>?;
@@ -250,8 +291,8 @@ class _StockAdjustmentEntryScreenState extends ConsumerState<StockAdjustmentEntr
               ..uomConversionFactor = (sl['uom_conversion_factor'] as num? ?? 1).toDouble()
               ..adjustFlag = sl['adjust_flag'] as String? ?? '+'
               ..systemQty = (sl['system_qty'] as num?)?.toDouble()
-              ..matchedBarcode = sl['barcode'] as String?
-              ..reasonId = sl['reason_id'] as String?;
+              ..matchedBarcode = (sl['barcode'] as String?)?.isEmpty == true ? null : sl['barcode'] as String?
+              ..reasonId = (sl['reason_id'] as String?)?.isEmpty == true ? null : sl['reason_id'] as String?;
             row.qtyPackCtrl.text = ((sl['qty_pack'] as num?) ?? 0).toString();
             row.qtyLooseCtrl.text = ((sl['qty_loose'] as num?) ?? 0).toString();
             row.remarksCtrl.text = sl['remarks'] as String? ?? '';
@@ -264,15 +305,17 @@ class _StockAdjustmentEntryScreenState extends ConsumerState<StockAdjustmentEntr
         }
       }
 
-      if (mounted) setState(() => _loading = false);
+      if (mounted) setState(() { _loading = false; _dirty = false; });
       if (_status == 'APPROVED') unawaited(_loadPostedVouchers());
-    } catch (e) {
-      if (mounted) setState(() { _loading = false; _error = 'Could not load: $e'; });
+    } catch (e, st) {
+      AppLogger.error('StockAdjustmentLoad', e, st);
+      if (mounted) setState(() { _loading = false; _error = ErrorPresenter.format(e, action: 'load this stock adjustment'); });
     }
   }
 
   Future<void> _loadSavedBatchSerial(_AdjLineRow row, int lineSerial) async {
     final session = ref.read(sessionProvider)!;
+    row.savedLineSerial = lineSerial;
     try {
       if (row.isBatchTracked) {
         final saved = await _ds.getLineBatches(
@@ -289,7 +332,8 @@ class _StockAdjustmentEntryScreenState extends ConsumerState<StockAdjustmentEntr
             r.qtyLooseCtrl.text = ((b['qty_loose'] as num?) ?? 0).toString();
             return r;
           }).toList();
-          if (mounted) setState(() => row.newBatchRows.addAll(rows));
+          if (!mounted || !_lines.contains(row)) { for (final b in rows) { b.dispose(); } return; }
+          setState(() => row.newBatchRows.addAll(rows));
         } else {
           final available = await _ds.getAvailableBatches(
             clientId: session.clientId, companyId: session.companyId, locationId: _locationId!, productId: row.productId!,
@@ -309,7 +353,8 @@ class _StockAdjustmentEntryScreenState extends ConsumerState<StockAdjustmentEntr
                 ..qtyCtrl.text = qty.toString());
             }
           }
-          if (mounted) setState(() { row.batchCandidates = candidates; row.candidatesLoaded = true; });
+          if (!mounted || !_lines.contains(row)) { for (final c in candidates) { c.dispose(); } return; }
+          setState(() { row.batchCandidates = candidates; row.candidatesLoaded = true; row.candidatesFailed = false; });
         }
       } else if (row.isSerialTracked) {
         final saved = await _ds.getLineSerials(
@@ -318,7 +363,8 @@ class _StockAdjustmentEntryScreenState extends ConsumerState<StockAdjustmentEntr
         );
         if (row.isIncrease) {
           final rows = saved.map((s) => _AdjNewSerialRow()..serialCtrl.text = s['serial_no'] as String? ?? '').toList();
-          if (mounted) setState(() => row.newSerialRows.addAll(rows));
+          if (!mounted || !_lines.contains(row)) { for (final s in rows) { s.dispose(); } return; }
+          setState(() => row.newSerialRows.addAll(rows));
         } else {
           final available = await _ds.getAvailableSerials(
             clientId: session.clientId, companyId: session.companyId, locationId: _locationId!, productId: row.productId!,
@@ -331,11 +377,14 @@ class _StockAdjustmentEntryScreenState extends ConsumerState<StockAdjustmentEntr
               candidates.add(_AdjSerialCandidate(serialNo: sv)..selected = true);
             }
           }
-          if (mounted) setState(() { row.serialCandidates = candidates; row.candidatesLoaded = true; });
+          if (mounted && _lines.contains(row)) {
+            setState(() { row.serialCandidates = candidates; row.candidatesLoaded = true; row.candidatesFailed = false; });
+          }
         }
       }
     } catch (e, st) {
       AppLogger.error('StockAdjustmentLoadSavedBatchSerial', e, st);
+      if (mounted && _lines.contains(row)) setState(() => row.candidatesFailed = true);
       if (mounted) _showSnack(ErrorPresenter.format(e, action: 'load batch/serial data for "${row.productDisplay}"'), color: AppColors.negative);
     }
   }
@@ -373,7 +422,10 @@ class _StockAdjustmentEntryScreenState extends ConsumerState<StockAdjustmentEntr
   }
 
   void _addLine() => setState(() => _lines.add(_newLineRow()));
-  void _removeLine(_AdjLineRow row) => setState(() { _lines.remove(row); row.dispose(); });
+  void _removeLine(_AdjLineRow row) {
+    setState(() => _lines.remove(row));
+    deferRowDisposal(row);
+  }
 
   bool _isDuplicateProduct(String productId, {_AdjLineRow? excluding}) =>
       _lines.any((l) => l != excluding && l.productId == productId);
@@ -387,10 +439,14 @@ class _StockAdjustmentEntryScreenState extends ConsumerState<StockAdjustmentEntr
     setState(() {
       row.productId = productId;
       row.productDisplay = '[${product['product_code']}] ${product['product_name']}';
-      row.uomId = product['base_uom_id'] as String?;
+      // The phone picker resolves a scanned pack barcode to its own unit.
+      row.uomId = (product['matched_uom_id'] ?? product['base_uom_id']) as String?;
+      row.uomConversionFactor = (product['matched_uom_conversion_factor'] as num? ?? 1).toDouble();
+      row.matchedBarcode = product['matched_barcode'] as String?;
       final uom = product['uom'] as Map<String, dynamic>?;
-      row.uomLabel = uom?['description'] as String?;
+      row.uomLabel = (product['matched_uom_label'] ?? uom?['description']) as String?;
       row.trackingType = product['tracking_type'] as String? ?? 'NONE';
+      row.systemQty = null;
     });
     unawaited(_refreshSystemQty(row));
     if (row.isBatchTracked || row.isSerialTracked) unawaited(_onDirectionChanged(row));
@@ -429,20 +485,26 @@ class _StockAdjustmentEntryScreenState extends ConsumerState<StockAdjustmentEntr
       final qty = await _ds.getCurrentStock(
         clientId: session.clientId, companyId: session.companyId, locationId: _locationId!, productId: row.productId!,
       );
-      if (mounted) setState(() => row.systemQty = qty.toDouble());
+      final product = row.productId;
+      if (mounted && _lines.contains(row) && row.productId == product) setState(() => row.systemQty = qty.toDouble());
     } catch (_) { /* advisory only */ }
   }
 
   /// Re-derives the batch/serial editor when direction flips: '+' starts
   /// with one empty new-lot row; '-' loads current on-hand candidates.
   Future<void> _onDirectionChanged(_AdjLineRow row) async {
-    for (final b in row.newBatchRows) { b.dispose(); }
-    for (final b in row.batchCandidates) { b.dispose(); }
+    // Disposed after the frame: these fields may still be on screen.
+    row.newBatchRows.forEach(deferRowDisposal);
+    row.newSerialRows.forEach(deferRowDisposal);
+    row.batchCandidates.forEach(deferRowDisposal);
     row.newBatchRows.clear();
     row.newSerialRows.clear();
     row.batchCandidates = [];
     row.serialCandidates = [];
     row.candidatesLoaded = false;
+    row.candidatesFailed = false;
+    final flag = row.adjustFlag, product = row.productId;
+    bool current() => mounted && _lines.contains(row) && row.adjustFlag == flag && row.productId == product;
 
     if (row.isIncrease) {
       if (row.isBatchTracked) row.newBatchRows.add(_AdjNewBatchRow());
@@ -463,24 +525,32 @@ class _StockAdjustmentEntryScreenState extends ConsumerState<StockAdjustmentEntr
           batchNo: b['batch_no'] as String, expiryDate: b['expiry_date'] as String?,
           manufacturingDate: b['manufacturing_date'] as String?, availableBalance: b['balance'] as num? ?? 0,
         )).toList();
-        if (mounted) setState(() { row.batchCandidates = candidates; row.candidatesLoaded = true; });
+        if (!current()) { for (final c in candidates) { c.dispose(); } return; }
+        setState(() { row.batchCandidates = candidates; row.candidatesLoaded = true; });
       } else {
         final rows = await _ds.getAvailableSerials(
           clientId: session.clientId, companyId: session.companyId, locationId: _locationId!, productId: row.productId!,
         );
         final candidates = rows.map((s) => _AdjSerialCandidate(serialNo: s['serial_no'] as String)).toList();
-        if (mounted) setState(() { row.serialCandidates = candidates; row.candidatesLoaded = true; });
+        if (current()) setState(() { row.serialCandidates = candidates; row.candidatesLoaded = true; });
       }
     } catch (e, st) {
       AppLogger.error('StockAdjustmentLoadDirectionCandidates', e, st);
+      if (current()) setState(() => row.candidatesFailed = true);
       if (mounted) _showSnack(ErrorPresenter.format(e, action: 'load batch/serial data for "${row.productDisplay}"'), color: AppColors.negative);
     }
   }
 
   void _addNewBatchRow(_AdjLineRow row) => setState(() => row.newBatchRows.add(_AdjNewBatchRow()));
-  void _removeNewBatchRow(_AdjLineRow row, _AdjNewBatchRow b) => setState(() { row.newBatchRows.remove(b); b.dispose(); });
+  void _removeNewBatchRow(_AdjLineRow row, _AdjNewBatchRow b) {
+    setState(() => row.newBatchRows.remove(b));
+    deferRowDisposal(b);
+  }
   void _addNewSerialRow(_AdjLineRow row) => setState(() => row.newSerialRows.add(_AdjNewSerialRow()));
-  void _removeNewSerialRow(_AdjLineRow row, _AdjNewSerialRow s) => setState(() { row.newSerialRows.remove(s); s.dispose(); });
+  void _removeNewSerialRow(_AdjLineRow row, _AdjNewSerialRow s) {
+    setState(() => row.newSerialRows.remove(s));
+    deferRowDisposal(s);
+  }
 
   /// Mandatory allocation whenever baseQty > 0 — same reasoning as every
   /// other batch/serial-tracked module in this schema: leaving it
@@ -491,6 +561,11 @@ class _StockAdjustmentEntryScreenState extends ConsumerState<StockAdjustmentEntr
     if (row.isBatchTracked) {
       final sum = row.isIncrease ? row.newBatchQtySum : row.existingBatchQtySum;
       if (row.isIncrease && row.newBatchRows.isEmpty) return 'Enter at least one batch for "${row.productDisplay}".';
+      // The server needs a batch number for every new lot that has a quantity.
+      if (row.isIncrease && row.newBatchRows.any((b) =>
+          b.batchNoCtrl.text.trim().isEmpty && b.qtyPack * row.uomConversionFactor + b.qtyLoose > 0)) {
+        return 'Enter a batch number for every new batch of "${row.productDisplay}".';
+      }
       if (!row.isIncrease && row.batchCandidates.isEmpty) return 'No batches currently in stock for "${row.productDisplay}".';
       if ((sum - row.baseQty).abs() > 0.0001) {
         return 'Batch quantities for "${row.productDisplay}" total ${sum.toStringAsFixed(2)} but the adjustment quantity is ${row.baseQty.toStringAsFixed(2)}.';
@@ -498,6 +573,10 @@ class _StockAdjustmentEntryScreenState extends ConsumerState<StockAdjustmentEntr
     } else if (row.isSerialTracked) {
       final count = row.isIncrease ? row.newSerialRows.where((s) => s.serialCtrl.text.trim().isNotEmpty).length : row.selectedExistingSerialCount;
       if (row.isIncrease && row.newSerialRows.isEmpty) return 'Enter at least one serial number for "${row.productDisplay}".';
+      if (row.isIncrease) {
+        final typed = row.newSerialRows.map((s) => s.serialCtrl.text.trim()).where((s) => s.isNotEmpty).toList();
+        if (typed.toSet().length != typed.length) return 'Serial numbers for "${row.productDisplay}" must be different.';
+      }
       if (!row.isIncrease && row.serialCandidates.isEmpty) return 'No serial numbers currently in stock for "${row.productDisplay}".';
       if (count != row.baseQty.round() || (row.baseQty - row.baseQty.roundToDouble()).abs() > 0.0001) {
         return 'Serial numbers for "${row.productDisplay}" ($count) must match the adjustment quantity (${row.baseQty.toStringAsFixed(2)}).';
@@ -507,6 +586,7 @@ class _StockAdjustmentEntryScreenState extends ConsumerState<StockAdjustmentEntr
   }
 
   Future<bool> _saveDraft() async {
+    if (_busy || !_editable) return false;
     if (_locationId == null) { _showSnack('Select a Store/Location.', color: AppColors.negative); return false; }
     if (_reasonId == null) { _showSnack('Select a Reason.', color: AppColors.negative); return false; }
     final adjustableLines = _lines.where((l) => l.productId != null && l.baseQty > 0).toList();
@@ -576,39 +656,62 @@ class _StockAdjustmentEntryScreenState extends ConsumerState<StockAdjustmentEntr
         'remarks':                e.value.remarksCtrl.text.trim(),
       }).toList();
 
+      // The local copy also keeps the product names, unit and tracking, so a
+      // draft reopened offline still shows what it adjusts.
+      final cachedLines = [
+        for (var i = 0; i < lines.length; i++)
+          {
+            ...lines[i],
+            'product_code': _productCode(adjustableLines[i].productDisplay),
+            'product_name': _productName(adjustableLines[i].productDisplay),
+            'uom_label': adjustableLines[i].uomLabel ?? '',
+            'tracking_type': adjustableLines[i].trackingType,
+          },
+      ];
+      final repository = _ds;
       if (session.offlineMode) {
-        final localId = generateLocalId();
-        await ref.read(syncEngineProvider).enqueue(
+        // queueDraft re-uses the pending entry when a LOCAL draft is saved
+        // again, instead of queueing a second copy.
+        final localId = await ref.read(syncEngineProvider).queueDraft(
           documentType: 'STOCK_ADJUSTMENT',
-          documentId:   localId,
+          numberField:  'adjustment_no',
           endpoint:     '/rpc/fn_save_stock_adjustment',
           payload:      {'p_header': header, 'p_lines': lines, 'p_batches': batches, 'p_serials': serials, 'p_user_id': session.userId},
+          cache: (id) => repository.cacheAdjustmentLocally(effectiveAdjustmentNo: id, header: header, lines: cachedLines, batches: batches, serials: serials),
         );
-        await _ds.cacheAdjustmentLocally(effectiveAdjustmentNo: localId, header: header, lines: lines, batches: batches, serials: serials);
         if (mounted) {
-          setState(() { _adjustmentNo = localId; _saving = false; });
+          setState(() { _adjustmentNo = localId; _saving = false; _dirty = false; });
           _showSnack('Saved offline — will sync when online.', color: AppColors.secondary);
           return true;
         }
       } else {
         final adjustmentNo = await _ds.save(header: header, lines: lines, batches: batches, serials: serials, userId: session.userId);
-        unawaited(_ds.cacheAdjustmentLocally(effectiveAdjustmentNo: adjustmentNo, header: header, lines: lines, batches: batches, serials: serials));
+        unawaited(repository.cacheAdjustmentLocally(effectiveAdjustmentNo: adjustmentNo, header: header, lines: cachedLines, batches: batches, serials: serials));
         if (mounted) {
-          setState(() { _adjustmentNo = adjustmentNo; _saving = false; });
+          setState(() { _adjustmentNo = adjustmentNo; _saving = false; _dirty = false; });
           _showSnack('Stock Adjustment $adjustmentNo saved.', color: AppColors.positive);
         }
       }
       return true;
-    } on DioException catch (e) {
-      setState(() { _saving = false; _actionError = e.response?.data?['message'] ?? _serverError(e); });
-      return false;
-    } catch (e) {
-      setState(() { _saving = false; _actionError = 'Unexpected error: $e'; });
+    } catch (e, st) {
+      AppLogger.error('StockAdjustmentSave', e, st);
+      if (mounted) setState(() { _saving = false; _actionError = ErrorPresenter.format(e, action: 'save this stock adjustment'); });
       return false;
     }
   }
 
+  String _productCode(String display) => RegExp(r'^\[(.*?)\] ').firstMatch(display)?.group(1) ?? '';
+
+  String _productName(String display) =>
+      display.contains('] ') ? display.substring(display.indexOf('] ') + 2) : display;
+
   Future<void> _approveAdjustment() async {
+    final phone = Responsive.isMobile(context);
+    if (_busy) return;
+    if (phone && (_isNew || !canApprove || _status != 'DRAFT' ||
+        (ref.read(sessionProvider)?.offlineMode ?? false))) {
+      return;
+    }
     if (_adjustmentNo == null) {
       final saved = await _saveDraft();
       if (!saved) return;
@@ -619,7 +722,7 @@ class _StockAdjustmentEntryScreenState extends ConsumerState<StockAdjustmentEntr
       return;
     }
 
-    final confirmed = await showDialog<bool>(
+    final confirmed = phone ? await _confirmApproval() : await showDialog<bool>(
       context: context,
       builder: (_) => AlertDialog(
         title: const Text('Approve Stock Adjustment'),
@@ -634,7 +737,7 @@ class _StockAdjustmentEntryScreenState extends ConsumerState<StockAdjustmentEntr
         ],
       ),
     );
-    if (confirmed != true) return;
+    if (confirmed != true || !mounted || _busy) return;
 
     final session = ref.read(sessionProvider)!;
     setState(() { _approving = true; _actionError = null; });
@@ -648,19 +751,12 @@ class _StockAdjustmentEntryScreenState extends ConsumerState<StockAdjustmentEntr
         _showSnack('Stock Adjustment $_adjustmentNo approved.', color: AppColors.positive);
         await _init();
       }
-    } on DioException catch (e) {
-      setState(() { _actionError = e.response?.data?['message'] ?? _serverError(e); });
-    } catch (e) {
-      setState(() { _actionError = 'Unexpected error: $e'; });
+    } catch (e, st) {
+      AppLogger.error('StockAdjustmentApprove', e, st);
+      if (mounted) setState(() { _actionError = ErrorPresenter.format(e, action: 'approve this stock adjustment'); });
     } finally {
       if (mounted) setState(() => _approving = false);
     }
-  }
-
-  String _serverError(DioException e) {
-    final data = e.response?.data;
-    if (data is Map && data['message'] is String) return data['message'] as String;
-    return e.message ?? e.toString();
   }
 
   String _locationLabel(String? id) {
@@ -680,8 +776,7 @@ class _StockAdjustmentEntryScreenState extends ConsumerState<StockAdjustmentEntr
   // UUID->name resolution already done on this screen.
   String? _resolveUserName(String? userId) {
     if (userId == null) return null;
-    final match = _users.firstWhere((u) => u['id'] == userId, orElse: () => const {});
-    return match['full_name'] as String?;
+    return _users.where((u) => u['id'] == userId).firstOrNull?['full_name'] as String?;
   }
 
   Map<String, dynamic> _buildPrintDocument(Map<String, dynamic> company) => {
@@ -735,8 +830,8 @@ class _StockAdjustmentEntryScreenState extends ConsumerState<StockAdjustmentEntr
       icon: _printing
           ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
           : const Icon(Icons.print_outlined),
-      color: AppColors.primary,
-      onPressed: _printing ? null : _printAdjustment,
+      color: Responsive.isMobile(context) ? green : AppColors.primary,
+      onPressed: _printing || _busy ? null : _printAdjustment,
     ),
   );
 
@@ -750,7 +845,21 @@ class _StockAdjustmentEntryScreenState extends ConsumerState<StockAdjustmentEntr
 
   void _showSnack(String msg, {Color? color}) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg), backgroundColor: color));
+    final phone = Responsive.isMobile(context);
+    if (color == AppColors.negative && phone) {
+      unawaited(_problem(msg));
+      return;
+    }
+    final messenger = ScaffoldMessenger.of(context);
+    if (phone) messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(SnackBar(
+      content: Text(msg),
+      backgroundColor: phone ? pine : color,
+      behavior: phone ? SnackBarBehavior.floating : null,
+      margin: phone ? const EdgeInsets.fromLTRB(
+        DocumentUi.edge, DocumentUi.sm, DocumentUi.edge, DocumentUi.reviewHeight,
+      ) : null,
+    ));
   }
 
   Future<void> _pickDate(DateTime? current, ValueChanged<DateTime> onPicked) async {
@@ -774,16 +883,15 @@ class _StockAdjustmentEntryScreenState extends ConsumerState<StockAdjustmentEntr
     // ScreenHeaderMixin — see CLAUDE.md's "Screen header" pattern. Save/
     // Approve stay here as a slim body row.
     refreshScreenHeader();
+    // AppShell already owns the mobile offline banner.
+    if (isMobile) {
+      return _AdjustmentPhone(page: this, save: canSave, approve: showApprove, loose: showLooseQty, barcode: showBarcode);
+    }
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (isOffline) const OfflineBanner(),
-        if (isMobile && (canSave || showApprove))
-          Padding(
-            padding: const EdgeInsets.fromLTRB(24, 16, 24, 8),
-            child: _buildActionButtons(canSave: canSave, canApprove: showApprove),
-          ),
         Expanded(
           child: _loading
               ? const Center(child: CircularProgressIndicator())
@@ -805,19 +913,6 @@ class _StockAdjustmentEntryScreenState extends ConsumerState<StockAdjustmentEntr
       ],
     );
   }
-
-  Widget _buildActionButtons({required bool canSave, required bool canApprove}) => Row(children: [
-    if (canSave) FilledButton(
-      onPressed: _saving ? null : _saveDraft,
-      child: _saving ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)) : const Text('Save Draft'),
-    ),
-    if (canSave && canApprove) const SizedBox(width: 12),
-    if (canApprove) FilledButton(
-      onPressed: _approving ? null : _approveAdjustment,
-      style: FilledButton.styleFrom(backgroundColor: AppColors.secondary),
-      child: _approving ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)) : const Text('Approve'),
-    ),
-  ]);
 
   Widget _errorBanner(String msg, {VoidCallback? onRetry}) => Container(
     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
@@ -901,8 +996,6 @@ class _StockAdjustmentEntryScreenState extends ConsumerState<StockAdjustmentEntr
           if (_lines.isEmpty)
             const Padding(padding: EdgeInsets.symmetric(vertical: 8), child: Text('No lines yet — add a product.',
                 style: TextStyle(fontSize: 12, color: AppColors.textSecondary)))
-          else if (isMobile)
-            ...lineWidgets
           else
             SakalScrollableTable(
               header: _buildLinesHeader(showLooseQty, showBarcode),
@@ -1015,25 +1108,6 @@ class _StockAdjustmentEntryScreenState extends ConsumerState<StockAdjustmentEntr
     );
 
     final batchSerialBody = (row.isBatchTracked || row.isSerialTracked) ? _buildBatchSerialEditor(row, locked, showLooseQty) : null;
-
-    if (isMobile) {
-      return SakalLineItemCard(
-        title: row.productDisplay.isEmpty ? 'Line' : row.productDisplay,
-        subtitle: row.isIncrease ? 'Increase' : (row.systemQty != null ? 'Decrease · System ${row.systemQty!.toStringAsFixed(2)}' : 'Decrease'),
-        onDelete: locked ? null : () => _removeLine(row),
-        fields: [
-          SizedBox(width: 240, child: productField),
-          if (showBarcode) SizedBox(width: 140, child: barcodeField),
-          SizedBox(width: 130, child: directionField),
-          SizedBox(width: 70, height: 56, child: unitField),
-          SizedBox(width: 100, child: qtyPackField),
-          if (showLooseQty) SizedBox(width: 100, child: qtyLooseField),
-          SizedBox(width: 180, child: reasonOverrideField),
-          SizedBox(width: 160, child: remarksField),
-        ],
-        body: batchSerialBody,
-      );
-    }
 
     // Desktop — a continuous row under _buildLinesHeader's dark bar, same
     // left-to-right column order/widths as that header (see the "Line-items

@@ -314,7 +314,8 @@ final appRouter = GoRouter(
             path == RouteNames.stockReceipts || path == RouteNames.stockReceiptEntry ||
             path == RouteNames.stockTransferRequests || path == RouteNames.stockTransferRequestEntry ||
             path == RouteNames.materialRequisitions || path == RouteNames.materialRequisitionEntry ||
-            path == RouteNames.materialIssues || path == RouteNames.materialIssueEntry;
+            path == RouteNames.materialIssues || path == RouteNames.materialIssueEntry ||
+            path == RouteNames.stockAdjustments || path == RouteNames.stockAdjustmentEntry;
         return TouchLayoutScope(
           enabled: directory || document,
           child: MobileDocumentTheme(

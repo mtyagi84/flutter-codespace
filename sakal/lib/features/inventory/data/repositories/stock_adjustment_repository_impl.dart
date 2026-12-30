@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../../../../core/utils/product_lookup.dart';
 import '../../domain/repositories/stock_adjustment_repository.dart';
 import '../datasources/stock_adjustment_remote_ds.dart';
 import '../datasources/stock_adjustment_local_ds.dart';
@@ -101,7 +102,8 @@ class StockAdjustmentRepositoryImpl implements StockAdjustmentRepository {
     required String clientId,
     required String companyId,
     String? search,
-  }) => _remote.getProductsForPicker(clientId: clientId, companyId: companyId, search: search);
+    ProductLookup? lookup,
+  }) => _remote.getProductsForPicker(clientId: clientId, companyId: companyId, search: search, lookup: lookup);
 
   @override
   Future<Map<String, dynamic>?> getProductByBarcode({

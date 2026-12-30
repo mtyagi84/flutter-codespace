@@ -1,3 +1,4 @@
+import '../../../../core/utils/product_lookup.dart';
 import '../../data/models/stock_adjustment_model.dart';
 
 abstract class StockAdjustmentRepository {
@@ -54,6 +55,7 @@ abstract class StockAdjustmentRepository {
     required String clientId,
     required String companyId,
     String? search,
+    ProductLookup? lookup,
   });
 
   Future<Map<String, dynamic>?> getProductByBarcode({

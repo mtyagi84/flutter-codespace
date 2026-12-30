@@ -9,12 +9,16 @@ import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/theme_presets.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
+import '../../../../core/widgets/mobile_document_list.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
 import '../../../../core/widgets/offline_banner.dart';
 import '../../../../core/widgets/pending_sync_badge.dart';
 import '../../../../core/widgets/sakal_adaptive_list.dart';
 import '../../../../core/widgets/sakal_field_card.dart';
 import '../../data/models/stock_adjustment_model.dart';
 import '../providers/stock_adjustment_providers.dart';
+
+part 'stock_adjustment_list_phone.dart';
 
 class StockAdjustmentListScreen extends ConsumerStatefulWidget {
   const StockAdjustmentListScreen({super.key});
@@ -29,8 +33,10 @@ class _StockAdjustmentListScreenState extends ConsumerState<StockAdjustmentListS
 
   @override
   ScreenHeaderInfo buildScreenHeader() => ScreenHeaderInfo(
-        title: 'Stock Adjustment',
-        actions: canAdd
+        title: Responsive.isMobile(context) ? 'Stock adjustments' : 'Stock Adjustment',
+        subtitle: Responsive.isMobile(context) ? ref.read(sessionProvider)?.companyName : null,
+        mobileBackgroundColor: pine,
+        actions: canAdd && !Responsive.isMobile(context)
             ? [
                 Padding(
                   padding: const EdgeInsets.only(right: 8),
@@ -67,7 +73,15 @@ class _StockAdjustmentListScreenState extends ConsumerState<StockAdjustmentListS
     super.dispose();
   }
 
+  int _loadVersion = 0;
+
+  @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
+  }
+
   Future<void> _load() async {
+    final version = ++_loadVersion;
     final session = ref.read(sessionProvider)!;
     setState(() { _loading = true; _error = null; });
     try {
@@ -77,7 +91,7 @@ class _StockAdjustmentListScreenState extends ConsumerState<StockAdjustmentListS
         ),
         ref.read(syncEngineProvider).pendingDocumentIds('STOCK_ADJUSTMENT'),
       ]);
-      if (mounted) {
+      if (mounted && version == _loadVersion) {
         setState(() {
           _rows       = results[0] as List<StockAdjustmentHeader>;
           _pendingIds = results[1] as Set<String>;
@@ -85,7 +99,7 @@ class _StockAdjustmentListScreenState extends ConsumerState<StockAdjustmentListS
         });
       }
     } catch (e) {
-      if (mounted) setState(() { _loading = false; _error = 'Could not load stock adjustments: $e'; });
+      if (mounted && version == _loadVersion) setState(() { _loading = false; _error = 'Could not load stock adjustments: $e'; });
     }
   }
 
@@ -117,6 +131,15 @@ class _StockAdjustmentListScreenState extends ConsumerState<StockAdjustmentListS
     final isOffline = session?.offlineMode ?? false;
     final rows = _filtered;
     final isMobile = Responsive.isMobile(context);
+
+    if (isMobile) {
+      refreshScreenHeader();
+      final visible = _searchText.isEmpty ? _rows : _rows.where((r) =>
+        [r.adjustmentNo, r.locationName, r.reasonLabel]
+            .any((s) => s.toLowerCase().contains(_searchText))).toList();
+      // AppShell already owns the mobile offline banner.
+      return _AdjustmentList(page: this, rows: visible);
+    }
 
     final statusField = SakalFieldCard(
       label: 'Status', editable: true,
