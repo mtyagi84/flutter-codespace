@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../../../../core/utils/product_lookup.dart';
 import '../../domain/repositories/material_requisition_repository.dart';
 import '../datasources/material_requisition_remote_ds.dart';
 import '../datasources/material_requisition_local_ds.dart';
@@ -91,11 +92,12 @@ class MaterialRequisitionRepositoryImpl implements MaterialRequisitionRepository
     required String clientId,
     required String companyId,
     String? search,
+    ProductLookup? lookup,
   }) {
     if (_isOffline && _local != null) {
-      return _local.getProductsForPicker(clientId: clientId, companyId: companyId, search: search);
+      return _local.getProductsForPicker(clientId: clientId, companyId: companyId, search: search, lookup: lookup);
     }
-    return _remote.getProductsForPicker(clientId: clientId, companyId: companyId, search: search);
+    return _remote.getProductsForPicker(clientId: clientId, companyId: companyId, search: search, lookup: lookup);
   }
 
   @override

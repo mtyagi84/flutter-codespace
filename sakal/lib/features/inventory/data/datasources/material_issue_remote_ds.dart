@@ -54,6 +54,42 @@ class MaterialIssueRemoteDs {
     return list.isNotEmpty ? list.first as Map<String, dynamic> : null;
   }
 
+  Future<List<Map<String, dynamic>>> getLines({
+    required String clientId,
+    required String companyId,
+    required String issueNo,
+    required String issueDate,
+  }) async {
+    final scope = {'client_id': 'eq.$clientId', 'company_id': 'eq.$companyId'};
+    final doc = {...scope, 'source_doc_type': 'eq.MATERIAL_ISSUE', 'source_doc_no': 'eq.$issueNo', 'source_doc_date': 'eq.$issueDate'};
+    final results = await Future.wait([
+      _dio.get('/rid_material_issue_lines', queryParameters: {
+        ...scope, 'issue_no': 'eq.$issueNo', 'issue_date': 'eq.$issueDate', 'is_deleted': 'eq.false',
+        'select': 'serial_no,source_requisition_no,source_requisition_date,source_requisition_line_serial,'
+            'product_id,uom_id,uom_conversion_factor,qty_pack,qty_loose,base_qty,department_id,consumption_area_id,barcode,remarks,'
+            'product:rim_products!product_id(product_code,product_name,tracking_type),'
+            'uom:rim_common_masters!uom_id(description),'
+            'department:rim_common_masters!department_id(description),'
+            'area:rim_common_masters!consumption_area_id(description)',
+        'order': 'serial_no.asc',
+      }),
+      _dio.get('/rid_transaction_line_batches', queryParameters: {
+        ...doc, 'select': 'line_serial,batch_no,expiry_date,manufacturing_date,base_qty',
+      }),
+      _dio.get('/rid_transaction_line_serials', queryParameters: {...doc, 'select': 'line_serial,serial_no'}),
+    ]);
+    List<Map<String, dynamic>> rows(int i) => List<Map<String, dynamic>>.from(results[i].data as List);
+    final batches = rows(1), serials = rows(2);
+    return [
+      for (final line in rows(0))
+        {
+          ...line,
+          'batches': batches.where((b) => b['line_serial'] == line['serial_no']).toList(),
+          'serials': serials.where((s) => s['line_serial'] == line['serial_no']).toList(),
+        },
+    ];
+  }
+
   Future<List<Map<String, dynamic>>> getPostedVouchers({
     required String clientId,
     required String companyId,

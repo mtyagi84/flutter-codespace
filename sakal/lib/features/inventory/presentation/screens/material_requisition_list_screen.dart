@@ -9,12 +9,16 @@ import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/theme_presets.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
+import '../../../../core/widgets/mobile_document_list.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
 import '../../../../core/widgets/offline_banner.dart';
 import '../../../../core/widgets/pending_sync_badge.dart';
 import '../../../../core/widgets/sakal_adaptive_list.dart';
 import '../../../../core/widgets/sakal_field_card.dart';
 import '../../data/models/material_requisition_model.dart';
 import '../providers/material_requisition_providers.dart';
+
+part 'material_requisition_list_phone.dart';
 
 class MaterialRequisitionListScreen extends ConsumerStatefulWidget {
   const MaterialRequisitionListScreen({super.key});
@@ -29,8 +33,10 @@ class _MaterialRequisitionListScreenState extends ConsumerState<MaterialRequisit
 
   @override
   ScreenHeaderInfo buildScreenHeader() => ScreenHeaderInfo(
-        title: 'Material Requisition',
-        actions: canAdd
+        title: Responsive.isMobile(context) ? 'Requisitions' : 'Material Requisition',
+        subtitle: Responsive.isMobile(context) ? ref.read(sessionProvider)?.companyName : null,
+        mobileBackgroundColor: pine,
+        actions: canAdd && !Responsive.isMobile(context)
             ? [
                 Padding(
                   padding: const EdgeInsets.only(right: 8),
@@ -72,7 +78,15 @@ class _MaterialRequisitionListScreenState extends ConsumerState<MaterialRequisit
     super.dispose();
   }
 
+  int _loadVersion = 0;
+
+  @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
+  }
+
   Future<void> _load() async {
+    final version = ++_loadVersion;
     final session = ref.read(sessionProvider)!;
     setState(() { _loading = true; _error = null; });
     try {
@@ -82,7 +96,7 @@ class _MaterialRequisitionListScreenState extends ConsumerState<MaterialRequisit
         ),
         ref.read(syncEngineProvider).pendingDocumentIds('MATERIAL_REQUISITION'),
       ]);
-      if (mounted) {
+      if (mounted && version == _loadVersion) {
         setState(() {
           _rows       = results[0] as List<MaterialRequisitionHeader>;
           _pendingIds = results[1] as Set<String>;
@@ -90,7 +104,7 @@ class _MaterialRequisitionListScreenState extends ConsumerState<MaterialRequisit
         });
       }
     } catch (e) {
-      if (mounted) setState(() { _loading = false; _error = 'Could not load requisitions: $e'; });
+      if (mounted && version == _loadVersion) setState(() { _loading = false; _error = 'Could not load requisitions: $e'; });
     }
   }
 
@@ -134,6 +148,15 @@ class _MaterialRequisitionListScreenState extends ConsumerState<MaterialRequisit
     final isOffline = session?.offlineMode ?? false;
     final rows = _filtered;
     final isMobile = Responsive.isMobile(context);
+
+    if (isMobile) {
+      refreshScreenHeader();
+      final visible = _searchText.isEmpty ? _rows : _rows.where((r) =>
+        [r.requisitionNo, r.requestedBy, r.reason, r.locationName]
+            .any((s) => s.toLowerCase().contains(_searchText))).toList();
+      // AppShell already owns the mobile offline banner.
+      return _RequisitionList(page: this, rows: visible);
+    }
 
     final statusField = SakalFieldCard(
       label: 'Status', editable: true,

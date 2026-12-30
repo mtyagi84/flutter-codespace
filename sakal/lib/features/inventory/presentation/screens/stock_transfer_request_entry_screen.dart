@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/errors/error_presenter.dart';
@@ -15,22 +14,27 @@ import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/theme_presets.dart';
 import '../../../../core/utils/app_logger.dart';
 import '../../../../core/utils/barcode_scan_field_controller.dart';
-import '../../../../core/utils/local_id.dart';
+import '../../../../core/utils/deferred_row_disposal.dart';
+import '../../../../core/utils/product_lookup.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
+import '../../../../core/widgets/mobile_document_picker.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
+import '../../../../core/widgets/mobile_product_picker.dart';
 import '../../../../core/widgets/offline_banner.dart';
 import '../../../../core/widgets/pending_sync_badge.dart';
 import '../../../../core/widgets/sakal_autocomplete.dart';
 import '../../../../core/widgets/sakal_field_card.dart';
 import '../../../../core/widgets/sakal_field_row.dart';
 import '../../../../core/widgets/sakal_header_action_button.dart';
-import '../../../../core/widgets/sakal_line_item_card.dart';
 import '../../../../core/widgets/sakal_scrollable_table.dart';
 import '../../../../core/widgets/sakal_table_header_bar.dart';
 import '../../domain/repositories/stock_transfer_request_repository.dart';
 import '../providers/stock_transfer_request_providers.dart';
 
-class _RequestLineRow {
+part 'stock_transfer_request_phone.dart';
+
+class _RequestLineRow implements DisposableRow {
   String? productId;
   String  productDisplay = '';
   final TextEditingController barcodeCtrl = TextEditingController();
@@ -49,6 +53,7 @@ class _RequestLineRow {
   double get qtyLoose => double.tryParse(qtyLooseCtrl.text) ?? 0;
   double get baseQty  => qtyPack * uomConversionFactor + qtyLoose;
 
+  @override
   void dispose() {
     barcodeScan?.dispose();
     barcodeCtrl.dispose();
@@ -69,7 +74,8 @@ class StockTransferRequestEntryScreen extends ConsumerStatefulWidget {
 }
 
 class _StockTransferRequestEntryScreenState extends ConsumerState<StockTransferRequestEntryScreen>
-    with ScreenPermissionMixin<StockTransferRequestEntryScreen>, ScreenHeaderMixin<StockTransferRequestEntryScreen> {
+    with ScreenPermissionMixin<StockTransferRequestEntryScreen>, ScreenHeaderMixin<StockTransferRequestEntryScreen>,
+        DeferredRowDisposal<StockTransferRequestEntryScreen> {
   @override String get screenName => RouteNames.stockTransferRequests;
 
   @override
@@ -80,8 +86,13 @@ class _StockTransferRequestEntryScreenState extends ConsumerState<StockTransferR
     final canApproveNow = !isOffline && _status == 'DRAFT' && canApprove && !_isNew;
     final showDesktopActions = !Responsive.isMobile(context);
     return ScreenHeaderInfo(
-      title: _requestNo != null ? 'Stock Transfer Request · $_requestNo' : 'New Stock Transfer Request',
-      subtitle: _status == 'DRAFT' ? (_requestNo != null ? 'Draft' : 'Unsaved draft') : null,
+      title: showDesktopActions
+          ? (_requestNo != null ? 'Stock Transfer Request · $_requestNo' : 'New Stock Transfer Request')
+          : (_requestNo ?? 'New transfer request'),
+      subtitle: !showDesktopActions && !_isNew
+          ? (_status == 'DRAFT' ? 'Transfer request · Draft' : 'Transfer request')
+          : _status == 'DRAFT' ? (_requestNo != null ? 'Draft' : 'Unsaved draft') : null,
+      mobileBackgroundColor: pine,
       badgeText: _status != 'DRAFT' ? _status.replaceAll('_', ' ') : null,
       badgeColor: _status != 'DRAFT' ? badgeColor : null,
       trailingBadge: _requestNo != null ? PendingSyncBadge(documentType: 'STOCK_TRANSFER_REQUEST', documentId: _requestNo!) : null,
@@ -91,8 +102,13 @@ class _StockTransferRequestEntryScreenState extends ConsumerState<StockTransferR
               if (canApproveNow) SakalHeaderActionButton(label: 'Approve', icon: Icons.check_circle_outline, kind: SakalActionKind.approve, loading: _approving, onPressed: _approving ? null : _approve),
               if (_requestNo != null) SakalHeaderActionButton(label: 'Print', icon: Icons.print_outlined, kind: SakalActionKind.neutral, loading: _printing, onPressed: _printing ? null : _printRequest),
             ]
-          : (_requestNo != null ? [_buildPrintButton()] : const []),
+          : const [],
     );
+  }
+
+  @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
   }
 
   StockTransferRequestRepository get _ds => ref.read(stockTransferRequestRepositoryProvider);
@@ -122,6 +138,13 @@ class _StockTransferRequestEntryScreenState extends ConsumerState<StockTransferR
 
   bool get _isNew => _requestNo == null;
 
+  bool _selecting = false;
+  bool _alertOpen = false;
+  bool _dirty = false;
+  void _updatePhone(VoidCallback update) => setState(update);
+  bool get _busy => _saving || _approving || _selecting;
+  bool get _editable => _status == 'DRAFT' && (_isNew ? canAdd : canEdit);
+
   @override
   void initState() {
     super.initState();
@@ -132,22 +155,36 @@ class _StockTransferRequestEntryScreenState extends ConsumerState<StockTransferR
   void dispose() {
     _remarksCtrl.dispose();
     for (final l in _lines) { l.dispose(); }
+    disposeDeferredRows();
     super.dispose();
   }
 
   Future<void> _init() async {
     final session = ref.read(sessionProvider)!;
-    setState(() { _loading = true; _error = null; });
+    // Re-running after Approve must not keep the previous lines, and must
+    // reload a request created in this same session (no editRequestNo).
+    final existing = widget.editRequestNo ?? _requestNo;
+    final existingDate = widget.editRequestDate ?? (_requestNo != null ? _fmtDate(_requestDate) : null);
+    setState(() {
+      _loading = true; _error = null;
+      for (final l in _lines) { deferRowDisposal(l); }
+      _lines.clear();
+    });
     try {
-      _fromLocationId = session.locationId;
+      if (existing == null) _fromLocationId = session.locationId;
       _locations = await _ds.getLocations(clientId: session.clientId, companyId: session.companyId);
       _users = await _ds.getUsersForAutocomplete(clientId: session.clientId, companyId: session.companyId);
+      if (!mounted) return;
 
-      if (widget.editRequestNo != null) {
+      if (existing != null) {
         final header = await _ds.getHeader(
           clientId: session.clientId, companyId: session.companyId,
-          requestNo: widget.editRequestNo!, requestDate: widget.editRequestDate,
+          requestNo: existing, requestDate: existingDate,
         );
+        if (!mounted) return;
+        if (header == null && Responsive.isMobile(context)) {
+          throw StateError('This transfer request could not be found.');
+        }
         if (header != null) {
           _requestNo      = header['request_no'] as String;
           _requestDate    = DateTime.parse(header['request_date'] as String);
@@ -162,6 +199,7 @@ class _StockTransferRequestEntryScreenState extends ConsumerState<StockTransferR
             clientId: session.clientId, companyId: session.companyId,
             requestNo: _requestNo!, requestDate: _fmtDate(_requestDate),
           );
+          if (!mounted) return;
           for (final sl in savedLines) {
             final product = sl['product'] as Map<String, dynamic>?;
             final uom     = sl['uom'] as Map<String, dynamic>?;
@@ -171,6 +209,7 @@ class _StockTransferRequestEntryScreenState extends ConsumerState<StockTransferR
               ..uomId = sl['uom_id'] as String?
               ..uomLabel = uom?['description'] as String?
               ..uomConversionFactor = (sl['uom_conversion_factor'] as num? ?? 1).toDouble()
+              ..matchedBarcode = (sl['barcode'] as String?)?.isEmpty == true ? null : sl['barcode'] as String?
               ..transferredQty = (sl['transferred_qty'] as num? ?? 0).toDouble();
             row.qtyPackCtrl.text = (sl['qty_pack'] as num? ?? 0).toString();
             row.qtyLooseCtrl.text = (sl['qty_loose'] as num? ?? 0).toString();
@@ -179,9 +218,10 @@ class _StockTransferRequestEntryScreenState extends ConsumerState<StockTransferR
           }
         }
       }
-      if (mounted) setState(() => _loading = false);
-    } catch (e) {
-      if (mounted) setState(() { _loading = false; _error = 'Could not load: $e'; });
+      if (mounted) setState(() { _loading = false; _dirty = false; });
+    } catch (e, st) {
+      AppLogger.error('StockTransferRequestLoad', e, st);
+      if (mounted) setState(() { _loading = false; _error = ErrorPresenter.format(e, action: 'load this transfer request'); });
     }
   }
 
@@ -202,7 +242,8 @@ class _StockTransferRequestEntryScreenState extends ConsumerState<StockTransferR
   void _addLine() => setState(() => _lines.add(_newLineRow()));
 
   void _removeLine(_RequestLineRow row) {
-    setState(() { _lines.remove(row); row.dispose(); });
+    setState(() => _lines.remove(row));
+    deferRowDisposal(row);
   }
 
   bool _isDuplicateProduct(String productId, {_RequestLineRow? excluding}) =>
@@ -217,9 +258,12 @@ class _StockTransferRequestEntryScreenState extends ConsumerState<StockTransferR
     setState(() {
       row.productId = productId;
       row.productDisplay = '[${product['product_code']}] ${product['product_name']}';
-      row.uomId = product['base_uom_id'] as String?;
+      // The phone picker resolves a scanned pack barcode to its own unit.
+      row.uomId = (product['matched_uom_id'] ?? product['base_uom_id']) as String?;
+      row.uomConversionFactor = (product['matched_uom_conversion_factor'] as num? ?? 1).toDouble();
+      row.matchedBarcode = product['matched_barcode'] as String?;
       final uom = product['uom'] as Map<String, dynamic>?;
-      row.uomLabel = uom?['description'] as String?;
+      row.uomLabel = (product['matched_uom_label'] ?? uom?['description']) as String?;
     });
   }
 
@@ -250,6 +294,7 @@ class _StockTransferRequestEntryScreenState extends ConsumerState<StockTransferR
   }
 
   Future<bool> _saveDraft() async {
+    if (_busy || !_editable) return false;
     if (_fromLocationId == null || _toLocationId == null) {
       _showSnack('Select both From Location and To Location.', color: AppColors.negative);
       return false;
@@ -286,16 +331,18 @@ class _StockTransferRequestEntryScreenState extends ConsumerState<StockTransferR
       }).toList();
 
       if (session.offlineMode) {
-        final localId = generateLocalId();
-        await ref.read(syncEngineProvider).enqueue(
+        // queueDraft re-uses the pending entry when a LOCAL draft is saved
+        // again, instead of queueing a second copy.
+        final repository = _ds;
+        final localId = await ref.read(syncEngineProvider).queueDraft(
           documentType: 'STOCK_TRANSFER_REQUEST',
-          documentId:   localId,
+          numberField:  'request_no',
           endpoint:     '/rpc/fn_save_stock_transfer_request',
           payload:      {'p_header': header, 'p_lines': lines, 'p_user_id': session.userId},
+          cache: (id) => repository.cacheRequestLocally(effectiveRequestNo: id, header: header, lines: lines),
         );
-        await _ds.cacheRequestLocally(effectiveRequestNo: localId, header: header, lines: lines);
         if (mounted) {
-          setState(() { _requestNo = localId; _saving = false; });
+          setState(() { _requestNo = localId; _saving = false; _dirty = false; });
           _showSnack('Saved offline — will sync when online.', color: AppColors.secondary);
           return true;
         }
@@ -303,21 +350,25 @@ class _StockTransferRequestEntryScreenState extends ConsumerState<StockTransferR
         final requestNo = await _ds.save(header: header, lines: lines, userId: session.userId);
         unawaited(_ds.cacheRequestLocally(effectiveRequestNo: requestNo, header: header, lines: lines));
         if (mounted) {
-          setState(() { _requestNo = requestNo; _saving = false; });
+          setState(() { _requestNo = requestNo; _saving = false; _dirty = false; });
           _showSnack('Stock Transfer Request $requestNo saved.', color: AppColors.positive);
         }
       }
       return true;
-    } on DioException catch (e) {
-      setState(() { _saving = false; _actionError = e.response?.data?['message'] ?? _serverError(e); });
-      return false;
-    } catch (e) {
-      setState(() { _saving = false; _actionError = 'Unexpected error: $e'; });
+    } catch (e, st) {
+      AppLogger.error('StockTransferRequestSave', e, st);
+      if (mounted) setState(() { _saving = false; _actionError = ErrorPresenter.format(e, action: 'save this transfer request'); });
       return false;
     }
   }
 
   Future<void> _approve() async {
+    final phone = Responsive.isMobile(context);
+    if (_busy) return;
+    if (phone && (_isNew || !canApprove || _status != 'DRAFT' ||
+        (ref.read(sessionProvider)?.offlineMode ?? false))) {
+      return;
+    }
     if (_requestNo == null) {
       final saved = await _saveDraft();
       if (!saved) return;
@@ -328,7 +379,7 @@ class _StockTransferRequestEntryScreenState extends ConsumerState<StockTransferR
       return;
     }
 
-    final confirmed = await showDialog<bool>(
+    final confirmed = phone ? await _confirmApproval() : await showDialog<bool>(
       context: context,
       builder: (_) => AlertDialog(
         title: const Text('Approve Stock Transfer Request'),
@@ -343,7 +394,7 @@ class _StockTransferRequestEntryScreenState extends ConsumerState<StockTransferR
         ],
       ),
     );
-    if (confirmed != true) return;
+    if (confirmed != true || !mounted || _busy) return;
 
     final session = ref.read(sessionProvider)!;
     setState(() { _approving = true; _actionError = null; });
@@ -358,19 +409,12 @@ class _StockTransferRequestEntryScreenState extends ConsumerState<StockTransferR
         _showSnack('Stock Transfer Request $_requestNo approved.', color: AppColors.positive);
         await _init();
       }
-    } on DioException catch (e) {
-      setState(() { _actionError = e.response?.data?['message'] ?? _serverError(e); });
-    } catch (e) {
-      setState(() { _actionError = 'Unexpected error: $e'; });
+    } catch (e, st) {
+      AppLogger.error('StockTransferRequestApprove', e, st);
+      if (mounted) setState(() { _actionError = ErrorPresenter.format(e, action: 'approve this transfer request'); });
     } finally {
       if (mounted) setState(() => _approving = false);
     }
-  }
-
-  String _serverError(DioException e) {
-    final data = e.response?.data;
-    if (data is Map && data['message'] is String) return data['message'] as String;
-    return e.message ?? e.toString();
   }
 
   String _locationLabel(String? id) =>
@@ -381,8 +425,7 @@ class _StockTransferRequestEntryScreenState extends ConsumerState<StockTransferR
   // UUID->name resolution already done on this screen.
   String? _resolveUserName(String? userId) {
     if (userId == null) return null;
-    final match = _users.firstWhere((u) => u['id'] == userId, orElse: () => const {});
-    return match['full_name'] as String?;
+    return _users.where((u) => u['id'] == userId).firstOrNull?['full_name'] as String?;
   }
 
   Map<String, dynamic> _buildPrintDocument(Map<String, dynamic> company) => {
@@ -436,8 +479,8 @@ class _StockTransferRequestEntryScreenState extends ConsumerState<StockTransferR
       icon: _printing
           ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
           : const Icon(Icons.print_outlined),
-      color: AppColors.primary,
-      onPressed: _printing ? null : _printRequest,
+      color: Responsive.isMobile(context) ? green : AppColors.primary,
+      onPressed: _printing || _busy ? null : _printRequest,
     ),
   );
 
@@ -451,7 +494,21 @@ class _StockTransferRequestEntryScreenState extends ConsumerState<StockTransferR
 
   void _showSnack(String msg, {Color? color}) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg), backgroundColor: color));
+    final phone = Responsive.isMobile(context);
+    if (color == AppColors.negative && phone) {
+      unawaited(_problem(msg));
+      return;
+    }
+    final messenger = ScaffoldMessenger.of(context);
+    if (phone) messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(SnackBar(
+      content: Text(msg),
+      backgroundColor: phone ? pine : color,
+      behavior: phone ? SnackBarBehavior.floating : null,
+      margin: phone ? const EdgeInsets.fromLTRB(
+        DocumentUi.edge, DocumentUi.sm, DocumentUi.edge, DocumentUi.reviewHeight,
+      ) : null,
+    ));
   }
 
   Future<void> _pickDate(DateTime? current, ValueChanged<DateTime> onPicked) async {
@@ -476,19 +533,15 @@ class _StockTransferRequestEntryScreenState extends ConsumerState<StockTransferR
     // ScreenHeaderMixin (see CLAUDE.md's "Screen header" pattern) — only the
     // multi-button Save/Approve row stays here as body content.
     refreshScreenHeader();
+    // AppShell already owns the mobile offline banner.
+    if (isMobile) {
+      return _RequestPhone(page: this, save: canSave, approve: showApprove, loose: showLooseQty, barcode: showBarcode);
+    }
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (isOffline) const OfflineBanner(),
-        if (isMobile && (canSave || showApprove))
-          Padding(
-            padding: const EdgeInsets.fromLTRB(24, 20, 24, 4),
-            child: Align(
-              alignment: Alignment.centerRight,
-              child: _buildActionButtons(canSave: canSave, canApprove: showApprove),
-            ),
-          ),
         const Divider(height: 20),
         Expanded(
           child: _loading
@@ -507,23 +560,6 @@ class _StockTransferRequestEntryScreenState extends ConsumerState<StockTransferR
       ],
     );
   }
-
-  Widget _buildActionButtons({required bool canSave, required bool canApprove}) => Row(mainAxisSize: MainAxisSize.min, children: [
-    if (canSave) FilledButton(
-      onPressed: _saving ? null : _saveDraft,
-      child: _saving
-          ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-          : const Text('Save Draft'),
-    ),
-    if (canSave && canApprove) const SizedBox(width: 12),
-    if (canApprove) FilledButton(
-      onPressed: _approving ? null : _approve,
-      style: FilledButton.styleFrom(backgroundColor: AppColors.secondary),
-      child: _approving
-          ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-          : const Text('Approve'),
-    ),
-  ]);
 
   Widget _errorBanner(String msg, {VoidCallback? onRetry}) => Container(
     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
@@ -617,8 +653,6 @@ class _StockTransferRequestEntryScreenState extends ConsumerState<StockTransferR
         if (_lines.isEmpty)
           const Padding(padding: EdgeInsets.symmetric(vertical: 8), child: Text('No lines yet — add a product.',
               style: TextStyle(fontSize: 12, color: AppColors.textSecondary)))
-        else if (isMobile)
-          ...lineWidgets
         else
           SakalScrollableTable(
             header: _buildLinesHeader(showLooseQty, showBarcode, showTransferredColumn),
@@ -705,22 +739,6 @@ class _StockTransferRequestEntryScreenState extends ConsumerState<StockTransferR
       showLabel: isMobile,
       child: TextFormField(controller: row.remarksCtrl, enabled: !locked, decoration: bare, style: style),
     );
-
-    if (isMobile) {
-      return SakalLineItemCard(
-        title: '${idx + 1}. ${row.productDisplay.isEmpty ? 'New Line' : row.productDisplay}',
-        subtitle: row.transferredQty > 0 ? 'Transferred: ${row.transferredQty.toStringAsFixed(2)}' : null,
-        onDelete: locked ? null : () => _removeLine(row),
-        fields: [
-          if (showBarcode) SizedBox(width: 160, child: barcodeField),
-          SizedBox(width: 260, child: productField),
-          SizedBox(width: 100, child: unitField),
-          SizedBox(width: 100, child: qtyPackField),
-          if (showLooseQty) SizedBox(width: 100, child: qtyLooseField),
-          SizedBox(width: 220, child: remarksField),
-        ],
-      );
-    }
 
     // Desktop — a continuous row under _buildLinesHeader's dark bar, same
     // left-to-right column order/widths as that header (see the "Line-items

@@ -1,3 +1,5 @@
+import '../../../../core/network/product_lookup_remote.dart';
+import '../../../../core/utils/product_lookup.dart';
 import 'package:dio/dio.dart';
 import '../../../../core/network/dio_client.dart';
 import '../models/material_requisition_model.dart';
@@ -112,6 +114,7 @@ class MaterialRequisitionRemoteDs {
     required String clientId,
     required String companyId,
     String? search,
+    ProductLookup? lookup,
   }) async {
     final params = <String, dynamic>{
       'client_id':  'eq.$clientId',
@@ -123,6 +126,7 @@ class MaterialRequisitionRemoteDs {
       'order':      'product_code.asc',
       'limit':      '500',
     };
+    if (lookup != null) return lookupProducts(_dio, params, lookup, search);
     if (search != null && search.isNotEmpty) {
       // Matches the product's own base barcode too, not just code/name —
       // see project_barcode_feature_rework_2026_10_16 point 1.

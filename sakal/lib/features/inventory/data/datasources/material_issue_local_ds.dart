@@ -72,6 +72,53 @@ class MaterialIssueLocalDs {
         );
   }
 
+  Future<List<Map<String, dynamic>>> getLines({
+    required String clientId,
+    required String companyId,
+    required String issueNo,
+    required String issueDate,
+  }) async {
+    final rows = await (_db.select(_db.materialIssueLinesCache)
+          ..where((t) => t.clientId.equals(clientId))
+          ..where((t) => t.companyId.equals(companyId))
+          ..where((t) => t.issueNo.equals(issueNo))
+          ..where((t) => t.issueDate.equals(issueDate))
+          ..where((t) => t.isDeleted.equals(false))
+          ..orderBy([(t) => OrderingTerm.asc(t.serialNo)]))
+        .get();
+    String? blank(String v) => v.isEmpty ? null : v;
+    return [
+      for (final r in rows)
+        () {
+          final batches = List<Map<String, dynamic>>.from(jsonDecode(r.batchesJson) as List);
+          final serials = List<Map<String, dynamic>>.from(jsonDecode(r.serialsJson) as List);
+          return <String, dynamic>{
+            'serial_no': r.serialNo,
+            'source_requisition_no': r.sourceRequisitionNo,
+            'source_requisition_date': r.sourceRequisitionDate,
+            'source_requisition_line_serial': r.sourceRequisitionLineSerial,
+            'product_id': r.productId,
+            'uom_id': blank(r.uomId),
+            'uom_conversion_factor': r.uomConversionFactor,
+            'qty_pack': r.qtyPack,
+            'qty_loose': r.qtyLoose,
+            'base_qty': r.baseQty,
+            'department_id': blank(r.departmentId),
+            'consumption_area_id': blank(r.consumptionAreaId),
+            'product': {
+              'product_code': r.productCode,
+              'product_name': r.productName,
+              // The local copy keeps no tracking type; the saved allocation shows it.
+              'tracking_type': batches.isNotEmpty ? 'BATCH' : serials.isNotEmpty ? 'SERIAL' : 'NONE',
+            },
+            'uom': {'description': r.uomLabel},
+            'batches': batches,
+            'serials': serials,
+          };
+        }(),
+    ];
+  }
+
   // ── Write — from raw save-payload Maps (offline save path) ─────────────────
 
   Future<void> cacheFromMaps(
@@ -128,6 +175,9 @@ class MaterialIssueLocalDs {
               sourceRequisitionDate:       Value(line['source_requisition_date'] as String? ?? ''),
               sourceRequisitionLineSerial: Value((line['source_requisition_line_serial'] as num?)?.toInt()),
               productId:                   line['product_id'] as String? ?? '',
+              productCode:                 Value(line['product_code'] as String? ?? ''),
+              productName:                 Value(line['product_name'] as String? ?? ''),
+              uomLabel:                    Value(line['uom_label'] as String? ?? ''),
               uomId:                       Value(line['uom_id'] as String? ?? ''),
               uomConversionFactor:         Value((line['uom_conversion_factor'] as num? ?? 1).toDouble()),
               qtyPack:                     Value((line['qty_pack']  as num? ?? 0).toDouble()),

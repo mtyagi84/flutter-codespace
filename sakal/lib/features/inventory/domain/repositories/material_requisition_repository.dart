@@ -1,3 +1,4 @@
+import '../../../../core/utils/product_lookup.dart';
 import '../../data/models/material_requisition_model.dart';
 
 abstract class MaterialRequisitionRepository {
@@ -38,6 +39,7 @@ abstract class MaterialRequisitionRepository {
     required String clientId,
     required String companyId,
     String? search,
+    ProductLookup? lookup,
   });
 
   Future<Map<String, dynamic>?> getProductByBarcode({

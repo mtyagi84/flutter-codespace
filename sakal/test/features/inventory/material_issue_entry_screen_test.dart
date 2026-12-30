@@ -125,6 +125,14 @@ void main() {
             'location': {'location_name': 'Main Warehouse'},
             'remarks': 'Existing issue remarks',
           });
+      // This draft has no saved lines yet; reopening one that does is
+      // covered in material_issue_touch_test.dart.
+      when(() => mockRepo.getLines(
+            clientId: any(named: 'clientId'),
+            companyId: any(named: 'companyId'),
+            issueNo: any(named: 'issueNo'),
+            issueDate: any(named: 'issueDate'),
+          )).thenAnswer((_) async => []);
       when(() => mockRepo.getFulfillableRequisitions(
             clientId: any(named: 'clientId'),
             companyId: any(named: 'companyId'),

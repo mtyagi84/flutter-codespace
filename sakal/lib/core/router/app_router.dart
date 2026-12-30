@@ -311,7 +311,10 @@ final appRouter = GoRouter(
             path == RouteNames.salesOrders || path == RouteNames.salesOrderEntry ||
             path == RouteNames.salesDeliveries || path == RouteNames.salesDeliveryEntry ||
             path == RouteNames.stockTransfers || path == RouteNames.stockTransferEntry ||
-            path == RouteNames.stockReceipts || path == RouteNames.stockReceiptEntry;
+            path == RouteNames.stockReceipts || path == RouteNames.stockReceiptEntry ||
+            path == RouteNames.stockTransferRequests || path == RouteNames.stockTransferRequestEntry ||
+            path == RouteNames.materialRequisitions || path == RouteNames.materialRequisitionEntry ||
+            path == RouteNames.materialIssues || path == RouteNames.materialIssueEntry;
         return TouchLayoutScope(
           enabled: directory || document,
           child: MobileDocumentTheme(

@@ -42,6 +42,19 @@ class MaterialIssueRepositoryImpl implements MaterialIssueRepository {
   }
 
   @override
+  Future<List<Map<String, dynamic>>> getLines({
+    required String clientId,
+    required String companyId,
+    required String issueNo,
+    required String issueDate,
+  }) {
+    if (_isOffline && _local != null) {
+      return _local.getLines(clientId: clientId, companyId: companyId, issueNo: issueNo, issueDate: issueDate);
+    }
+    return _remote.getLines(clientId: clientId, companyId: companyId, issueNo: issueNo, issueDate: issueDate);
+  }
+
+  @override
   Future<List<Map<String, dynamic>>> getPostedVouchers({
     required String clientId,
     required String companyId,

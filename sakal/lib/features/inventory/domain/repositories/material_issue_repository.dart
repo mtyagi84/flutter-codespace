@@ -17,6 +17,15 @@ abstract class MaterialIssueRepository {
     String? issueDate,
   });
 
+  /// Saved lines of an issue, each with its own `batches` and `serials`
+  /// lists — what a reopened draft or an approved issue needs to show.
+  Future<List<Map<String, dynamic>>> getLines({
+    required String clientId,
+    required String companyId,
+    required String issueNo,
+    required String issueDate,
+  });
+
   Future<List<Map<String, dynamic>>> getPostedVouchers({
     required String clientId,
     required String companyId,

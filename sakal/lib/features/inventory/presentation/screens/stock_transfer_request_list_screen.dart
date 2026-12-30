@@ -9,12 +9,16 @@ import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/theme_presets.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
+import '../../../../core/widgets/mobile_document_list.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
 import '../../../../core/widgets/offline_banner.dart';
 import '../../../../core/widgets/pending_sync_badge.dart';
 import '../../../../core/widgets/sakal_adaptive_list.dart';
 import '../../../../core/widgets/sakal_field_card.dart';
 import '../../data/models/stock_transfer_request_model.dart';
 import '../providers/stock_transfer_request_providers.dart';
+
+part 'stock_transfer_request_list_phone.dart';
 
 class StockTransferRequestListScreen extends ConsumerStatefulWidget {
   const StockTransferRequestListScreen({super.key});
@@ -29,8 +33,10 @@ class _StockTransferRequestListScreenState extends ConsumerState<StockTransferRe
 
   @override
   ScreenHeaderInfo buildScreenHeader() => ScreenHeaderInfo(
-        title: 'Stock Transfer Request',
-        actions: canAdd
+        title: Responsive.isMobile(context) ? 'Transfer requests' : 'Stock Transfer Request',
+        subtitle: Responsive.isMobile(context) ? ref.read(sessionProvider)?.companyName : null,
+        mobileBackgroundColor: pine,
+        actions: canAdd && !Responsive.isMobile(context)
             ? [
                 Padding(
                   padding: const EdgeInsets.only(right: 8),
@@ -72,7 +78,15 @@ class _StockTransferRequestListScreenState extends ConsumerState<StockTransferRe
     super.dispose();
   }
 
+  int _loadVersion = 0;
+
+  @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
+  }
+
   Future<void> _load() async {
+    final version = ++_loadVersion;
     final session = ref.read(sessionProvider)!;
     setState(() { _loading = true; _error = null; });
     try {
@@ -82,7 +96,7 @@ class _StockTransferRequestListScreenState extends ConsumerState<StockTransferRe
         ),
         ref.read(syncEngineProvider).pendingDocumentIds('STOCK_TRANSFER_REQUEST'),
       ]);
-      if (mounted) {
+      if (mounted && version == _loadVersion) {
         setState(() {
           _rows       = results[0] as List<StockTransferRequestHeader>;
           _pendingIds = results[1] as Set<String>;
@@ -90,7 +104,7 @@ class _StockTransferRequestListScreenState extends ConsumerState<StockTransferRe
         });
       }
     } catch (e) {
-      if (mounted) setState(() { _loading = false; _error = 'Could not load stock transfer requests: $e'; });
+      if (mounted && version == _loadVersion) setState(() { _loading = false; _error = 'Could not load stock transfer requests: $e'; });
     }
   }
 
@@ -131,6 +145,15 @@ class _StockTransferRequestListScreenState extends ConsumerState<StockTransferRe
     final isOffline = session?.offlineMode ?? false;
     final rows = _filtered;
     final isMobile = Responsive.isMobile(context);
+
+    if (isMobile) {
+      refreshScreenHeader();
+      final visible = _searchText.isEmpty ? _rows : _rows.where((r) =>
+        [r.requestNo, r.fromLocationName, r.toLocationName]
+            .any((s) => s.toLowerCase().contains(_searchText))).toList();
+      // AppShell already owns the mobile offline banner.
+      return _RequestList(page: this, rows: visible);
+    }
 
     final statusField = SakalFieldCard(
       label: 'Status', editable: true,

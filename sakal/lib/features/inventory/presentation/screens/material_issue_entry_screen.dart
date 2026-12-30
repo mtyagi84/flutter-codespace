@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/errors/error_presenter.dart';
@@ -15,19 +14,21 @@ import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/theme_presets.dart';
 import '../../../../core/utils/app_logger.dart';
 import '../../../../core/utils/app_number_format.dart';
-import '../../../../core/utils/local_id.dart';
+import '../../../../core/utils/deferred_row_disposal.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
 import '../../../../core/widgets/offline_banner.dart';
 import '../../../../core/widgets/pending_sync_badge.dart';
 import '../../../../core/widgets/sakal_field_card.dart';
 import '../../../../core/widgets/sakal_field_row.dart';
 import '../../../../core/widgets/sakal_header_action_button.dart';
-import '../../../../core/widgets/sakal_line_item_card.dart';
 import '../../../../core/widgets/sakal_scrollable_table.dart';
 import '../../../../core/widgets/sakal_table_header_bar.dart';
 import '../../domain/repositories/material_issue_repository.dart';
 import '../providers/material_issue_providers.dart';
+
+part 'material_issue_phone.dart';
 
 /// A batch currently in stock for this product/location — the candidate
 /// list for a batch-tracked issue line. Unlike Purchase Return (which
@@ -53,7 +54,7 @@ class _IssueSerialCandidate {
   _IssueSerialCandidate({required this.serialNo});
 }
 
-class _IssueLineRow {
+class _IssueLineRow implements DisposableRow {
   final String sourceRequisitionNo;
   final String sourceRequisitionDate;
   final int    sourceRequisitionLineSerial;
@@ -74,6 +75,8 @@ class _IssueLineRow {
   List<_IssueBatchCandidate>  batchCandidates  = [];
   List<_IssueSerialCandidate> serialCandidates = [];
   bool candidatesLoaded = false;
+  bool candidatesFailed = false;
+  int? savedLineSerial;
 
   _IssueLineRow({
     required this.sourceRequisitionNo,
@@ -91,8 +94,21 @@ class _IssueLineRow {
     this.consumptionAreaLabel,
     this.barcode,
     this.trackingType = 'NONE',
-  }) : qtyPackCtrl = TextEditingController(text: requisitionRemainingQty.toStringAsFixed(2)),
-       qtyLooseCtrl = TextEditingController(text: '0');
+    bool packOnly = false,
+  }) : qtyPackCtrl = TextEditingController(),
+       qtyLooseCtrl = TextEditingController(text: '0') {
+    fill(requisitionRemainingQty, packOnly);
+  }
+
+  /// Splits a base quantity into packs + loose for this line's unit, so a
+  /// carton line never shows its piece count in the Pack field.
+  void fill(double base, bool packOnly) {
+    final factor = uomConversionFactor;
+    final packs = factor > 1 ? (packOnly ? base / factor : (base / factor).floorToDouble()) : base;
+    final loose = factor > 1 && !packOnly ? base - packs * factor : 0.0;
+    qtyPackCtrl.text = packs.toStringAsFixed(2);
+    qtyLooseCtrl.text = loose.toStringAsFixed(2);
+  }
 
   bool get isBatchTracked  => trackingType == 'BATCH' || trackingType == 'BATCH_WITH_EXPIRY';
   bool get isSerialTracked => trackingType == 'SERIAL';
@@ -103,6 +119,7 @@ class _IssueLineRow {
   double get batchQtySum => batchCandidates.fold(0.0, (s, b) => s + b.allocatedQty);
   int    get selectedSerialCount => serialCandidates.where((s) => s.selected).length;
 
+  @override
   void dispose() {
     qtyPackCtrl.dispose();
     qtyLooseCtrl.dispose();
@@ -120,7 +137,8 @@ class MaterialIssueEntryScreen extends ConsumerStatefulWidget {
 }
 
 class _MaterialIssueEntryScreenState extends ConsumerState<MaterialIssueEntryScreen>
-    with ScreenPermissionMixin<MaterialIssueEntryScreen>, ScreenHeaderMixin<MaterialIssueEntryScreen> {
+    with ScreenPermissionMixin<MaterialIssueEntryScreen>, ScreenHeaderMixin<MaterialIssueEntryScreen>,
+        DeferredRowDisposal<MaterialIssueEntryScreen> {
   @override String get screenName => RouteNames.materialIssues;
 
   @override
@@ -131,8 +149,13 @@ class _MaterialIssueEntryScreenState extends ConsumerState<MaterialIssueEntryScr
     final canApproveNow = !isOffline && _status == 'DRAFT' && canApprove && !_isNew;
     final showDesktopActions = !Responsive.isMobile(context);
     return ScreenHeaderInfo(
-      title: _issueNo != null ? 'Material Issue · $_issueNo' : 'New Material Issue',
-      subtitle: locked ? null : (_issueNo != null ? 'Draft' : 'Unsaved draft'),
+      title: showDesktopActions
+          ? (_issueNo != null ? 'Material Issue · $_issueNo' : 'New Material Issue')
+          : (_issueNo ?? 'New material issue'),
+      subtitle: !showDesktopActions && !_isNew
+          ? (_status == 'DRAFT' ? 'Material issue · Draft' : 'Material issue')
+          : locked ? null : (_issueNo != null ? 'Draft' : 'Unsaved draft'),
+      mobileBackgroundColor: pine,
       badgeText: locked ? _status : null,
       badgeColor: locked ? AppColors.positive : null,
       trailingBadge: _issueNo != null ? PendingSyncBadge(documentType: 'MATERIAL_ISSUE', documentId: _issueNo!) : null,
@@ -142,8 +165,13 @@ class _MaterialIssueEntryScreenState extends ConsumerState<MaterialIssueEntryScr
               if (canApproveNow) SakalHeaderActionButton(label: 'Approve', icon: Icons.check_circle_outline, kind: SakalActionKind.approve, loading: _approving, onPressed: _approving ? null : _approveIssue),
               if (_issueNo != null) SakalHeaderActionButton(label: 'Print', icon: Icons.print_outlined, kind: SakalActionKind.neutral, loading: _printing, onPressed: _printing ? null : _printIssue),
             ]
-          : (_issueNo != null ? [_buildPrintButton()] : const []),
+          : const [],
     );
+  }
+
+  @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
   }
 
   MaterialIssueRepository get _ds => ref.read(materialIssueRepositoryProvider);
@@ -178,6 +206,14 @@ class _MaterialIssueEntryScreenState extends ConsumerState<MaterialIssueEntryScr
 
   bool get _isNew => _issueNo == null;
 
+  bool _selecting = false;
+  bool _alertOpen = false;
+  bool _dirty = false;
+  void _updatePhone(VoidCallback update) => setState(update);
+  bool get _busy => _saving || _approving || _selecting;
+  bool get _editable => _status == 'DRAFT' && (_isNew ? canAdd : canEdit);
+  bool get _packOnly => ref.read(sessionProvider)?.qtyEntryMode == 'PACK_ONLY';
+
   String _reqKey(Map<String, dynamic> r) => '${r['requisition_no']}|${r['requisition_date']}';
 
   @override
@@ -190,21 +226,36 @@ class _MaterialIssueEntryScreenState extends ConsumerState<MaterialIssueEntryScr
   void dispose() {
     _remarksCtrl.dispose();
     for (final l in _lines) { l.dispose(); }
+    disposeDeferredRows();
     super.dispose();
   }
 
   Future<void> _init() async {
     final session = ref.read(sessionProvider)!;
-    setState(() { _loading = true; _error = null; });
+    // Re-running after Approve must not keep the previous lines, and must
+    // reload an issue created in this same session.
+    final existing = widget.editIssueNo ?? _issueNo;
+    final existingDate = widget.editIssueDate ?? (_issueNo != null ? _fmtDate(_issueDate) : null);
+    setState(() {
+      _loading = true; _error = null;
+      for (final l in _lines) { deferRowDisposal(l); }
+      _lines.clear();
+      _selectedRequisitionKeys.clear();
+    });
     try {
-      _locationId = session.locationId;
+      if (existing == null) _locationId = session.locationId;
       _users = await _ds.getUsersForAutocomplete(clientId: session.clientId, companyId: session.companyId);
+      if (!mounted) return;
 
-      if (widget.editIssueNo != null) {
+      if (existing != null) {
         final header = await _ds.getHeader(
           clientId: session.clientId, companyId: session.companyId,
-          issueNo: widget.editIssueNo!, issueDate: widget.editIssueDate,
+          issueNo: existing, issueDate: existingDate,
         );
+        if (!mounted) return;
+        if (header == null && Responsive.isMobile(context)) {
+          throw StateError('This material issue could not be found.');
+        }
         if (header != null) {
           _issueNo    = header['issue_no'] as String;
           _issueDate  = DateTime.parse(header['issue_date'] as String);
@@ -214,19 +265,115 @@ class _MaterialIssueEntryScreenState extends ConsumerState<MaterialIssueEntryScr
           _remarksCtrl.text = header['remarks'] as String? ?? '';
           _preparedByName   = _resolveUserName(header['created_by'] as String?);
           _authorisedByName = _resolveUserName(header['approved_by'] as String?);
+          // Before this, a reopened issue showed no lines at all.
+          await _restoreLines(session);
+          if (!mounted) return;
         }
       }
 
-      if (_locationId != null) {
+      if (_locationId != null && _status == 'DRAFT' && !session.offlineMode) {
         _pendingRequisitions = await _ds.getFulfillableRequisitions(
           clientId: session.clientId, companyId: session.companyId, locationId: _locationId!,
         );
       }
 
-      if (mounted) setState(() => _loading = false);
+      if (mounted) setState(() { _loading = false; _dirty = false; });
       if (_status == 'APPROVED') unawaited(_loadPostedVouchers());
-    } catch (e) {
-      if (mounted) setState(() { _loading = false; _error = 'Could not load: $e'; });
+    } catch (e, st) {
+      AppLogger.error('MaterialIssueLoad', e, st);
+      if (mounted) setState(() { _loading = false; _error = ErrorPresenter.format(e, action: 'load this material issue'); });
+    }
+  }
+
+  Future<void> _restoreLines(UserSession session) async {
+    final saved = await _ds.getLines(
+      clientId: session.clientId, companyId: session.companyId,
+      issueNo: _issueNo!, issueDate: _fmtDate(_issueDate),
+    );
+    final draft = _status == 'DRAFT';
+    // Requisitions only count an issue once it is approved, so a draft may
+    // still issue up to what the requisition has left.
+    final remaining = <String, double>{};
+    if (draft && !session.offlineMode) {
+      final sources = {for (final l in saved) '${l['source_requisition_no']}|${l['source_requisition_date']}'};
+      for (final key in sources) {
+        final parts = key.split('|');
+        final reqLines = await _ds.getRequisitionLines(
+          clientId: session.clientId, companyId: session.companyId, requisitionNo: parts[0], requisitionDate: parts[1],
+        );
+        for (final rl in reqLines) {
+          remaining['$key|${rl['serial_no']}'] =
+              (rl['base_qty'] as num? ?? 0).toDouble() - (rl['issued_qty'] as num? ?? 0).toDouble();
+        }
+      }
+    }
+    if (!mounted) return;
+    final restored = <(_IssueLineRow, List<Map<String, dynamic>>, List<Map<String, dynamic>>)>[];
+    for (final sl in saved) {
+      final product = sl['product'] as Map<String, dynamic>?;
+      final reqNo = sl['source_requisition_no'] as String? ?? '';
+      final reqDate = sl['source_requisition_date'] as String? ?? '';
+      final lineSerial = (sl['source_requisition_line_serial'] as num? ?? 0).toInt();
+      final base = (sl['base_qty'] as num? ?? 0).toDouble();
+      final row = _IssueLineRow(
+        sourceRequisitionNo: reqNo, sourceRequisitionDate: reqDate,
+        sourceRequisitionLineSerial: lineSerial,
+        productId: sl['product_id'] as String,
+        productDisplay: product != null && '${product['product_code'] ?? ''}${product['product_name'] ?? ''}'.isNotEmpty
+            ? '[${product['product_code']}] ${product['product_name']}' : '',
+        uomId: sl['uom_id'] as String?,
+        uomLabel: (sl['uom'] as Map<String, dynamic>?)?['description'] as String?,
+        uomConversionFactor: (sl['uom_conversion_factor'] as num? ?? 1).toDouble(),
+        requisitionRemainingQty: remaining['$reqNo|$reqDate|$lineSerial'] ?? base,
+        departmentId: sl['department_id'] as String?,
+        departmentLabel: (sl['department'] as Map<String, dynamic>?)?['description'] as String?,
+        consumptionAreaId: sl['consumption_area_id'] as String?,
+        consumptionAreaLabel: (sl['area'] as Map<String, dynamic>?)?['description'] as String?,
+        barcode: sl['barcode'] as String?,
+        trackingType: product?['tracking_type'] as String? ?? 'NONE',
+      )..savedLineSerial = (sl['serial_no'] as num?)?.toInt();
+      row.qtyPackCtrl.text = (sl['qty_pack'] as num? ?? 0).toStringAsFixed(2);
+      row.qtyLooseCtrl.text = (sl['qty_loose'] as num? ?? 0).toStringAsFixed(2);
+      _lines.add(row);
+      _selectedRequisitionKeys.add('$reqNo|$reqDate');
+      restored.add((row,
+          List<Map<String, dynamic>>.from(sl['batches'] as List? ?? const []),
+          List<Map<String, dynamic>>.from(sl['serials'] as List? ?? const [])));
+    }
+    for (final (row, batches, serials) in restored) {
+      if (!row.isBatchTracked && !row.isSerialTracked) continue;
+      if (draft && !session.offlineMode) {
+        unawaited(_loadCandidates(row, savedBatches: batches, savedSerials: serials));
+      } else {
+        _applySavedAllocation(row, batches, serials);
+        row.candidatesLoaded = true;
+      }
+    }
+  }
+
+  void _applySavedAllocation(_IssueLineRow row, List<Map<String, dynamic>> batches, List<Map<String, dynamic>> serials) {
+    for (final b in batches) {
+      final no = b['batch_no'] as String;
+      var candidate = row.batchCandidates.where((c) => c.batchNo == no).firstOrNull;
+      if (candidate == null) {
+        // Already issued from this batch, so it may no longer show as in stock.
+        candidate = _IssueBatchCandidate(
+          batchNo: no, expiryDate: b['expiry_date'] as String?,
+          manufacturingDate: b['manufacturing_date'] as String?, availableBalance: 0,
+        );
+        row.batchCandidates.add(candidate);
+      }
+      final qty = (b['base_qty'] as num? ?? 0).toDouble();
+      candidate.qtyCtrl.text = qty == qty.roundToDouble() ? qty.toStringAsFixed(0) : qty.toString();
+    }
+    for (final s in serials) {
+      final no = s['serial_no'] as String;
+      var candidate = row.serialCandidates.where((c) => c.serialNo == no).firstOrNull;
+      if (candidate == null) {
+        candidate = _IssueSerialCandidate(serialNo: no);
+        row.serialCandidates.add(candidate);
+      }
+      candidate.selected = true;
     }
   }
 
@@ -253,15 +400,24 @@ class _MaterialIssueEntryScreenState extends ConsumerState<MaterialIssueEntryScr
     final reqNo   = req['requisition_no'] as String;
     final reqDate = req['requisition_date'] as String;
 
+    if (!_editable) return;
+    final key = _reqKey(req);
     if (checked) {
-      setState(() => _selectedRequisitionKeys.add(_reqKey(req)));
+      if (_selectedRequisitionKeys.contains(key)) return;
+      setState(() => _selectedRequisitionKeys.add(key));
       try {
         final reqLines = await _ds.getRequisitionLines(
           clientId: session.clientId, companyId: session.companyId, requisitionNo: reqNo, requisitionDate: reqDate,
         );
-        if (!mounted) return;
+        // Ignore the answer if the requisition was unticked while it loaded.
+        if (!mounted || !_selectedRequisitionKeys.contains(key) ||
+            _lines.any((l) => l.sourceRequisitionNo == reqNo && l.sourceRequisitionDate == reqDate)) {
+          return;
+        }
         final newLines = <_IssueLineRow>[];
+        final packOnly = _packOnly;
         setState(() {
+          _dirty = true;
           for (final rl in reqLines) {
             final remaining = (rl['base_qty'] as num? ?? 0).toDouble() - (rl['issued_qty'] as num? ?? 0).toDouble();
             if (remaining <= 0) continue; // fully issued already — nothing left on this line
@@ -284,6 +440,7 @@ class _MaterialIssueEntryScreenState extends ConsumerState<MaterialIssueEntryScr
               consumptionAreaLabel: area?['description'] as String?,
               barcode: rl['barcode'] as String?,
               trackingType: product?['tracking_type'] as String? ?? 'NONE',
+              packOnly: packOnly,
             );
             _lines.add(row);
             newLines.add(row);
@@ -294,23 +451,31 @@ class _MaterialIssueEntryScreenState extends ConsumerState<MaterialIssueEntryScr
         }
       } catch (e, st) {
         AppLogger.error('MaterialIssueLoadRequisitionLines', e, st);
-        if (mounted) _showSnack(ErrorPresenter.format(e, action: 'load requisition lines'), color: AppColors.negative);
+        if (mounted) {
+          setState(() => _selectedRequisitionKeys.remove(key));
+          _showSnack(ErrorPresenter.format(e, action: 'load requisition lines'), color: AppColors.negative);
+        }
       }
     } else {
+      final removed = _lines.where((l) => l.sourceRequisitionNo == reqNo && l.sourceRequisitionDate == reqDate).toList();
       setState(() {
-        _selectedRequisitionKeys.remove(_reqKey(req));
-        _lines.removeWhere((l) {
-          if (l.sourceRequisitionNo == reqNo && l.sourceRequisitionDate == reqDate) { l.dispose(); return true; }
-          return false;
-        });
+        _dirty = true;
+        _selectedRequisitionKeys.remove(key);
+        _lines.removeWhere(removed.contains);
       });
+      removed.forEach(deferRowDisposal);
     }
   }
 
-  void _removeLine(_IssueLineRow row) => setState(() { _lines.remove(row); row.dispose(); });
+  void _removeLine(_IssueLineRow row) {
+    setState(() => _lines.remove(row));
+    deferRowDisposal(row);
+  }
 
-  Future<void> _loadCandidates(_IssueLineRow row) async {
+  Future<void> _loadCandidates(_IssueLineRow row,
+      {List<Map<String, dynamic>> savedBatches = const [], List<Map<String, dynamic>> savedSerials = const []}) async {
     final session = ref.read(sessionProvider)!;
+    bool current() => mounted && _lines.contains(row);
     try {
       if (row.isBatchTracked) {
         final rows = await _ds.getAvailableBatches(
@@ -322,16 +487,30 @@ class _MaterialIssueEntryScreenState extends ConsumerState<MaterialIssueEntryScr
           manufacturingDate: b['manufacturing_date'] as String?,
           availableBalance: b['balance'] as num? ?? 0,
         )).toList();
-        if (mounted) setState(() { row.batchCandidates = candidates; row.candidatesLoaded = true; });
+        if (!current()) { for (final c in candidates) { c.dispose(); } return; }
+        setState(() {
+          for (final b in row.batchCandidates) { b.dispose(); }
+          row.batchCandidates = candidates;
+          _applySavedAllocation(row, savedBatches, const []);
+          row.candidatesLoaded = true;
+          row.candidatesFailed = false;
+        });
       } else if (row.isSerialTracked) {
         final rows = await _ds.getAvailableSerials(
           clientId: session.clientId, companyId: session.companyId, locationId: _locationId!, productId: row.productId,
         );
         final candidates = rows.map((s) => _IssueSerialCandidate(serialNo: s['serial_no'] as String)).toList();
-        if (mounted) setState(() { row.serialCandidates = candidates; row.candidatesLoaded = true; });
+        if (!current()) return;
+        setState(() {
+          row.serialCandidates = candidates;
+          _applySavedAllocation(row, const [], savedSerials);
+          row.candidatesLoaded = true;
+          row.candidatesFailed = false;
+        });
       }
     } catch (e, st) {
       AppLogger.error('MaterialIssueLoadBatchSerial', e, st);
+      if (current()) setState(() => row.candidatesFailed = true);
       if (mounted) _showSnack(ErrorPresenter.format(e, action: 'load batch/serial data for "${row.productDisplay}"'), color: AppColors.negative);
     }
   }
@@ -365,6 +544,7 @@ class _MaterialIssueEntryScreenState extends ConsumerState<MaterialIssueEntryScr
   }
 
   Future<bool> _saveDraft() async {
+    if (_busy || !_editable) return false;
     if (_locationId == null) { _showSnack('Select a From Location.', color: AppColors.negative); return false; }
     final issuableLines = _lines.where((l) => l.baseQty > 0).toList();
     if (issuableLines.isEmpty) { _showSnack('Enter an issue quantity for at least one line.', color: AppColors.negative); return false; }
@@ -418,39 +598,70 @@ class _MaterialIssueEntryScreenState extends ConsumerState<MaterialIssueEntryScr
         'barcode':                        e.value.barcode ?? '',
       }).toList();
 
+      // The local copy also keeps the product names, so a draft reopened
+      // offline still shows what it is issuing.
+      final cachedLines = [
+        for (var i = 0; i < lines.length; i++)
+          {
+            ...lines[i],
+            'product_code': _productCode(issuableLines[i].productDisplay),
+            'product_name': _productName(issuableLines[i].productDisplay),
+            'uom_label': issuableLines[i].uomLabel ?? '',
+          },
+      ];
+      final repository = _ds;
       if (session.offlineMode) {
-        final localId = generateLocalId();
-        await ref.read(syncEngineProvider).enqueue(
+        // queueDraft re-uses the pending entry when a LOCAL draft is saved
+        // again, instead of queueing a second copy.
+        final localId = await ref.read(syncEngineProvider).queueDraft(
           documentType: 'MATERIAL_ISSUE',
-          documentId:   localId,
+          numberField:  'issue_no',
           endpoint:     '/rpc/fn_save_material_issue',
           payload:      {'p_header': header, 'p_lines': lines, 'p_batches': batches, 'p_serials': serials, 'p_user_id': session.userId},
+          cache: (id) => repository.cacheIssueLocally(effectiveIssueNo: id, header: header, lines: cachedLines, batches: batches, serials: serials),
         );
-        await _ds.cacheIssueLocally(effectiveIssueNo: localId, header: header, lines: lines, batches: batches, serials: serials);
         if (mounted) {
-          setState(() { _issueNo = localId; _saving = false; });
+          setState(() {
+            _issueNo = localId; _saving = false; _dirty = false;
+            for (var i = 0; i < issuableLines.length; i++) { issuableLines[i].savedLineSerial = i + 1; }
+          });
           _showSnack('Saved offline — will sync when online.', color: AppColors.secondary);
           return true;
         }
       } else {
         final issueNo = await _ds.save(header: header, lines: lines, batches: batches, serials: serials, userId: session.userId);
-        unawaited(_ds.cacheIssueLocally(effectiveIssueNo: issueNo, header: header, lines: lines, batches: batches, serials: serials));
+        unawaited(repository.cacheIssueLocally(effectiveIssueNo: issueNo, header: header, lines: cachedLines, batches: batches, serials: serials));
         if (mounted) {
-          setState(() { _issueNo = issueNo; _saving = false; });
+          setState(() {
+            _issueNo = issueNo; _saving = false; _dirty = false;
+            for (var i = 0; i < issuableLines.length; i++) { issuableLines[i].savedLineSerial = i + 1; }
+          });
           _showSnack('Material Issue $issueNo saved.', color: AppColors.positive);
         }
       }
       return true;
-    } on DioException catch (e) {
-      setState(() { _saving = false; _actionError = e.response?.data?['message'] ?? _serverError(e); });
-      return false;
-    } catch (e) {
-      setState(() { _saving = false; _actionError = 'Unexpected error: $e'; });
+    } catch (e, st) {
+      AppLogger.error('MaterialIssueSave', e, st);
+      if (mounted) setState(() { _saving = false; _actionError = ErrorPresenter.format(e, action: 'save this material issue'); });
       return false;
     }
   }
 
+  String _productCode(String display) {
+    final m = RegExp(r'^\[(.*?)\] ').firstMatch(display);
+    return m?.group(1) ?? '';
+  }
+
+  String _productName(String display) =>
+      display.contains('] ') ? display.substring(display.indexOf('] ') + 2) : display;
+
   Future<void> _approveIssue() async {
+    final phone = Responsive.isMobile(context);
+    if (_busy) return;
+    if (phone && (_isNew || !canApprove || _status != 'DRAFT' ||
+        (ref.read(sessionProvider)?.offlineMode ?? false))) {
+      return;
+    }
     if (_issueNo == null) {
       final saved = await _saveDraft();
       if (!saved) return;
@@ -461,7 +672,7 @@ class _MaterialIssueEntryScreenState extends ConsumerState<MaterialIssueEntryScr
       return;
     }
 
-    final confirmed = await showDialog<bool>(
+    final confirmed = phone ? await _confirmApproval() : await showDialog<bool>(
       context: context,
       builder: (_) => AlertDialog(
         title: const Text('Approve Material Issue'),
@@ -476,7 +687,7 @@ class _MaterialIssueEntryScreenState extends ConsumerState<MaterialIssueEntryScr
         ],
       ),
     );
-    if (confirmed != true) return;
+    if (confirmed != true || !mounted || _busy) return;
 
     final session = ref.read(sessionProvider)!;
     setState(() { _approving = true; _actionError = null; });
@@ -490,19 +701,12 @@ class _MaterialIssueEntryScreenState extends ConsumerState<MaterialIssueEntryScr
         _showSnack('Material Issue $_issueNo approved.', color: AppColors.positive);
         await _init();
       }
-    } on DioException catch (e) {
-      setState(() { _actionError = e.response?.data?['message'] ?? _serverError(e); });
-    } catch (e) {
-      setState(() { _actionError = 'Unexpected error: $e'; });
+    } catch (e, st) {
+      AppLogger.error('MaterialIssueApprove', e, st);
+      if (mounted) setState(() { _actionError = ErrorPresenter.format(e, action: 'approve this material issue'); });
     } finally {
       if (mounted) setState(() => _approving = false);
     }
-  }
-
-  String _serverError(DioException e) {
-    final data = e.response?.data;
-    if (data is Map && data['message'] is String) return data['message'] as String;
-    return e.message ?? e.toString();
   }
 
   // _users is loaded once in _init (getUsersForAutocomplete, id+full_name)
@@ -510,8 +714,7 @@ class _MaterialIssueEntryScreenState extends ConsumerState<MaterialIssueEntryScr
   // UUID->name resolution already done on this screen.
   String? _resolveUserName(String? userId) {
     if (userId == null) return null;
-    final match = _users.firstWhere((u) => u['id'] == userId, orElse: () => const {});
-    return match['full_name'] as String?;
+    return _users.where((u) => u['id'] == userId).firstOrNull?['full_name'] as String?;
   }
 
   Map<String, dynamic> _buildPrintDocument(Map<String, dynamic> company) => {
@@ -565,8 +768,8 @@ class _MaterialIssueEntryScreenState extends ConsumerState<MaterialIssueEntryScr
       icon: _printing
           ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
           : const Icon(Icons.print_outlined),
-      color: AppColors.primary,
-      onPressed: _printing ? null : _printIssue,
+      color: Responsive.isMobile(context) ? green : AppColors.primary,
+      onPressed: _printing || _busy ? null : _printIssue,
     ),
   );
 
@@ -580,7 +783,21 @@ class _MaterialIssueEntryScreenState extends ConsumerState<MaterialIssueEntryScr
 
   void _showSnack(String msg, {Color? color}) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg), backgroundColor: color));
+    final phone = Responsive.isMobile(context);
+    if (color == AppColors.negative && phone) {
+      unawaited(_problem(msg));
+      return;
+    }
+    final messenger = ScaffoldMessenger.of(context);
+    if (phone) messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(SnackBar(
+      content: Text(msg),
+      backgroundColor: phone ? pine : color,
+      behavior: phone ? SnackBarBehavior.floating : null,
+      margin: phone ? const EdgeInsets.fromLTRB(
+        DocumentUi.edge, DocumentUi.sm, DocumentUi.edge, DocumentUi.reviewHeight,
+      ) : null,
+    ));
   }
 
   Future<void> _pickDate(DateTime? current, ValueChanged<DateTime> onPicked) async {
@@ -603,16 +820,19 @@ class _MaterialIssueEntryScreenState extends ConsumerState<MaterialIssueEntryScr
     // ScreenHeaderMixin — see CLAUDE.md's "Screen header" pattern. Save/
     // Approve stay here as a slim body row.
     refreshScreenHeader();
+    // AppShell already owns the mobile offline banner.
+    if (isMobile) {
+      final location = _locationName ??
+          ref.watch(accessibleLocationsProvider).valueOrNull
+              ?.where((l) => l['id'] == _locationId).firstOrNull?['location_name'] as String? ??
+          '';
+      return _IssuePhone(page: this, save: canSave, approve: showApprove, loose: showLooseQty, location: location);
+    }
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (isOffline) const OfflineBanner(),
-        if (isMobile && (canSave || showApprove))
-          Padding(
-            padding: const EdgeInsets.fromLTRB(24, 16, 24, 8),
-            child: _buildActionButtons(canSave: canSave, canApprove: showApprove),
-          ),
         Expanded(
           child: _loading
               ? const Center(child: CircularProgressIndicator())
@@ -636,19 +856,6 @@ class _MaterialIssueEntryScreenState extends ConsumerState<MaterialIssueEntryScr
       ],
     );
   }
-
-  Widget _buildActionButtons({required bool canSave, required bool canApprove}) => Row(children: [
-    if (canSave) FilledButton(
-      onPressed: _saving ? null : _saveDraft,
-      child: _saving ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)) : const Text('Save Draft'),
-    ),
-    if (canSave && canApprove) const SizedBox(width: 12),
-    if (canApprove) FilledButton(
-      onPressed: _approving ? null : _approveIssue,
-      style: FilledButton.styleFrom(backgroundColor: AppColors.secondary),
-      child: _approving ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)) : const Text('Approve'),
-    ),
-  ]);
 
   Widget _errorBanner(String msg, {VoidCallback? onRetry}) => Container(
     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
@@ -743,8 +950,6 @@ class _MaterialIssueEntryScreenState extends ConsumerState<MaterialIssueEntryScr
           const SizedBox(height: 12),
           if (_lines.isEmpty)
             const Padding(padding: EdgeInsets.symmetric(vertical: 8), child: Text('No lines yet — pick a requisition above.', style: TextStyle(fontSize: 12, color: AppColors.textSecondary)))
-          else if (isMobile)
-            ...lineWidgets
           else
             SakalScrollableTable(
               header: _buildLinesHeader(showLooseQty),
@@ -814,21 +1019,6 @@ class _MaterialIssueEntryScreenState extends ConsumerState<MaterialIssueEntryScr
     );
 
     final batchSerialBody = (row.isBatchTracked || row.isSerialTracked) ? _buildBatchSerialEditor(row, locked, isMobile) : null;
-
-    if (isMobile) {
-      return SakalLineItemCard(
-        title: row.productDisplay.isEmpty ? 'Line' : row.productDisplay,
-        subtitle: 'Req ${row.sourceRequisitionNo} · Remaining ${row.requisitionRemainingQty.toStringAsFixed(2)}${row.uomLabel != null ? ' ${row.uomLabel}' : ''}'
-            ' · ${row.departmentLabel ?? '—'} / ${row.consumptionAreaLabel ?? '—'}',
-        onDelete: locked ? null : () => _removeLine(row),
-        fields: [
-          SizedBox(width: 70, height: 56, child: unitField),
-          SizedBox(width: 110, child: qtyPackField),
-          if (showLooseQty) SizedBox(width: 110, child: qtyLooseField),
-        ],
-        body: batchSerialBody,
-      );
-    }
 
     // Desktop — a continuous row under _buildLinesHeader's dark bar, same
     // left-to-right column order/widths as that header (see the "Line-items

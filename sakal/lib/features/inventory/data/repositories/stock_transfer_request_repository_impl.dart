@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../../../../core/utils/product_lookup.dart';
 import '../../domain/repositories/stock_transfer_request_repository.dart';
 import '../datasources/stock_transfer_request_remote_ds.dart';
 import '../datasources/stock_transfer_request_local_ds.dart';
@@ -79,11 +80,12 @@ class StockTransferRequestRepositoryImpl implements StockTransferRequestReposito
     required String clientId,
     required String companyId,
     String? search,
+    ProductLookup? lookup,
   }) {
     if (_isOffline && _local != null) {
-      return _local.getProductsForPicker(clientId: clientId, companyId: companyId, search: search);
+      return _local.getProductsForPicker(clientId: clientId, companyId: companyId, search: search, lookup: lookup);
     }
-    return _remote.getProductsForPicker(clientId: clientId, companyId: companyId, search: search);
+    return _remote.getProductsForPicker(clientId: clientId, companyId: companyId, search: search, lookup: lookup);
   }
 
   @override
