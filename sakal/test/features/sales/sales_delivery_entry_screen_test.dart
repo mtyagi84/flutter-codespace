@@ -45,13 +45,6 @@ Finder _findFieldLabel(String label) => find.byWidgetPredicate(
 ScreenHeaderInfo? _readHeader(WidgetTester tester, Finder screenFinder) =>
     ProviderScope.containerOf(tester.element(screenFinder)).read(screenHeaderProvider);
 
-/// Forces a viewport narrower than the app's 600px mobile breakpoint —
-/// flutter_test's own default (~800x600) falls on the DESKTOP side of that
-/// threshold, so the Lines section's isMobile branch (SakalLineItemCard,
-/// whose subtitle string 'Pending X.XX Unit' is never rendered on the
-/// desktop row — there it's shown only as a separate, unlabelled-together
-/// field) would otherwise never render; some tests were written against
-/// that mobile-card shape.
 void _useMobileViewport(WidgetTester tester) {
   tester.view.physicalSize = const Size(400, 1600);
   tester.view.devicePixelRatio = 1.0;
@@ -206,7 +199,7 @@ void main() {
             {
               'serial_no': 1,
               'base_qty': 10,
-              'delivered_qty': 8, // this draft's own already-saved 8 counts here too
+              'delivered_qty': 0, // Only approved deliveries reduce the pending balance.
               'product': {'product_code': 'WID-A', 'product_name': 'Widget A', 'tracking_type': 'NONE'},
               'uom_id': 'uom-001',
               'uom': {'description': 'Piece'},
@@ -231,7 +224,9 @@ void main() {
       expect(find.byType(CircularProgressIndicator), findsNothing);
 
       final header = _readHeader(tester, find.byType(SalesDeliveryEntryScreen));
-      expect(header?.title, 'Sales Delivery · SD-001');
+      expect(header?.title, 'SD-001');
+      await tester.tap(find.text('Delivery details'));
+      await tester.pumpAndSettle();
       expect(header?.subtitle, 'Draft');
       expect(find.text('[CUS01] Customer One'), findsOneWidget); // Customer read-only field
       expect(find.text('Main Warehouse'), findsOneWidget); // Dispatch Location
@@ -243,7 +238,7 @@ void main() {
 
       // Delivery line, re-enriched from the invoice's own line data.
       expect(find.textContaining('Widget A'), findsWidgets);
-      expect(find.text('Pending 10.00 Piece'), findsOneWidget); // SakalLineItemCard subtitle
+      expect(find.text('Pending 10.00 base units'), findsOneWidget);
       expect(find.text('Piece'), findsOneWidget);
       expect(find.text('8.00'), findsOneWidget); // Delivery Qty Pack — initialQtyPack from saved qty_pack
       expect(find.text('0.00'), findsOneWidget); // Delivery Qty Loose
@@ -254,7 +249,8 @@ void main() {
 
       expect(find.text('Save Draft'), findsOneWidget);
       expect(find.text('Approve'), findsNothing); // canApprove defaults false from the harness's empty menuProvider
-      expect(header?.actions.length, 1); // a saved delivery is printable
+      expect(header?.actions, isEmpty);
+      expect(find.byTooltip('Print / Save as PDF'), findsOneWidget);
     });
 
     testWidgets('editing remarks and saving calls the repository with the updated payload', (tester) async {

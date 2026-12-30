@@ -144,7 +144,7 @@ class SalesDeliveryRemoteDs {
       'invoice_no': 'eq.$invoiceNo', 'invoice_date': 'eq.$invoiceDate',
       'is_deleted': 'eq.false',
       'select':     'serial_no,product_id,barcode,uom_id,uom_conversion_factor,base_qty,delivered_qty,'
-          'product:rim_products!product_id(product_code,product_name,tracking_type),'
+          'product:rim_products!product_id(product_code,product_name,tracking_type,part_number,base_uom_id,barcode,uoms:rim_product_uom(uom_id,barcode)),'
           'uom:rim_common_masters!uom_id(description)',
       'order':      'serial_no.asc',
     });

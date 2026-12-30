@@ -309,6 +309,7 @@ final appRouter = GoRouter(
         final document = path == RouteNames.salesInvoices || path == RouteNames.salesInvoiceEntry ||
             path == RouteNames.goodsReceipt || path == RouteNames.grnEntry ||
             path == RouteNames.salesOrders || path == RouteNames.salesOrderEntry ||
+            path == RouteNames.salesDeliveries || path == RouteNames.salesDeliveryEntry ||
             path == RouteNames.stockTransfers || path == RouteNames.stockTransferEntry;
         return TouchLayoutScope(
           enabled: directory || document,

@@ -15,7 +15,11 @@ import '../../../../core/sync/sync_engine.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/theme_presets.dart';
 import '../../../../core/utils/app_logger.dart';
-import '../../../../core/utils/local_id.dart';
+import '../../../../core/widgets/mobile_document_picker.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
+import '../../../../core/widgets/mobile_product_scanner.dart';
+import '../../../../core/widgets/pending_sync_badge.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
 import '../../../../core/widgets/sakal_autocomplete.dart';
@@ -27,6 +31,15 @@ import '../../../../core/widgets/sakal_table_header_bar.dart';
 import '../../../../core/widgets/sakal_scrollable_table.dart';
 import '../../domain/repositories/sales_delivery_repository.dart';
 import '../providers/sales_delivery_providers.dart';
+
+part 'sales_delivery_phone.dart';
+part 'sales_delivery_allocation.dart';
+part 'sales_delivery_tracking.dart';
+
+String _qty(num n) {
+  final text=n.toStringAsFixed(4);
+  return text.endsWith('00') ? n.toStringAsFixed(2) : text.replaceFirst(RegExp(r'0+$'), '');
+}
 
 /// A batch currently in stock at this location — candidates come from LIVE
 /// stock (v_batch_stock_balance), never from the source invoice (a DEFERRED
@@ -47,7 +60,8 @@ class _SDBatchCandidate {
 class _SDSerialCandidate {
   final String serialNo;
   bool selected = false;
-  _SDSerialCandidate({required this.serialNo});
+  final bool available;
+  _SDSerialCandidate({required this.serialNo, this.available = true});
 }
 
 class _SDLineRow {
@@ -57,14 +71,24 @@ class _SDLineRow {
   final String? uomId;
   final String? uomLabel;
   final double uomConversionFactor;
+  // Keep the ERP's exact base quantity when its 4-place pack representation
+  // cannot be multiplied back exactly (e.g. 13 units in boxes of 12).
+  final double? originalBase;
+  final double? originalPack;
+  final double originalLoose;
   final double pendingQty; // invoice line's own base_qty - delivered_qty
   final String? barcode;
   final String trackingType;
+  final String? partNumber;
+  final Set<String> codes;
+  String? loadError;
+  bool get tracked => isBatchTracked || isSerialTracked;
   final int? existingLineSerialNo;
   final TextEditingController qtyPackCtrl;
   final TextEditingController qtyLooseCtrl;
   List<_SDBatchCandidate>  batchCandidates  = [];
   List<_SDSerialCandidate> serialCandidates = [];
+  bool manualAllocation = false;
   bool candidatesLoaded = false;
 
   _SDLineRow({
@@ -76,19 +100,29 @@ class _SDLineRow {
     this.uomConversionFactor = 1,
     required this.pendingQty,
     this.barcode,
+    this.partNumber,
+    this.codes = const {},
     this.trackingType = 'NONE',
     this.existingLineSerialNo,
+    this.originalBase,
     double? initialQtyPack,
     double initialQtyLoose = 0,
-  }) : qtyPackCtrl = TextEditingController(text: (initialQtyPack ?? pendingQty).toStringAsFixed(2)),
-       qtyLooseCtrl = TextEditingController(text: initialQtyLoose.toStringAsFixed(2));
+  }) : originalPack = initialQtyPack == null ? null : double.parse(_qty(initialQtyPack)),
+       originalLoose = double.parse(_qty(initialQtyLoose)),
+       qtyPackCtrl = TextEditingController(text: _qty(initialQtyPack ?? pendingQty)),
+       qtyLooseCtrl = TextEditingController(text: _qty(initialQtyLoose));
 
   bool get isBatchTracked  => trackingType == 'BATCH' || trackingType == 'BATCH_WITH_EXPIRY';
   bool get isSerialTracked => trackingType == 'SERIAL';
 
   double get qtyPack  => double.tryParse(qtyPackCtrl.text) ?? 0;
   double get qtyLoose => double.tryParse(qtyLooseCtrl.text) ?? 0;
-  double get deliveryQty => qtyPack * uomConversionFactor + qtyLoose;
+  // The ERP stores the delivered base quantity to four decimal places.
+  double get _calculatedQty => double.parse((qtyPack * uomConversionFactor + qtyLoose).toStringAsFixed(4));
+  bool get packRounded => originalBase != null && qtyPack == originalPack && qtyLoose == originalLoose &&
+      (_calculatedQty - originalBase!).abs() > 0.00001 &&
+      (_calculatedQty - originalBase!).abs() <= 0.00005 * uomConversionFactor + 0.00005;
+  double get deliveryQty => packRounded ? originalBase! : _calculatedQty;
   double get batchQtySum => batchCandidates.fold(0.0, (s, b) => s + b.allocatedQty);
   int    get selectedSerialCount => serialCandidates.where((s) => s.selected).length;
 
@@ -119,17 +153,20 @@ class _SalesDeliveryEntryScreenState extends ConsumerState<SalesDeliveryEntryScr
     final canApproveNow = _status == 'DRAFT' && canApprove && !_isNew;
     final showDesktopActions = !Responsive.isMobile(context);
     return ScreenHeaderInfo(
-      title: _deliveryNo != null ? 'Sales Delivery · $_deliveryNo' : 'New Sales Delivery',
+      mobileBackgroundColor: pine,
+      title: !showDesktopActions && _deliveryNo != null ? _deliveryNo! : _deliveryNo != null ? 'Sales Delivery · $_deliveryNo' : 'New Sales Delivery',
       subtitle: _status != 'APPROVED' ? (_deliveryNo != null ? 'Draft' : 'Unsaved draft') : null,
       badgeText: _status == 'APPROVED' ? _status : null,
-      badgeColor: _status == 'APPROVED' ? AppColors.positive : null,
+      badgeColor: _status == 'APPROVED' ? (showDesktopActions ? AppColors.positive : mint) : null,
+      trailingBadge: !showDesktopActions && _deliveryNo != null
+          ? PendingSyncBadge(documentType: 'SALES_DELIVERY', documentId: _deliveryNo!) : null,
       actions: showDesktopActions
           ? [
               if (canSaveNow) SakalHeaderActionButton(label: 'Save Draft', icon: Icons.save_outlined, kind: SakalActionKind.save, loading: _saving, onPressed: _saving ? null : () => _saveDraft()),
               if (canApproveNow) SakalHeaderActionButton(label: 'Approve', icon: Icons.check_circle_outline, kind: SakalActionKind.approve, loading: _approving, onPressed: _approving ? null : _approveDelivery),
               if (_deliveryNo != null) SakalHeaderActionButton(label: 'Print', icon: Icons.print_outlined, kind: SakalActionKind.neutral, loading: _printing, onPressed: _printing ? null : _printDelivery),
             ]
-          : (_deliveryNo != null ? [_buildPrintButton()] : const []),
+          : const [],
     );
   }
 
@@ -193,6 +230,19 @@ class _SalesDeliveryEntryScreenState extends ConsumerState<SalesDeliveryEntryScr
     return match['full_name'] as String?;
   }
 
+  final _removed = <_SDLineRow>[];
+  void _discardRemoved() {
+    for (final row in _removed) { row.dispose(); }
+    _removed.clear();
+  }
+
+  _SDLineRow? _highlighted;
+  bool _showingError = false;
+  bool get _busy => _loading || _saving || _approving || _printing || _loadingInvoiceLines;
+  bool get _editable => _status == 'DRAFT' && (_isNew ? canAdd : canEdit);
+  List<Object?> _saved = const [];
+  void _update(VoidCallback change) => setState(change);
+
   bool get _isNew => _deliveryNo == null;
 
   @override
@@ -203,6 +253,7 @@ class _SalesDeliveryEntryScreenState extends ConsumerState<SalesDeliveryEntryScr
 
   @override
   void dispose() {
+    _discardRemoved();
     _shipToLocationNameCtrl.dispose();
     _shipToAddressLine1Ctrl.dispose();
     _shipToAddressLine2Ctrl.dispose();
@@ -219,18 +270,25 @@ class _SalesDeliveryEntryScreenState extends ConsumerState<SalesDeliveryEntryScr
   }
 
   Future<void> _init() async {
+    if (!mounted) return;
     final session = ref.read(sessionProvider)!;
     setState(() { _loading = true; _error = null; });
     try {
       _locationId = session.locationId;
       _users = await _ds.getUsersForAutocomplete(clientId: session.clientId, companyId: session.companyId);
 
-      if (widget.editDeliveryNo != null) {
+      if (!mounted) return;
+      final existingNo = _deliveryNo ?? widget.editDeliveryNo;
+      if (existingNo != null) {
         final header = await _ds.getHeader(
           clientId: session.clientId, companyId: session.companyId,
-          deliveryNo: widget.editDeliveryNo!, deliveryDate: widget.editDeliveryDate,
+          deliveryNo: existingNo, deliveryDate: _deliveryNo == null ? widget.editDeliveryDate : _fmtDate(_deliveryDate),
         );
-        if (header != null) {
+        if (!mounted) return;
+        if (header == null) {
+          setState(() { _loading = false; _error = 'Delivery not found.'; });
+          return;
+        } else {
           _deliveryNo   = header['delivery_no'] as String;
           _deliveryDate = DateTime.parse(header['delivery_date'] as String);
           _status       = header['status'] as String;
@@ -255,12 +313,15 @@ class _SalesDeliveryEntryScreenState extends ConsumerState<SalesDeliveryEntryScr
           _createdByUserId  = header['created_by'] as String?;
           _approvedByUserId = header['approved_by'] as String?;
 
-          if (_customerId != null) unawaited(_loadCustomerDeliveryLocations());
-          unawaited(_loadTransportDetails());
-          await _loadExistingLines(session);
+          await Future.wait([
+            if (_customerId != null && _editable) _loadCustomerDeliveryLocations(),
+            _loadTransportDetails(),
+            _loadExistingLines(session),
+          ]);
         }
       }
-      if (mounted) setState(() => _loading = false);
+      if (!mounted) return;
+      setState(() { _saved = _snapshot(); _loading = false; });
       if (_status == 'APPROVED') unawaited(_loadPostedVouchers());
     } catch (e, st) {
       AppLogger.error('SalesDeliveryLoadHeader', e, st);
@@ -273,18 +334,25 @@ class _SalesDeliveryEntryScreenState extends ConsumerState<SalesDeliveryEntryScr
       clientId: session.clientId, companyId: session.companyId,
       deliveryNo: _deliveryNo!, deliveryDate: _fmtDate(_deliveryDate),
     );
+    if (!mounted) return;
     final invoiceLines = await _ds.getInvoiceLines(
       clientId: session.clientId, companyId: session.companyId,
       invoiceNo: _invoiceNo!, invoiceDate: _invoiceDate!,
     );
 
+    if (!mounted) return;
+    for (final old in _lines) { old.dispose(); }
+    _lines.clear();
     final newLines = <_SDLineRow>[];
     for (final sl in savedLines) {
       final il = invoiceLines.firstWhere(
         (l) => l['serial_no'] == sl['invoice_line_serial'],
         orElse: () => const {},
       );
-      final product = il['product'] as Map<String, dynamic>?;
+      if (_status == 'DRAFT' && (il.isEmpty || (il['product_id'] != null && il['product_id'] != sl['product_id']))) {
+        throw StateError('The source invoice line is missing or its product has changed.');
+      }
+      final product = (il['product'] ?? sl['product']) as Map<String, dynamic>?;
       final uom = sl['uom'] as Map<String, dynamic>?;
       final invoicedBaseQty = (il['base_qty'] as num? ?? 0).toDouble();
       final deliveredQty    = (il['delivered_qty'] as num? ?? 0).toDouble();
@@ -295,22 +363,21 @@ class _SalesDeliveryEntryScreenState extends ConsumerState<SalesDeliveryEntryScr
         uomId: sl['uom_id'] as String?,
         uomLabel: uom?['description'] as String?,
         uomConversionFactor: (sl['uom_conversion_factor'] as num? ?? 1).toDouble(),
-        // This delivery's own already-saved qty still counts as "pending"
-        // from the reopened-draft's own perspective, so add it back.
-        pendingQty: (invoicedBaseQty - deliveredQty) + (sl['base_qty'] as num? ?? 0).toDouble(),
-        barcode: sl['barcode'] as String?,
-        trackingType: product?['tracking_type'] as String? ?? 'NONE',
+        // fn_approve_sales_delivery increments delivered_qty only on approval.
+        pendingQty: invoicedBaseQty - deliveredQty,
+        barcode: sl['barcode'] as String? ?? il['barcode'] as String?,
+        codes: {..._codes(il, product), if (sl['barcode']?.toString().trim().isNotEmpty == true) sl['barcode'].toString().trim()},
+        partNumber: product?['part_number'] as String?,
+        trackingType: product?['tracking_type'] as String? ?? 'UNKNOWN',
         existingLineSerialNo: sl['serial_no'] as int,
+        originalBase: (sl['base_qty'] as num?)?.toDouble(),
         initialQtyPack: (sl['qty_pack'] as num? ?? sl['base_qty'] as num? ?? 0).toDouble(),
         initialQtyLoose: (sl['qty_loose'] as num? ?? 0).toDouble(),
       );
       _lines.add(row);
       newLines.add(row);
     }
-    if (mounted) setState(() {});
-    for (final row in newLines) {
-      if (row.isBatchTracked || row.isSerialTracked) unawaited(_loadCandidates(row, autoAllocate: false));
-    }
+    await _prepareTracking(newLines, restoring: true);
   }
 
   Future<void> _loadPostedVouchers() async {
@@ -332,15 +399,17 @@ class _SalesDeliveryEntryScreenState extends ConsumerState<SalesDeliveryEntryScr
 
   Future<void> _loadCustomerDeliveryLocations() async {
     final session = ref.read(sessionProvider)!;
-    if (_customerId == null) return;
+    final customerId = _customerId;
+    if (customerId == null) return;
     try {
       final rows = await _ds.getCustomerDeliveryLocations(
         clientId: session.clientId, companyId: session.companyId, customerId: _customerId!,
       );
-      if (mounted) setState(() => _customerDeliveryLocations = rows);
+      if (!mounted || _customerId != customerId) return;
+      setState(() => _customerDeliveryLocations = rows);
       // Pre-fill the default location on a brand-new delivery only — never
       // silently overwrite an already-chosen/typed ship-to on reopen.
-      if (_isNew && _shipToLocationNameCtrl.text.isEmpty) {
+      if (_isNew && _shipFields.every((c) => c.text.isEmpty)) {
         final def = rows.firstWhereOrNull((r) => r['is_default'] == true) ?? rows.firstOrNull;
         if (def != null) _applyShipToLocation(def);
       }
@@ -393,6 +462,14 @@ class _SalesDeliveryEntryScreenState extends ConsumerState<SalesDeliveryEntryScr
   Future<void> _onInvoiceSelected(Map<String, dynamic> invoice) async {
     final session = ref.read(sessionProvider)!;
     setState(() {
+      _discardRemoved();
+      _highlighted = null;
+      if (_customerId != invoice['customer_id']) {
+        _customerDeliveryLocations = [];
+        _shipToLocationId = null;
+        _shipToCityId = null;
+        for (final field in _shipFields) { field.clear(); }
+      }
       _invoiceNo   = invoice['invoice_no'] as String;
       _invoiceDate = invoice['invoice_date'] as String;
       _customerId  = invoice['customer_id'] as String?;
@@ -405,13 +482,14 @@ class _SalesDeliveryEntryScreenState extends ConsumerState<SalesDeliveryEntryScr
       _lines.clear();
       _loadingInvoiceLines = true;
     });
-    unawaited(_loadCustomerDeliveryLocations());
+    final destinations = _loadCustomerDeliveryLocations();
+    final number = _invoiceNo, date = _invoiceDate;
     try {
       final invoiceLines = await _ds.getInvoiceLines(
         clientId: session.clientId, companyId: session.companyId,
         invoiceNo: _invoiceNo!, invoiceDate: _invoiceDate!,
       );
-      if (!mounted) return;
+      if (!mounted || _invoiceNo != number || _invoiceDate != date) return;
       final newLines = <_SDLineRow>[];
       setState(() {
         for (final il in invoiceLines) {
@@ -421,28 +499,40 @@ class _SalesDeliveryEntryScreenState extends ConsumerState<SalesDeliveryEntryScr
           if (pending <= 0) continue; // fully delivered already — nothing left to offer
           final product = il['product'] as Map<String, dynamic>?;
           final uom = il['uom'] as Map<String, dynamic>?;
+          final factor = (il['uom_conversion_factor'] as num? ?? 1).toDouble();
+          if (factor <= 0) throw StateError('Check the invoice unit conversion factor.');
+          // Pending is always in base units. For whole packs, show any remainder separately.
+          final split = session.qtyEntryMode != 'PACK_ONLY' && factor > 1;
+          final packs = split ? (pending / factor).floorToDouble() : pending / factor;
           final row = _SDLineRow(
             invoiceLineSerial: il['serial_no'] as int,
             productId: il['product_id'] as String,
             productDisplay: product != null ? '[${product['product_code']}] ${product['product_name']}' : '',
             uomId: il['uom_id'] as String?,
             uomLabel: uom?['description'] as String?,
-            uomConversionFactor: (il['uom_conversion_factor'] as num? ?? 1).toDouble(),
+            uomConversionFactor: factor,
             pendingQty: pending,
+            originalBase: double.parse(_qty(pending)),
+            initialQtyPack: packs,
+            initialQtyLoose: split ? pending - packs * factor : 0,
+            codes: _codes(il, product),
+            partNumber: product?['part_number'] as String?,
             barcode: il['barcode'] as String?,
-            trackingType: product?['tracking_type'] as String? ?? 'NONE',
+            trackingType: product?['tracking_type'] as String? ?? 'UNKNOWN',
           );
           _lines.add(row);
           newLines.add(row);
         }
-        _loadingInvoiceLines = false;
       });
-      for (final row in newLines) {
-        if (row.isBatchTracked || row.isSerialTracked) unawaited(_loadCandidates(row, autoAllocate: true));
-      }
+      await Future.wait([destinations, _prepareTracking(newLines, restoring: false)]);
+      if (mounted && number == _invoiceNo && date == _invoiceDate) setState(() => _loadingInvoiceLines = false);
     } catch (e, st) {
       AppLogger.error('SalesDeliveryLoadInvoiceLines', e, st);
-      if (mounted) { setState(() => _loadingInvoiceLines = false); _showSnack(ErrorPresenter.format(e, action: 'load invoice lines'), color: AppColors.negative); }
+      if (mounted && number == _invoiceNo && date == _invoiceDate) { setState(() {
+        for (final line in _lines) { line.dispose(); }
+        _lines.clear();
+        _loadingInvoiceLines = false;
+      }); _showSnack(ErrorPresenter.format(e, action: 'load invoice lines'), color: AppColors.negative); }
     }
   }
 
@@ -450,113 +540,25 @@ class _SalesDeliveryEntryScreenState extends ConsumerState<SalesDeliveryEntryScr
     setState(() { _lines.remove(row); row.dispose(); });
   }
 
-  /// Candidates = LIVE stock at this location (v_batch_stock_balance/
-  /// v_serial_stock_status) — a DEFERRED invoice never staged any source-
-  /// document allocation to scope against, unlike Sales Return. Optionally
-  /// FEFO auto-allocates once loaded (earliest-expiry-first, already the
-  /// view's own sort order — never a Dart-side sort), same greedy-fill
-  /// algorithm as Sales Invoice's own DIRECT-mode dispatch.
-  Future<void> _loadCandidates(_SDLineRow row, {required bool autoAllocate}) async {
-    if (_locationId == null) return;
-    final session = ref.read(sessionProvider)!;
-    try {
-      if (row.isBatchTracked) {
-        final rows = await _ds.getBatchStockBalance(
-          clientId: session.clientId, companyId: session.companyId, locationId: _locationId!, productId: row.productId,
-        );
-        row.batchCandidates = rows.map((b) => _SDBatchCandidate(
-          batchNo: b['batch_no'] as String,
-          expiryDate: b['expiry_date'] as String?,
-          manufacturingDate: b['manufacturing_date'] as String?,
-          availableBalance: b['balance'] as num? ?? 0,
-        )).toList();
-        // Reopening THIS delivery's own draft — restore its already-saved
-        // batch allocation instead of leaving candidates at '0'. A DRAFT
-        // never actually deducted stock, so live availableBalance already
-        // includes whatever this draft has allocated — no adjustment needed.
-        if (row.existingLineSerialNo != null) {
-          final ownSaved = await _ds.getDeliveryLineBatches(
-            clientId: session.clientId, companyId: session.companyId,
-            deliveryNo: _deliveryNo!, deliveryDate: _fmtDate(_deliveryDate),
-          );
-          final savedByBatch = {
-            for (final b in ownSaved.where((b) => b['line_serial'] == row.existingLineSerialNo))
-              b['batch_no'] as String: (b['base_qty'] as num? ?? 0),
-          };
-          for (final c in row.batchCandidates) {
-            final saved = savedByBatch[c.batchNo];
-            if (saved != null) c.qtyCtrl.text = saved.toDouble().toStringAsFixed(2);
-          }
-        }
-      } else if (row.isSerialTracked) {
-        final rows = await _ds.getSerialStockStatus(
-          clientId: session.clientId, companyId: session.companyId, locationId: _locationId!, productId: row.productId,
-        );
-        row.serialCandidates = rows.map((s) => _SDSerialCandidate(serialNo: s['serial_no'] as String)).toList();
-        if (row.existingLineSerialNo != null) {
-          final ownSaved = await _ds.getDeliveryLineSerials(
-            clientId: session.clientId, companyId: session.companyId,
-            deliveryNo: _deliveryNo!, deliveryDate: _fmtDate(_deliveryDate),
-          );
-          final savedSerials = ownSaved
-              .where((s) => s['line_serial'] == row.existingLineSerialNo)
-              .map((s) => s['serial_no'] as String)
-              .toSet();
-          for (final c in row.serialCandidates) {
-            if (savedSerials.contains(c.serialNo)) c.selected = true;
-          }
-        }
-      }
-      if (mounted) setState(() => row.candidatesLoaded = true);
-      if (autoAllocate) _autoAllocateFefo(row);
-    } catch (e, st) {
-      AppLogger.error('SalesDeliveryLoadBatchSerial', e, st);
-      if (mounted) _showSnack(ErrorPresenter.format(e, action: 'load batch/serial data for "${row.productDisplay}"'), color: AppColors.negative);
-    }
-  }
-
-  /// FEFO auto-fill (earliest expiry/manufacturing date first — this app's
-  /// established convention everywhere, not literal receipt-order FIFO),
-  /// mirroring Sales Invoice's own _autoAllocateBatchSerial exactly: greedy
-  /// fill in candidate order (already expiry_date.asc.nullslast from the
-  /// view), capped per candidate at its own available balance. Always
-  /// user-editable afterward — "Reset to FEFO" re-triggers this.
-  void _autoAllocateFefo(_SDLineRow row) {
-    if (!row.candidatesLoaded) return;
-    final needed = row.deliveryQty;
-    if (needed <= 0) return;
-    if (row.isBatchTracked) {
-      var remaining = needed;
-      for (final b in row.batchCandidates) {
-        final available = b.availableBalance.toDouble();
-        final take = remaining <= 0 ? 0.0 : (available < remaining ? available : remaining);
-        b.qtyCtrl.text = take > 0 ? take.toStringAsFixed(2) : '0';
-        remaining -= take;
-      }
-    } else if (row.isSerialTracked) {
-      final count = needed.round();
-      for (var i = 0; i < row.serialCandidates.length; i++) {
-        row.serialCandidates[i].selected = i < count;
-      }
-    }
-    if (mounted) setState(() {});
-  }
-
   /// Mandatory whenever delivery qty > 0 on a tracked line — same strictness
   /// as every other consolidation-shaped module in this schema.
   String? _batchSerialError(_SDLineRow row) {
     if (row.deliveryQty <= 0) return null;
+    if (row.tracked && !row.candidatesLoaded) return 'Reload tracking details for ${row.productDisplay}.';
+    if (row.serialCandidates.any((s) => s.selected && !s.available)) {
+      return 'Remove unavailable serial numbers for ${row.productDisplay}.';
+    }
     if (row.isBatchTracked) {
       if (row.batchCandidates.isEmpty) return 'No stock found for "${row.productDisplay}".';
-      if ((row.batchQtySum - row.deliveryQty).abs() > 0.0001) {
-        return 'Batch quantities for "${row.productDisplay}" total ${row.batchQtySum.toStringAsFixed(2)} '
-            'but the delivery quantity is ${row.deliveryQty.toStringAsFixed(2)}.';
+      if ((row.batchQtySum - row.deliveryQty).abs() > 0.00001) {
+        return 'Batch quantities for "${row.productDisplay}" total ${_qty(row.batchQtySum)} '
+            'but the delivery quantity is ${_qty(row.deliveryQty)}.';
       }
     } else if (row.isSerialTracked) {
       if (row.serialCandidates.isEmpty) return 'No in-stock serial numbers found for "${row.productDisplay}".';
-      if (row.selectedSerialCount != row.deliveryQty.round() || (row.deliveryQty - row.deliveryQty.roundToDouble()).abs() > 0.0001) {
+      if (row.selectedSerialCount != row.deliveryQty.round() || (row.deliveryQty - row.deliveryQty.roundToDouble()).abs() > 0.00001) {
         return 'Serial numbers selected for "${row.productDisplay}" (${row.selectedSerialCount}) must match the delivery quantity '
-            '(${row.deliveryQty.toStringAsFixed(2)}).';
+            '(${_qty(row.deliveryQty)}).';
       }
     }
     return null;
@@ -566,10 +568,17 @@ class _SalesDeliveryEntryScreenState extends ConsumerState<SalesDeliveryEntryScr
   /// zero qty) — also enforced server-side (DELIVERY_QTY_ZERO_NOT_ALLOWED)
   /// as defense-in-depth.
   String? _qtyError(_SDLineRow row) {
+    if (!row.tracked && row.trackingType != 'NONE') {
+      return 'Tracking information is missing for invoice line ${row.invoiceLineSerial}. Reopen the delivery to check the product.';
+    }
+    if (!_validQty(row.qtyPackCtrl.text) || !_validQty(row.qtyLooseCtrl.text)) {
+      return 'Check quantities for ${row.productDisplay}. Use up to four decimal places.';
+    }
+    if (!row.deliveryQty.isFinite || row.uomConversionFactor <= 0) return 'Check the invoice unit and delivery quantity.';
     if (row.deliveryQty <= 0) return 'Delivery qty for "${row.productDisplay}" must be greater than zero — remove the line instead of leaving it at zero.';
-    if (row.deliveryQty > row.pendingQty + 0.0001) {
-      return 'Delivery qty for "${row.productDisplay}" (${row.deliveryQty.toStringAsFixed(2)}) '
-          'cannot exceed what remains pending (${row.pendingQty.toStringAsFixed(2)}).';
+    if (row.deliveryQty > row.pendingQty + 0.00001) {
+      return 'Delivery qty for "${row.productDisplay}" (${_qty(row.deliveryQty)}) '
+          'cannot exceed what remains pending (${_qty(row.pendingQty)}).';
     }
     return null;
   }
@@ -577,15 +586,13 @@ class _SalesDeliveryEntryScreenState extends ConsumerState<SalesDeliveryEntryScr
   // ── Save / Approve ────────────────────────────────────────────────────────
 
   Future<bool> _saveDraft() async {
-    if (_invoiceNo == null) { _showSnack('Select an invoice to deliver against.', color: AppColors.negative); return false; }
-    if (_lines.where((l) => l.deliveryQty > 0).isEmpty) { _showSnack('Enter a delivery quantity for at least one line.', color: AppColors.negative); return false; }
-
-    for (final l in _lines) {
-      final qtyErr = _qtyError(l);
-      if (qtyErr != null) { _showSnack(qtyErr, color: AppColors.negative); return false; }
-      final err = _batchSerialError(l);
-      if (err != null) { _showSnack(err, color: AppColors.negative); return false; }
+    if (_busy || !_editable || _error != null) return false;
+    if (_localDraft && ref.read(sessionProvider)?.offlineMode != true) {
+      _showSnack('Wait for this local delivery to sync before editing.', color: AppColors.negative);
+      return false;
     }
+    final error = _validationError();
+    if (error != null) { _showSnack(error, color: AppColors.negative); return false; }
 
     setState(() { _saving = true; _actionError = null; });
     final session = ref.read(sessionProvider)!;
@@ -653,16 +660,16 @@ class _SalesDeliveryEntryScreenState extends ConsumerState<SalesDeliveryEntryScr
             };
 
       if (session.offlineMode) {
-        final localId = generateLocalId();
-        await ref.read(syncEngineProvider).enqueue(
+        final repository = _ds;
+        final localId = await ref.read(syncEngineProvider).queueDraft(
           documentType: 'SALES_DELIVERY',
-          documentId: localId,
+          numberField: 'delivery_no',
+          cache: (id) => repository.cacheDeliveryLocally(effectiveDeliveryNo: id, header: header, lines: lines),
           endpoint: '/rpc/fn_save_sales_delivery',
           payload: {'p_header': header, 'p_lines': lines, 'p_batches': batches, 'p_serials': serials, 'p_transport': transport, 'p_user_id': session.userId},
         );
-        await _ds.cacheDeliveryLocally(effectiveDeliveryNo: localId, header: header, lines: lines);
         if (mounted) {
-          setState(() { _deliveryNo = localId; _saving = false; });
+          setState(() { _deliveryNo = localId; _discardRemoved(); _saved = _snapshot(); _saving = false; });
           _showSnack('Saved offline as $localId — will sync when online, then wait for Pending Approvals to post.', color: AppColors.secondary);
         }
         return true;
@@ -670,45 +677,35 @@ class _SalesDeliveryEntryScreenState extends ConsumerState<SalesDeliveryEntryScr
 
       final deliveryNo = await _ds.save(header: header, lines: lines, batches: batches, serials: serials, transport: transport, userId: session.userId);
       if (mounted) {
-        setState(() { _deliveryNo = deliveryNo; _saving = false; });
+        setState(() { _deliveryNo = deliveryNo; _discardRemoved(); _saved = _snapshot(); _saving = false; });
         _showSnack('Sales Delivery $deliveryNo saved.', color: AppColors.positive);
       }
       return true;
     } on DioException catch (e) {
-      setState(() { _saving = false; _actionError = _serverError(e); });
+      if (mounted) setState(() { _saving = false; _actionError = _serverError(e); });
       return false;
     } catch (e, st) {
       AppLogger.error('SalesDeliverySave', e, st);
-      setState(() { _saving = false; _actionError = ErrorPresenter.format(e, action: 'save this sales delivery'); });
+      if (mounted) setState(() { _saving = false; _actionError = ErrorPresenter.format(e, action: 'save this sales delivery'); });
       return false;
     }
   }
 
   Future<void> _approveDelivery() async {
+    if (_busy || !canApprove || _status != 'DRAFT' || _error != null || _localDraft) return;
     final session = ref.read(sessionProvider)!;
-    // Approve is always online-only — it posts real stock/GL under a live
-    // row-lock only the central database can serialize across devices. If
-    // offline, the most this action can do is Save (queued); the actual
-    // approval is deferred to whoever reviews the Pending Approvals screen
-    // once this device reconnects.
+    if (_isNew) return;
     if (session.offlineMode) {
-      if (_deliveryNo == null) {
-        final saved = await _saveDraft();
-        if (saved && mounted) {
-          _showSnack('Saved offline — approval requires an online connection. Use Pending Approvals once this syncs.', color: AppColors.secondary);
-        }
-      } else {
-        _showSnack('Approval requires an online connection.', color: AppColors.negative);
-      }
+      _showSnack('Approval requires an online connection.', color: AppColors.negative);
       return;
     }
-    if (_deliveryNo == null) {
-      final saved = await _saveDraft();
-      if (!saved) return;
+    final touch = Responsive.isMobile(context);
+    if (touch) {
+      final issue = !listEquals(_saved, _snapshot())
+          ? 'Save your changes before approving this delivery.' : _validationError();
+      if (issue != null) { _showSnack(issue, color: AppColors.negative); return; }
     }
-    if (!mounted) return;
-
-    final confirmed = await showDialog<bool>(
+    final confirmed = await (touch ? _confirmDelivery() : showDialog<bool>(
       context: context,
       builder: (_) => AlertDialog(
         title: const Text('Approve Sales Delivery'),
@@ -723,9 +720,9 @@ class _SalesDeliveryEntryScreenState extends ConsumerState<SalesDeliveryEntryScr
           ),
         ],
       ),
-    );
-    if (confirmed != true) return;
-    if (!mounted) return;
+    ));
+    if (!mounted || confirmed != true || _busy || !canApprove || _status != 'DRAFT') return;
+    if (ref.read(sessionProvider)?.offlineMode != false) return;
 
     setState(() { _approving = true; _actionError = null; });
     try {
@@ -748,10 +745,10 @@ class _SalesDeliveryEntryScreenState extends ConsumerState<SalesDeliveryEntryScr
         await _init();
       }
     } on DioException catch (e) {
-      setState(() { _actionError = _serverError(e); });
+      if (mounted) setState(() { _actionError = _serverError(e); });
     } catch (e, st) {
       AppLogger.error('SalesDeliveryApprove', e, st);
-      setState(() { _actionError = ErrorPresenter.format(e, action: 'approve this sales delivery'); });
+      if (mounted) setState(() { _actionError = ErrorPresenter.format(e, action: 'approve this sales delivery'); });
     } finally {
       if (mounted) setState(() => _approving = false);
     }
@@ -834,8 +831,8 @@ class _SalesDeliveryEntryScreenState extends ConsumerState<SalesDeliveryEntryScr
       icon: _printing
           ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
           : const Icon(Icons.print_outlined),
-      color: AppColors.primary,
-      onPressed: _printing ? null : _printDelivery,
+      color: green,
+      onPressed: _busy ? null : _printDelivery,
     ),
   );
 
@@ -851,6 +848,15 @@ class _SalesDeliveryEntryScreenState extends ConsumerState<SalesDeliveryEntryScr
 
   void _showSnack(String msg, {Color? color}) {
     if (!mounted) return;
+    if (color == AppColors.negative && Responsive.isMobile(context)) {
+      if (!_showingError) {
+        _showingError = true;
+        showDialog<void>(context: context, builder: (_) =>
+          DocumentProblemDialog(title: 'Check delivery', message: msg))
+            .whenComplete(() => _showingError = false);
+      }
+      return;
+    }
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg), backgroundColor: color));
   }
 
@@ -859,34 +865,26 @@ class _SalesDeliveryEntryScreenState extends ConsumerState<SalesDeliveryEntryScr
     // unconditional FUTURE_DATE_NOT_ALLOWED check at Approve.
     final d = await showDatePicker(context: context, initialDate: current ?? DateTime.now(),
         firstDate: DateTime(2020), lastDate: DateTime.now());
-    if (d != null) onPicked(d);
+    if (mounted && d != null) onPicked(d);
   }
 
   // ── Build ─────────────────────────────────────────────────────────────────
 
   @override
   Widget build(BuildContext context) {
-    // Title/status badge/Print now live in the shared TopBar via
-    // ScreenHeaderMixin — see CLAUDE.md's "Screen header" pattern. The
-    // Save/Approve action buttons deliberately stay here as their own body
-    // row (both can be visible at once, and the AppBar's actions row has
-    // no reflow mechanism).
     refreshScreenHeader();
     final isMobile = Responsive.isMobile(context);
     final showLooseQty = (ref.watch(sessionProvider)?.qtyEntryMode ?? 'PACK_AND_LOOSE') != 'PACK_ONLY';
 
-    final canSave     = _status == 'DRAFT' && (_isNew ? canAdd : canEdit);
-    final showApprove = _status == 'DRAFT' && canApprove && !_isNew;
-    final locked      = _status != 'DRAFT';
+    if (isMobile) {
+      final session = ref.watch(sessionProvider)!;
+      return _DeliveryPhone(this, session);
+    }
+    final locked = _status != 'DRAFT';
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (isMobile && (canSave || showApprove))
-          Padding(
-            padding: const EdgeInsets.fromLTRB(24, 16, 24, 8),
-            child: _buildActionButtons(canSave: canSave, canApprove: showApprove),
-          ),
         Expanded(
           child: _loading
               ? const Center(child: CircularProgressIndicator())
@@ -915,23 +913,6 @@ class _SalesDeliveryEntryScreenState extends ConsumerState<SalesDeliveryEntryScr
       ],
     );
   }
-
-  Widget _buildActionButtons({required bool canSave, required bool canApprove}) => Row(children: [
-    if (canSave) FilledButton(
-      onPressed: _saving ? null : _saveDraft,
-      child: _saving
-          ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-          : const Text('Save Draft'),
-    ),
-    if (canSave && canApprove) const SizedBox(width: 12),
-    if (canApprove) FilledButton(
-      onPressed: _approving ? null : _approveDelivery,
-      style: FilledButton.styleFrom(backgroundColor: AppColors.secondary),
-      child: _approving
-          ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-          : const Text('Approve'),
-    ),
-  ]);
 
   Widget _errorBanner(String msg, {VoidCallback? onRetry}) => Container(
     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
@@ -1201,7 +1182,7 @@ class _SalesDeliveryEntryScreenState extends ConsumerState<SalesDeliveryEntryScr
 
     final productField = SakalFieldCard.readOnly(label: 'Product', value: row.productDisplay.isEmpty ? '—' : row.productDisplay, showLabel: isMobile);
     final pendingField = SakalFieldCard.readOnly(
-        label: 'Pending', value: '${row.pendingQty.toStringAsFixed(2)}${row.uomLabel != null ? ' ${row.uomLabel}' : ''}', showLabel: isMobile);
+        label: 'Pending', value: '${_qty(row.pendingQty)}${row.uomLabel != null ? ' ${row.uomLabel}' : ''}', showLabel: isMobile);
     final unitField = SakalFieldCard.readOnly(label: 'Unit', value: row.uomLabel ?? '—', showLabel: isMobile);
     final barcodeField = SakalFieldCard.readOnly(label: 'Barcode', value: (row.barcode?.isNotEmpty ?? false) ? row.barcode! : '—', showLabel: isMobile);
     final qtyPackField = SakalFieldCard(
@@ -1246,7 +1227,7 @@ class _SalesDeliveryEntryScreenState extends ConsumerState<SalesDeliveryEntryScr
       }
       return SakalLineItemCard(
         title: row.productDisplay.isEmpty ? 'Line' : row.productDisplay,
-        subtitle: 'Pending ${row.pendingQty.toStringAsFixed(2)}${row.uomLabel != null ? ' ${row.uomLabel}' : ''}',
+        subtitle: 'Pending ${_qty(row.pendingQty)}${row.uomLabel != null ? ' ${row.uomLabel}' : ''}',
         onDelete: locked ? null : () => _removeLine(row),
         fields: const [],
         body: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -1289,6 +1270,9 @@ class _SalesDeliveryEntryScreenState extends ConsumerState<SalesDeliveryEntryScr
     final isBatch = row.isBatchTracked;
     final fieldTextStyle = SakalFieldCard.valueTextStyle(ref.watch(isCompactDensityProvider));
 
+    if (row.loadError != null) {
+      return TextButton(onPressed: _busy ? null : () => _retryStock(row), child: Text(row.loadError!));
+    }
     if (!row.candidatesLoaded) {
       return const Padding(padding: EdgeInsets.only(top: 10), child: LinearProgressIndicator());
     }
@@ -1326,7 +1310,7 @@ class _SalesDeliveryEntryScreenState extends ConsumerState<SalesDeliveryEntryScr
               style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.textSecondary)),
           const SizedBox(width: 10),
           Text(isBatch
-              ? '${row.batchQtySum.toStringAsFixed(2)} / ${row.deliveryQty.toStringAsFixed(2)}'
+              ? '${_qty(row.batchQtySum)} / ${_qty(row.deliveryQty)}'
               : '${row.selectedSerialCount} / ${row.deliveryQty.toStringAsFixed(0)}',
               style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600,
                   color: (isBatch ? (row.batchQtySum - row.deliveryQty).abs() < 0.0001
@@ -1334,7 +1318,7 @@ class _SalesDeliveryEntryScreenState extends ConsumerState<SalesDeliveryEntryScr
                       ? AppColors.positive : AppColors.negative)),
           const Spacer(),
           TextButton.icon(
-            onPressed: locked ? null : () => _autoAllocateFefo(row),
+            onPressed: locked ? null : () => setState(() => _autoAllocateFefo(row)),
             icon: const Icon(Icons.auto_fix_high, size: 14),
             label: const Text('Reset to FEFO', style: TextStyle(fontSize: 11)),
           ),
@@ -1350,7 +1334,7 @@ class _SalesDeliveryEntryScreenState extends ConsumerState<SalesDeliveryEntryScr
           Wrap(spacing: 8, runSpacing: 8, children: row.serialCandidates.map((s) => FilterChip(
                 label: Text(s.serialNo, style: const TextStyle(fontSize: 12)),
                 selected: s.selected,
-                onSelected: locked ? null : (v) => setState(() => s.selected = v),
+                onSelected: locked || (!s.available && !s.selected) ? null : (v) => setState(() => s.selected = v),
               )).toList()),
       ]),
     );

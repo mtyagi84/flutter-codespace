@@ -9,11 +9,15 @@ import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/theme_presets.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
+import '../../../../core/widgets/mobile_document_list.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
 import '../../../../core/widgets/pending_sync_badge.dart';
 import '../../../../core/widgets/sakal_adaptive_list.dart';
 import '../../../../core/widgets/sakal_field_card.dart';
 import '../../data/models/sales_delivery_header.dart';
 import '../providers/sales_delivery_providers.dart';
+
+part 'sales_delivery_list_phone.dart';
 
 class SalesDeliveryListScreen extends ConsumerStatefulWidget {
   const SalesDeliveryListScreen({super.key});
@@ -28,8 +32,10 @@ class _SalesDeliveryListScreenState extends ConsumerState<SalesDeliveryListScree
 
   @override
   ScreenHeaderInfo buildScreenHeader() => ScreenHeaderInfo(
-        title: 'Sales Delivery',
-        actions: canAdd
+        mobileBackgroundColor: pine,
+        title: Responsive.isMobile(context) ? 'Sales deliveries' : 'Sales Delivery',
+        subtitle: Responsive.isMobile(context) ? ref.read(sessionProvider)?.companyName : null,
+        actions: canAdd && !Responsive.isMobile(context)
             ? [
                 Padding(
                   padding: const EdgeInsets.only(right: 8),
@@ -56,6 +62,12 @@ class _SalesDeliveryListScreenState extends ConsumerState<SalesDeliveryListScree
     'APPROVED': AppColors.positive,
   };
 
+  // A covered list can rebuild on rotation while entry or its review is open.
+  @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
+  }
+
   @override
   void initState() {
     super.initState();
@@ -69,18 +81,21 @@ class _SalesDeliveryListScreenState extends ConsumerState<SalesDeliveryListScree
     super.dispose();
   }
 
+  int _request = 0;
   Future<void> _load() async {
+    if (!mounted) return;
+    final request = ++_request;
     final session = ref.read(sessionProvider)!;
     setState(() { _loading = true; _error = null; });
     try {
       final results = await Future.wait([
         ref.read(salesDeliveryRepositoryProvider).listDeliveries(
           clientId: session.clientId, companyId: session.companyId,
-          search: _searchText.isNotEmpty ? _searchText : null, status: _filterStatus,
+          search: !Responsive.isMobile(context) && _searchText.isNotEmpty ? _searchText : null, status: _filterStatus,
         ),
         ref.read(syncEngineProvider).pendingDocumentIds('SALES_DELIVERY'),
       ]);
-      if (mounted) {
+      if (mounted && request == _request) {
         setState(() {
           _deliveries = results[0] as List<SalesDeliveryHeader>;
           _pendingIds = results[1] as Set<String>;
@@ -88,7 +103,7 @@ class _SalesDeliveryListScreenState extends ConsumerState<SalesDeliveryListScree
         });
       }
     } catch (e) {
-      if (mounted) setState(() { _loading = false; _error = 'Could not load sales deliveries: $e'; });
+      if (mounted && request == _request) setState(() { _loading = false; _error = 'Could not load sales deliveries: $e'; });
     }
   }
 
@@ -99,7 +114,14 @@ class _SalesDeliveryListScreenState extends ConsumerState<SalesDeliveryListScree
         (r.invoiceNo ?? '').toLowerCase().contains(_searchText)).toList();
   }
 
+  void _changeStatus(String? status, {bool clear = false}) {
+    if (clear) _searchCtrl.clear();
+    setState(() => _filterStatus = status);
+    _load();
+  }
+
   Future<void> _openNew() async {
+    if (!canAdd) return;
     await context.push(RouteNames.salesDeliveryEntry);
     if (mounted) _load();
   }
@@ -139,6 +161,7 @@ class _SalesDeliveryListScreenState extends ConsumerState<SalesDeliveryListScree
     final rows = _filtered;
     final isMobile = Responsive.isMobile(context);
 
+    if (isMobile) return _DeliveryList(this);
     final statusField = SakalFieldCard(
       label: 'Status', editable: true,
       child: DropdownButtonFormField<String?>(
