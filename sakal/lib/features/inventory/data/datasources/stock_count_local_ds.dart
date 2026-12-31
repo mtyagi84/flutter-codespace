@@ -1,9 +1,68 @@
 import 'dart:convert';
 import 'package:drift/drift.dart' show Value, OrderingTerm;
 import '../../../../core/database/app_database.dart';
+import '../../../../core/database/datasources/generic_lookup_local_ds.dart';
+import '../../../master/data/datasources/products_local_ds.dart';
 import '../models/stock_count_model.dart';
 
 class StockCountLocalDs {
+  // ── Offline reads for starting or continuing a count — filled by the
+  //    master-data sync (LOCATIONS, USERS, ITEM_CATEGORIES, products). ─────
+
+  Future<List<Map<String, dynamic>>> getLocations({required String clientId, required String companyId}) =>
+      GenericLookupLocalDs(_db).getLookups(cacheKey: 'LOCATIONS', clientId: clientId, companyId: companyId);
+
+  Future<List<Map<String, dynamic>>> getUsers({required String clientId, required String companyId}) =>
+      GenericLookupLocalDs(_db).getLookups(cacheKey: 'USERS', clientId: clientId, companyId: companyId);
+
+  /// Same filter as fn_stock_count_eligible_products: active products, the
+  /// chosen category and every category below it, and the chosen item type.
+  Future<List<Map<String, dynamic>>> getEligibleProducts({
+    required String clientId,
+    required String companyId,
+    String? categoryId,
+    String? nature,
+  }) async {
+    final lookups = GenericLookupLocalDs(_db);
+    Set<String>? categories;
+    if (categoryId != null) {
+      final all = await lookups.getLookups(cacheKey: 'ITEM_CATEGORIES', clientId: clientId, companyId: companyId);
+      categories = {categoryId};
+      var grew = true;
+      while (grew) {
+        final before = categories.length;
+        for (final c in all) {
+          if (categories.contains(c['parent_id'])) categories.add(c['id'] as String);
+        }
+        grew = categories.length > before;
+      }
+    }
+    final products = await ProductsLocalDs(_db).getProducts(
+      clientId: clientId, companyId: companyId, isActive: true, limit: 1000000,
+    );
+    final units = <String, String?>{};
+    final result = <Map<String, dynamic>>[];
+    for (final p in products) {
+      if (categories != null && !categories.contains(p.categoryId)) continue;
+      if (nature != null && p.productNature != nature) continue;
+      final uomId = p.baseUomId;
+      if (uomId != null && uomId.isNotEmpty && !units.containsKey(uomId)) {
+        units[uomId] = (await lookups.getLookupById(cacheKey: 'COMMON_MASTERS_UNIT', id: uomId))?['description'] as String?;
+      }
+      result.add({
+        'product_id': p.id,
+        'product_code': p.productCode,
+        'product_name': p.productName,
+        'tracking_type': p.trackingType,
+        'base_uom_id': uomId,
+        'uom_label': uomId == null ? null : units[uomId],
+        'barcode': p.barcode,
+        'part_number': p.partNumber,
+      });
+    }
+    return result;
+  }
+
   final AppDatabase _db;
   StockCountLocalDs(this._db);
 

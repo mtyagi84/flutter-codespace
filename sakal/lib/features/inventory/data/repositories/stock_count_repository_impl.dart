@@ -88,7 +88,9 @@ class StockCountRepositoryImpl implements StockCountRepository {
   Future<List<Map<String, dynamic>>> getLocations({
     required String clientId,
     required String companyId,
-  }) => _remote.getLocations(clientId: clientId, companyId: companyId);
+  }) => _isOffline && _local != null
+      ? _local.getLocations(clientId: clientId, companyId: companyId)
+      : _remote.getLocations(clientId: clientId, companyId: companyId);
 
   @override
   Future<List<Map<String, dynamic>>> getEligibleProducts({
@@ -96,13 +98,17 @@ class StockCountRepositoryImpl implements StockCountRepository {
     required String companyId,
     String? categoryId,
     String? nature,
-  }) => _remote.getEligibleProducts(clientId: clientId, companyId: companyId, categoryId: categoryId, nature: nature);
+  }) => _isOffline && _local != null
+      ? _local.getEligibleProducts(clientId: clientId, companyId: companyId, categoryId: categoryId, nature: nature)
+      : _remote.getEligibleProducts(clientId: clientId, companyId: companyId, categoryId: categoryId, nature: nature);
 
   @override
   Future<List<Map<String, dynamic>>> getUsers({
     required String clientId,
     required String companyId,
-  }) => _remote.getUsers(clientId: clientId, companyId: companyId);
+  }) => _isOffline && _local != null
+      ? _local.getUsers(clientId: clientId, companyId: companyId)
+      : _remote.getUsers(clientId: clientId, companyId: companyId);
 
   @override
   Future<String> save({

@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/errors/error_presenter.dart';
@@ -14,16 +13,19 @@ import '../../../../core/sync/sync_engine.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/theme_presets.dart';
 import '../../../../core/utils/app_logger.dart';
-import '../../../../core/utils/local_id.dart';
+import '../../../../core/utils/deferred_row_disposal.dart';
+import '../../../../core/utils/product_lookup.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
+import '../../../../core/widgets/mobile_document_picker.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
+import '../../../../core/widgets/mobile_product_picker.dart';
 import '../../../../core/widgets/offline_banner.dart';
 import '../../../../core/widgets/pending_sync_badge.dart';
 import '../../../../core/widgets/sakal_autocomplete.dart';
 import '../../../../core/widgets/sakal_field_card.dart';
 import '../../../../core/widgets/sakal_field_row.dart';
 import '../../../../core/widgets/sakal_header_action_button.dart';
-import '../../../../core/widgets/sakal_line_item_card.dart';
 import '../../../../core/widgets/sakal_scrollable_table.dart';
 import '../../../../core/widgets/sakal_table_header_bar.dart';
 import '../../../master/data/models/item_category_model.dart';
@@ -32,12 +34,14 @@ import '../../../master/presentation/providers/item_categories_providers.dart';
 import '../../domain/repositories/stock_count_repository.dart';
 import '../providers/stock_count_providers.dart';
 
+part 'stock_count_phone.dart';
+
 /// A NEW batch being physically found — pure free-text new-lot entry
 /// (GRN-style), same shape regardless of whether the system already knows
 /// this lot. Deliberately NO existing-lot candidate picker anywhere in
 /// this screen — Stock Count is a blind count, so nothing here may show
 /// what the system currently expects.
-class _NewBatchEntry {
+class _NewBatchEntry implements DisposableRow {
   final TextEditingController batchNoCtrl = TextEditingController();
   DateTime? expiryDate;
   DateTime? manufacturingDate;
@@ -47,18 +51,20 @@ class _NewBatchEntry {
   double get qtyPack  => double.tryParse(qtyPackCtrl.text) ?? 0;
   double get qtyLoose => double.tryParse(qtyLooseCtrl.text) ?? 0;
 
+  @override
   void dispose() { batchNoCtrl.dispose(); qtyPackCtrl.dispose(); qtyLooseCtrl.dispose(); }
 }
 
-class _NewSerialEntry {
+class _NewSerialEntry implements DisposableRow {
   final TextEditingController serialCtrl = TextEditingController();
+  @override
   void dispose() => serialCtrl.dispose();
 }
 
 /// One row per product in the worksheet's fixed scope. is_counted is the
 /// authoritative "row touched" flag — untouched rows stay is_counted=false
 /// forever, never silently treated as a confirmed-zero count.
-class _WorksheetRow {
+class _WorksheetRow implements DisposableRow {
   final String productId;
   final String productCode;
   final String productName;
@@ -103,6 +109,7 @@ class _WorksheetRow {
     return qtyPack * uomConversionFactor + qtyLoose;
   }
 
+  @override
   void dispose() {
     qtyPackCtrl.dispose(); qtyLooseCtrl.dispose();
     for (final b in batches) { b.dispose(); }
@@ -120,7 +127,8 @@ class StockCountEntryScreen extends ConsumerStatefulWidget {
 }
 
 class _StockCountEntryScreenState extends ConsumerState<StockCountEntryScreen>
-    with ScreenPermissionMixin<StockCountEntryScreen>, ScreenHeaderMixin<StockCountEntryScreen> {
+    with ScreenPermissionMixin<StockCountEntryScreen>, ScreenHeaderMixin<StockCountEntryScreen>,
+        DeferredRowDisposal<StockCountEntryScreen> {
   @override String get screenName => RouteNames.stockCount;
 
   @override
@@ -129,10 +137,17 @@ class _StockCountEntryScreenState extends ConsumerState<StockCountEntryScreen>
     final statusColor = _status == 'SUBMITTED' ? AppColors.secondary : AppColors.positive;
     final showDesktopActions = !Responsive.isMobile(context);
     final canSaveNow = _status == 'DRAFT' && (_isNew ? canAdd : canEdit) && _hasStarted;
-    final canSubmitNow = _status == 'DRAFT' && canApprove && _hasStarted;
+    // Submit goes to the server; a count kept offline is saved and sent later.
+    final canSubmitNow = _status == 'DRAFT' && canApprove && _hasStarted &&
+        !(ref.read(sessionProvider)?.offlineMode ?? false);
     return ScreenHeaderInfo(
-      title: _countNo != null ? 'Stock Count · $_countNo' : 'New Stock Count',
-      subtitle: locked ? null : (_countNo != null ? 'Draft' : 'Unsaved draft'),
+      title: showDesktopActions
+          ? (_countNo != null ? 'Stock Count · $_countNo' : 'New Stock Count')
+          : (_countNo ?? 'New stock count'),
+      subtitle: !showDesktopActions && !_isNew
+          ? (_status == 'DRAFT' ? 'Stock count · Draft' : 'Stock count')
+          : locked ? null : (_countNo != null ? 'Draft' : 'Unsaved draft'),
+      mobileBackgroundColor: pine,
       badgeText: locked ? _status : null,
       badgeColor: locked ? statusColor : null,
       trailingBadge: _countNo != null ? PendingSyncBadge(documentType: 'STOCK_COUNT', documentId: _countNo!) : null,
@@ -150,8 +165,13 @@ class _StockCountEntryScreenState extends ConsumerState<StockCountEntryScreen>
                   loading: _submitting, onPressed: _submitting ? null : _submitCount,
                 ),
             ]
-          : (_countNo != null ? [_buildPrintButton()] : const []),
+          : const [],
     );
+  }
+
+  @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
   }
 
   StockCountRepository get _ds => ref.read(stockCountRepositoryProvider);
@@ -193,6 +213,15 @@ class _StockCountEntryScreenState extends ConsumerState<StockCountEntryScreen>
   bool get _isNew => _countNo == null;
   bool get _hasStarted => _lines.isNotEmpty;
 
+  bool _selecting = false;
+  bool _alertOpen = false;
+  bool _dirty = false;
+  String _phoneFilter = 'ALL'; // ALL | TODO | DONE
+  _WorksheetRow? _focusRow;    // the product the counter just scanned or picked
+  void _updatePhone(VoidCallback update) => setState(update);
+  bool get _busy => _saving || _submitting || _starting || _selecting;
+  bool get _editable => _status == 'DRAFT' && (_isNew ? canAdd : canEdit);
+
   static const double _kEstimatedRowHeight = 64;
 
   @override
@@ -209,26 +238,35 @@ class _StockCountEntryScreenState extends ConsumerState<StockCountEntryScreen>
     _searchCtrl.dispose();
     _scrollController.dispose();
     for (final l in _lines) { l.dispose(); }
+    disposeDeferredRows();
     super.dispose();
   }
 
   Future<void> _init() async {
     final session = ref.read(sessionProvider)!;
+    // Re-running after Submit must reload a count created in this session.
+    final existing = widget.editCountNo ?? _countNo;
+    final existingDate = widget.editCountDate ?? (_countNo != null ? _fmtDate(_countDate) : null);
     setState(() { _loading = true; _error = null; });
     try {
-      _locationId = session.locationId;
+      if (existing == null) _locationId = session.locationId;
       _locations  = onlyAccessibleLocations(
           await _ds.getLocations(clientId: session.clientId, companyId: session.companyId),
           await ref.read(accessibleLocationsProvider.future));
       _categories = await ref.read(itemCategoriesRepositoryProvider).getCategories(clientId: session.clientId, companyId: session.companyId);
       _categoryPaths = _buildCategoryPaths(_categories);
       _users = await _ds.getUsers(clientId: session.clientId, companyId: session.companyId);
+      if (!mounted) return;
 
-      if (widget.editCountNo != null) {
+      if (existing != null) {
         final header = await _ds.getHeader(
           clientId: session.clientId, companyId: session.companyId,
-          countNo: widget.editCountNo!, countDate: widget.editCountDate,
+          countNo: existing, countDate: existingDate,
         );
+        if (!mounted) return;
+        if (header == null && Responsive.isMobile(context)) {
+          throw StateError('This stock count could not be found.');
+        }
         if (header != null) {
           _countNo      = header['count_no'] as String;
           _countDate    = DateTime.parse(header['count_date'] as String);
@@ -245,8 +283,10 @@ class _StockCountEntryScreenState extends ConsumerState<StockCountEntryScreen>
             clientId: session.clientId, companyId: session.companyId,
             countNo: _countNo!, countDate: _fmtDate(_countDate),
           );
-          for (final l in _lines) { l.dispose(); }
+          if (!mounted) return;
+          for (final l in _lines) { deferRowDisposal(l); }
           _lines.clear();
+          _focusRow = null;
           for (final sl in savedLines) {
             final product = sl['product'] as Map<String, dynamic>?;
             final uom     = sl['uom'] as Map<String, dynamic>?;
@@ -260,7 +300,7 @@ class _StockCountEntryScreenState extends ConsumerState<StockCountEntryScreen>
               uomConversionFactor: (sl['uom_conversion_factor'] as num? ?? 1).toDouble(),
               catalogBarcode: product?['barcode'] as String?,
               catalogPartNumber: product?['part_number'] as String?,
-              scannedCode: sl['barcode'] as String?,
+              scannedCode: (sl['barcode'] as String?)?.isEmpty == true ? null : sl['barcode'] as String?,
             )..isCounted = sl['is_counted'] as bool? ?? false;
             row.qtyPackCtrl.text  = ((sl['counted_qty_pack'] as num?) ?? 0).toString();
             row.qtyLooseCtrl.text = ((sl['counted_qty_loose'] as num?) ?? 0).toString();
@@ -273,9 +313,10 @@ class _StockCountEntryScreenState extends ConsumerState<StockCountEntryScreen>
         }
       }
 
-      if (mounted) setState(() => _loading = false);
-    } catch (e) {
-      if (mounted) setState(() { _loading = false; _error = 'Could not load: $e'; });
+      if (mounted) setState(() { _loading = false; _dirty = false; });
+    } catch (e, st) {
+      AppLogger.error('StockCountLoad', e, st);
+      if (mounted) setState(() { _loading = false; _error = ErrorPresenter.format(e, action: 'load this stock count'); });
     }
   }
 
@@ -296,14 +337,16 @@ class _StockCountEntryScreenState extends ConsumerState<StockCountEntryScreen>
           r.qtyLooseCtrl.text = ((b['qty_loose'] as num?) ?? 0).toString();
           return r;
         }).toList();
-        if (mounted) setState(() => row.batches.addAll(rows));
+        if (!mounted || !_lines.contains(row)) { for (final b in rows) { b.dispose(); } return; }
+        setState(() => row.batches.addAll(rows));
       } else if (row.isSerialTracked) {
         final saved = await _ds.getLineSerials(
           clientId: session.clientId, companyId: session.companyId,
           countNo: _countNo!, countDate: _fmtDate(_countDate), lineSerial: lineSerial,
         );
         final rows = saved.map((s) => _NewSerialEntry()..serialCtrl.text = s['serial_no'] as String? ?? '').toList();
-        if (mounted) setState(() => row.serials.addAll(rows));
+        if (!mounted || !_lines.contains(row)) { for (final s in rows) { s.dispose(); } return; }
+        setState(() => row.serials.addAll(rows));
       }
     } catch (e, st) {
       AppLogger.error('StockCountLoadSavedBatchSerial', e, st);
@@ -324,6 +367,7 @@ class _StockCountEntryScreenState extends ConsumerState<StockCountEntryScreen>
   }
 
   Future<void> _startCount() async {
+    if (_busy || !_editable || _hasStarted) return;
     if (_locationId == null) { _showSnack('Select a Store/Location.', color: AppColors.negative); return; }
     final session = ref.read(sessionProvider)!;
     setState(() => _starting = true);
@@ -336,7 +380,8 @@ class _StockCountEntryScreenState extends ConsumerState<StockCountEntryScreen>
         if (mounted) { _showSnack('No products match this filter.', color: AppColors.negative); setState(() => _starting = false); }
         return;
       }
-      for (final l in _lines) { l.dispose(); }
+      if (!mounted) return;
+      for (final l in _lines) { deferRowDisposal(l); }
       _lines.clear();
       for (final p in products) {
         final uom = p['uom'] as Map<String, dynamic>?;
@@ -346,18 +391,18 @@ class _StockCountEntryScreenState extends ConsumerState<StockCountEntryScreen>
           productName: p['product_name'] as String? ?? '',
           trackingType: p['tracking_type'] as String? ?? 'NONE',
           uomId: p['base_uom_id'] as String?,
-          uomLabel: uom?['description'] as String?,
+          // fn_stock_count_eligible_products returns the unit as uom_label.
+          uomLabel: (p['uom_label'] ?? uom?['description']) as String?,
           catalogBarcode: p['barcode'] as String?,
           catalogPartNumber: p['part_number'] as String?,
         ));
       }
+      // _saveDraft refuses while busy, so _starting drops first.
+      setState(() => _starting = false);
       final saved = await _saveDraft(showSnack: false);
       if (mounted) {
-        setState(() => _starting = false);
         if (saved) _showSnack('Count started with ${_lines.length} product(s) in scope.', color: AppColors.positive);
       }
-    } on DioException catch (e) {
-      if (mounted) { setState(() => _starting = false); _showSnack(e.response?.data?['message'] ?? _serverError(e), color: AppColors.negative); }
     } catch (e, st) {
       AppLogger.error('StockCountStart', e, st);
       if (mounted) { setState(() => _starting = false); _showSnack(ErrorPresenter.format(e, action: 'start this count'), color: AppColors.negative); }
@@ -365,16 +410,24 @@ class _StockCountEntryScreenState extends ConsumerState<StockCountEntryScreen>
   }
 
   void _addNewBatch(_WorksheetRow row) => setState(() { row.batches.add(_NewBatchEntry()); row.isCounted = true; });
-  void _removeNewBatch(_WorksheetRow row, _NewBatchEntry b) => setState(() { row.batches.remove(b); b.dispose(); });
+  void _removeNewBatch(_WorksheetRow row, _NewBatchEntry b) {
+    setState(() => row.batches.remove(b));
+    deferRowDisposal(b);
+  }
   void _addNewSerial(_WorksheetRow row) => setState(() { row.serials.add(_NewSerialEntry()); row.isCounted = true; });
-  void _removeNewSerial(_WorksheetRow row, _NewSerialEntry s) => setState(() { row.serials.remove(s); s.dispose(); });
+  void _removeNewSerial(_WorksheetRow row, _NewSerialEntry s) {
+    setState(() => row.serials.remove(s));
+    deferRowDisposal(s);
+  }
 
   void _markCountedNoneFound(_WorksheetRow row) => setState(() {
     row.isCounted = true;
-    for (final b in row.batches) { b.dispose(); }
-    for (final s in row.serials) { s.dispose(); }
+    row.batches.forEach(deferRowDisposal);
+    row.serials.forEach(deferRowDisposal);
     row.batches.clear();
     row.serials.clear();
+    row.qtyPackCtrl.text = '0';
+    row.qtyLooseCtrl.text = '0';
   });
 
   // ── Scan-to-jump — local lookup only, never a remote call. The worksheet
@@ -411,8 +464,11 @@ class _StockCountEntryScreenState extends ConsumerState<StockCountEntryScreen>
   }
 
   Future<bool> _saveDraft({bool showSnack = true}) async {
+    if (_busy || !_editable) return false;
     if (_locationId == null) { _showSnack('Select a Store/Location.', color: AppColors.negative); return false; }
     if (_lines.isEmpty) { _showSnack('Start a count first.', color: AppColors.negative); return false; }
+    final problem = _lotError();
+    if (problem != null) { _showSnack(problem, color: AppColors.negative); return false; }
 
     setState(() { _saving = true; _actionError = null; });
     final session = ref.read(sessionProvider)!;
@@ -461,44 +517,69 @@ class _StockCountEntryScreenState extends ConsumerState<StockCountEntryScreen>
         'barcode':                e.value.scannedCode ?? '',
       }).toList();
 
+      final repository = _ds;
       if (session.offlineMode) {
-        final localId = generateLocalId();
-        await ref.read(syncEngineProvider).enqueue(
+        // queueDraft re-uses the pending entry when a LOCAL draft is saved
+        // again, instead of queueing a second copy of the whole worksheet.
+        final localId = await ref.read(syncEngineProvider).queueDraft(
           documentType: 'STOCK_COUNT',
-          documentId:   localId,
+          numberField:  'count_no',
           endpoint:     '/rpc/fn_save_stock_count',
           payload:      {'p_header': header, 'p_lines': lines, 'p_batches': batches, 'p_serials': serials, 'p_user_id': session.userId},
+          cache: (id) => repository.cacheStockCountLocally(effectiveCountNo: id, header: header, lines: lines, batches: batches, serials: serials),
         );
-        await _ds.cacheStockCountLocally(effectiveCountNo: localId, header: header, lines: lines, batches: batches, serials: serials);
         if (mounted) {
-          setState(() { _countNo = localId; _saving = false; });
+          setState(() { _countNo = localId; _saving = false; _dirty = false; });
           if (showSnack) _showSnack('Saved offline — will sync when online.', color: AppColors.secondary);
           return true;
         }
       } else {
-        final countNo = await _ds.save(header: header, lines: lines, batches: batches, serials: serials, userId: session.userId);
-        unawaited(_ds.cacheStockCountLocally(effectiveCountNo: countNo, header: header, lines: lines, batches: batches, serials: serials));
+        final countNo = await repository.save(header: header, lines: lines, batches: batches, serials: serials, userId: session.userId);
+        unawaited(repository.cacheStockCountLocally(effectiveCountNo: countNo, header: header, lines: lines, batches: batches, serials: serials));
         if (mounted) {
-          setState(() { _countNo = countNo; _saving = false; });
+          setState(() { _countNo = countNo; _saving = false; _dirty = false; });
           if (showSnack) _showSnack('Stock Count $countNo saved.', color: AppColors.positive);
         }
       }
       return true;
-    } on DioException catch (e) {
-      setState(() { _saving = false; _actionError = e.response?.data?['message'] ?? _serverError(e); });
-      return false;
-    } catch (e) {
-      setState(() { _saving = false; _actionError = 'Unexpected error: $e'; });
+    } catch (e, st) {
+      AppLogger.error('StockCountSave', e, st);
+      if (mounted) setState(() { _saving = false; _actionError = ErrorPresenter.format(e, action: 'save this stock count'); });
       return false;
     }
   }
 
+  /// A found batch needs its number, and one serial can only be found once.
+  String? _lotError() {
+    for (final l in _lines.where((l) => l.isCounted)) {
+      final name = '[${l.productCode}] ${l.productName}';
+      if (l.isBatchTracked && l.batches.any((b) =>
+          b.batchNoCtrl.text.trim().isEmpty && b.qtyPack * l.uomConversionFactor + b.qtyLoose > 0)) {
+        return 'Enter a batch number for every batch of "$name".';
+      }
+      if (l.isSerialTracked) {
+        final typed = l.serials.map((s) => s.serialCtrl.text.trim()).where((s) => s.isNotEmpty).toList();
+        if (typed.toSet().length != typed.length) return 'Serial numbers for "$name" must be different.';
+      }
+    }
+    return null;
+  }
+
   Future<void> _submitCount() async {
+    final phone = Responsive.isMobile(context);
+    if (_busy) return;
+    if (ref.read(sessionProvider)?.offlineMode ?? false) {
+      _showSnack('Submit needs a connection. Save the count now and submit it when you are back online.', color: AppColors.negative);
+      return;
+    }
+    // On a phone the counter confirms first, then the count saves and submits.
+    if (phone && await _confirmSubmit() != true) return;
+    if (!mounted) return;
     final saved = await _saveDraft(showSnack: false);
     if (!saved || _countNo == null) return;
     if (!mounted) return;
 
-    final confirmed = await showDialog<bool>(
+    final confirmed = phone ? true : await showDialog<bool>(
       context: context,
       builder: (_) => AlertDialog(
         title: const Text('Submit Stock Count'),
@@ -524,19 +605,12 @@ class _StockCountEntryScreenState extends ConsumerState<StockCountEntryScreen>
         _showSnack('Stock Count $_countNo submitted.', color: AppColors.positive);
         await _init();
       }
-    } on DioException catch (e) {
-      setState(() { _actionError = e.response?.data?['message'] ?? _serverError(e); });
-    } catch (e) {
-      setState(() { _actionError = 'Unexpected error: $e'; });
+    } catch (e, st) {
+      AppLogger.error('StockCountSubmit', e, st);
+      if (mounted) setState(() { _actionError = ErrorPresenter.format(e, action: 'submit this stock count'); });
     } finally {
       if (mounted) setState(() => _submitting = false);
     }
-  }
-
-  String _serverError(DioException e) {
-    final data = e.response?.data;
-    if (data is Map && data['message'] is String) return data['message'] as String;
-    return e.message ?? e.toString();
   }
 
   String _locationLabel(String? id) {
@@ -550,8 +624,7 @@ class _StockCountEntryScreenState extends ConsumerState<StockCountEntryScreen>
   // already done on this screen.
   String? _resolveUserName(String? userId) {
     if (userId == null) return null;
-    final match = _users.firstWhere((u) => u['id'] == userId, orElse: () => const {});
-    return match['full_name'] as String?;
+    return _users.where((u) => u['id'] == userId).firstOrNull?['full_name'] as String?;
   }
 
   Map<String, dynamic> _buildPrintDocument(Map<String, dynamic> company) => {
@@ -603,8 +676,8 @@ class _StockCountEntryScreenState extends ConsumerState<StockCountEntryScreen>
       icon: _printing
           ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
           : const Icon(Icons.print_outlined),
-      color: AppColors.primary,
-      onPressed: _printing ? null : _printCount,
+      color: Responsive.isMobile(context) ? green : AppColors.primary,
+      onPressed: _printing || _busy ? null : _printCount,
     ),
   );
 
@@ -618,7 +691,21 @@ class _StockCountEntryScreenState extends ConsumerState<StockCountEntryScreen>
 
   void _showSnack(String msg, {Color? color}) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg), backgroundColor: color));
+    final phone = Responsive.isMobile(context);
+    if (color == AppColors.negative && phone) {
+      unawaited(_problem(msg));
+      return;
+    }
+    final messenger = ScaffoldMessenger.of(context);
+    if (phone) messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(SnackBar(
+      content: Text(msg),
+      backgroundColor: phone ? pine : color,
+      behavior: phone ? SnackBarBehavior.floating : null,
+      margin: phone ? const EdgeInsets.fromLTRB(
+        DocumentUi.edge, DocumentUi.sm, DocumentUi.edge, DocumentUi.reviewHeight,
+      ) : null,
+    ));
   }
 
   Future<void> _pickDate(DateTime? current, ValueChanged<DateTime> onPicked) async {
@@ -637,23 +724,22 @@ class _StockCountEntryScreenState extends ConsumerState<StockCountEntryScreen>
     final showScan     = showBarcode || showPartNo;
 
     final canSave     = _status == 'DRAFT' && (_isNew ? canAdd : canEdit);
-    final showSubmit  = _status == 'DRAFT' && canApprove && _hasStarted;
+    final showSubmit  = _status == 'DRAFT' && canApprove && _hasStarted && !isOffline;
     final locked      = _status != 'DRAFT';
 
     // Title/subtitle/status-badge/Print now live in the shared TopBar via
     // ScreenHeaderMixin — see CLAUDE.md's "Screen header" pattern. Save/
     // Submit stay here as a slim body row.
     refreshScreenHeader();
+    // AppShell already owns the mobile offline banner.
+    if (isMobile) {
+      return _CountPhone(page: this, save: canSave, submit: showSubmit, loose: showLooseQty, scan: showScan);
+    }
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (isOffline) const OfflineBanner(),
-        if (isMobile && ((canSave && _hasStarted) || showSubmit))
-          Padding(
-            padding: const EdgeInsets.fromLTRB(24, 16, 24, 8),
-            child: _buildActionButtons(canSave: canSave && _hasStarted, canSubmit: showSubmit),
-          ),
         Expanded(
           child: _loading
               ? const Center(child: CircularProgressIndicator())
@@ -681,19 +767,6 @@ class _StockCountEntryScreenState extends ConsumerState<StockCountEntryScreen>
       ],
     );
   }
-
-  Widget _buildActionButtons({required bool canSave, required bool canSubmit}) => Row(children: [
-    if (canSave) FilledButton(
-      onPressed: _saving ? null : () => _saveDraft(),
-      child: _saving ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)) : const Text('Save Draft'),
-    ),
-    if (canSave && canSubmit) const SizedBox(width: 12),
-    if (canSubmit) FilledButton(
-      onPressed: _submitting ? null : _submitCount,
-      style: FilledButton.styleFrom(backgroundColor: AppColors.secondary),
-      child: _submitting ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)) : const Text('Submit'),
-    ),
-  ]);
 
   Widget _errorBanner(String msg, {VoidCallback? onRetry}) => Container(
     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
@@ -841,12 +914,10 @@ class _StockCountEntryScreenState extends ConsumerState<StockCountEntryScreen>
             constraints: const BoxConstraints(maxHeight: 600),
             child: SingleChildScrollView(
               controller: _scrollController,
-              child: isMobile
-                  ? Column(children: lineWidgets)
-                  : SakalScrollableTable(
-                      header: _buildLinesHeader(showLooseQty),
-                      rows: lineWidgets,
-                    ),
+              child: SakalScrollableTable(
+                header: _buildLinesHeader(showLooseQty),
+                rows: lineWidgets,
+              ),
             ),
           ),
         ]),
@@ -910,25 +981,7 @@ class _StockCountEntryScreenState extends ConsumerState<StockCountEntryScreen>
     final body = isTracked ? _buildBatchSerialEditor(row, locked, showLooseQty) : null;
 
     final Widget content;
-    if (isMobile) {
-      content = SakalLineItemCard(
-        title: '[${row.productCode}] ${row.productName}',
-        subtitle: trackedSubtitle,
-        trailingHeaderAction: Icon(
-          row.isCounted ? Icons.check_circle : Icons.radio_button_unchecked,
-          size: 18,
-          color: row.isCounted ? Colors.white : Colors.white54,
-        ),
-        fields: isTracked
-            ? const []
-            : [
-                SizedBox(width: 90, child: unitField),
-                SizedBox(width: 120, child: qtyPackField),
-                if (showLooseQty) SizedBox(width: 120, child: qtyLooseField),
-              ],
-        body: body,
-      );
-    } else {
+    {
       // Desktop — a continuous row under _buildLinesHeader's dark bar, same
       // left-to-right column order/widths as that header so the two stay
       // pixel-aligned (see the "Line-items grid" mandatory pattern in
