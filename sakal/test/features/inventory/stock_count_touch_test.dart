@@ -429,4 +429,19 @@ void main() {
     expect(find.text('Find a product in this count'), findsOneWidget);
     expect(find.byTooltip('Scan barcode'), findsNothing);
   });
+
+  // Recheck 159ed77, finding A: an explicit "None found" stays counted.
+  testWidgets('None found survives adding and removing a serial row',
+      (t) async {
+    _phone(t);
+    await start(t);
+    await tapVisible(t, find.byKey(const ValueKey('count_none_p-phone')));
+    await tapVisible(t, find.byKey(const ValueKey('count_add_serial_p-phone')));
+    await tapVisible(t, find.byTooltip('Remove serial'));
+    await t.tap(find.byKey(const Key('save_count')));
+    await t.pumpAndSettle();
+    final phone = savedLines().firstWhere((l) => l['product_id'] == 'p-phone');
+    expect(phone['is_counted'], isTrue);
+    expect(phone['counted_base_qty'], 0.0);
+  });
 }

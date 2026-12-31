@@ -475,7 +475,10 @@ class _IssueAllocation extends StatelessWidget {
               if (b.expiryDate != null) 'Expires ${b.expiryDate}',
             ].join(' · '),
             bold: true),
-        if (edit)
+        if (edit && !b.balanceKnown)
+          const DocumentText('Stock is checked when you are back online',
+              color: muted)
+        else if (edit)
           DocumentText(
               b.allocatedQty > b.availableBalance + 0.0001
                   ? 'Only ${page._units(b.availableBalance)} in stock'

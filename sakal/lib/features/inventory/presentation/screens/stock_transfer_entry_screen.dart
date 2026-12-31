@@ -728,11 +728,7 @@ class _StockTransferEntryScreenState extends ConsumerState<StockTransferEntryScr
       final err = _batchSerialError(l);
       if (err != null) { _showSnack(err, color: AppColors.negative); return false; }
     }
-    final stockErr = BatchStock.overAllocated([
-      for (final l in _lines.where((l) => l.isBatchTracked))
-        for (final b in l.batchCandidates)
-          (l.productId ?? '', b.batchNo, 'batch ${b.batchNo} of "${l.productDisplay}"', b.allocatedQty, b.availableBalance),
-    ]);
+    final stockErr = _batchStockError();
     if (stockErr != null) { _showSnack(stockErr, color: AppColors.negative); return false; }
     for (final c in _charges) {
       if (c.glAccountId == null) { _showSnack('Charge "${c.chargeName}" has no GL account configured.', color: AppColors.negative); return false; }
@@ -828,6 +824,13 @@ class _StockTransferEntryScreenState extends ConsumerState<StockTransferEntryScr
     }
   }
 
+  /// A transfer cannot send more from a batch than it holds now.
+  String? _batchStockError() => BatchStock.overAllocated([
+        for (final l in _lines.where((l) => l.isBatchTracked))
+          for (final b in l.batchCandidates)
+            (l.productId ?? '', b.batchNo, 'batch ${b.batchNo} of "${l.productDisplay}"', b.allocatedQty, b.availableBalance),
+      ]);
+
   Future<void> _approveTransfer() async {
     if (_transferNo == null || !canApprove || _busy || _status != 'DRAFT' ||
         ref.read(sessionProvider)?.offlineMode != false) {
@@ -837,6 +840,11 @@ class _StockTransferEntryScreenState extends ConsumerState<StockTransferEntryScr
       _showSnack('Transfer date cannot be in the future.', color: AppColors.negative);
       return;
     }
+    // Approving a saved draft never passes through Save, so known problems
+    // are checked here before anything is confirmed.
+    final problem = _lines.map((l) => _qtyError(l) ?? _batchSerialError(l)).nonNulls.firstOrNull ??
+        _batchStockError();
+    if (problem != null) { _showSnack(problem, color: AppColors.negative); return; }
 
     final confirmation = Responsive.isMobile(context)
         ? _confirmApproval()

@@ -77,6 +77,9 @@ class _WorksheetRow implements DisposableRow {
   final String? catalogPartNumber; // product master's own part number — scan-MATCH key only, never saved as-is
 
   bool isCounted = false;
+  // Counted only because a batch/serial row was added — removing the last
+  // such row makes the product uncounted again, never a silent zero.
+  bool countedByRows = false;
   String? scannedCode; // the code the counter actually scanned to reach this row, if any — this is what gets saved for traceability
   final TextEditingController qtyPackCtrl  = TextEditingController(text: '0');
   final TextEditingController qtyLooseCtrl = TextEditingController(text: '0');
@@ -411,19 +414,35 @@ class _StockCountEntryScreenState extends ConsumerState<StockCountEntryScreen>
     }
   }
 
-  void _addNewBatch(_WorksheetRow row) => setState(() { row.batches.add(_NewBatchEntry()); row.isCounted = true; });
+  void _addNewBatch(_WorksheetRow row) => setState(() { row.batches.add(_NewBatchEntry()); _countByRows(row); });
   void _removeNewBatch(_WorksheetRow row, _NewBatchEntry b) {
-    setState(() => row.batches.remove(b));
+    setState(() { row.batches.remove(b); _uncountIfEmpty(row); });
     deferRowDisposal(b);
   }
-  void _addNewSerial(_WorksheetRow row) => setState(() { row.serials.add(_NewSerialEntry()); row.isCounted = true; });
+  void _addNewSerial(_WorksheetRow row) => setState(() { row.serials.add(_NewSerialEntry()); _countByRows(row); });
+
+  void _countByRows(_WorksheetRow row) {
+    if (row.isCounted) return;
+    row.isCounted = true;
+    row.countedByRows = true;
+  }
+
+  /// Back to "not counted" when the rows that made it counted are all gone.
+  /// An explicit None found or an earlier count stays counted.
+  void _uncountIfEmpty(_WorksheetRow row) {
+    if (row.countedByRows && row.batches.isEmpty && row.serials.isEmpty) {
+      row.isCounted = false;
+      row.countedByRows = false;
+    }
+  }
   void _removeNewSerial(_WorksheetRow row, _NewSerialEntry s) {
-    setState(() => row.serials.remove(s));
+    setState(() { row.serials.remove(s); _uncountIfEmpty(row); });
     deferRowDisposal(s);
   }
 
   void _markCountedNoneFound(_WorksheetRow row) => setState(() {
     row.isCounted = true;
+    row.countedByRows = false;
     row.batches.forEach(deferRowDisposal);
     row.serials.forEach(deferRowDisposal);
     row.batches.clear();

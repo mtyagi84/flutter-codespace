@@ -41,6 +41,8 @@ class _IssueBatchCandidate {
   final String? expiryDate;
   final String? manufacturingDate;
   num availableBalance;
+  // False when no balance was fetched (an offline draft) — not a known zero.
+  bool balanceKnown = true;
   final TextEditingController qtyCtrl = TextEditingController(text: '0');
 
   _IssueBatchCandidate({required this.batchNo, this.expiryDate, this.manufacturingDate, required this.availableBalance});
@@ -354,13 +356,15 @@ class _MaterialIssueEntryScreenState extends ConsumerState<MaterialIssueEntryScr
       if (draft && !session.offlineMode) {
         unawaited(_loadCandidates(row, savedBatches: batches, savedSerials: serials));
       } else {
-        _applySavedAllocation(row, batches, serials);
+        // Approved, or offline: no live balance, so none is assumed.
+        _applySavedAllocation(row, batches, serials, balanceKnown: false);
         row.candidatesLoaded = true;
       }
     }
   }
 
-  void _applySavedAllocation(_IssueLineRow row, List<Map<String, dynamic>> batches, List<Map<String, dynamic>> serials) {
+  void _applySavedAllocation(_IssueLineRow row, List<Map<String, dynamic>> batches, List<Map<String, dynamic>> serials,
+      {bool balanceKnown = true}) {
     for (final b in batches) {
       final no = b['batch_no'] as String;
       var candidate = row.batchCandidates.where((c) => c.batchNo == no).firstOrNull;
@@ -369,7 +373,7 @@ class _MaterialIssueEntryScreenState extends ConsumerState<MaterialIssueEntryScr
         candidate = _IssueBatchCandidate(
           batchNo: no, expiryDate: b['expiry_date'] as String?,
           manufacturingDate: b['manufacturing_date'] as String?, availableBalance: 0,
-        );
+        )..balanceKnown = balanceKnown;
         row.batchCandidates.add(candidate);
       }
       final qty = (b['base_qty'] as num? ?? 0).toDouble();
@@ -544,10 +548,19 @@ class _MaterialIssueEntryScreenState extends ConsumerState<MaterialIssueEntryScr
     return null;
   }
 
+  String? _approvalProblem() {
+    for (final l in _lines) {
+      final problem = _qtyError(l) ?? _batchSerialError(l);
+      if (problem != null) return problem;
+    }
+    return _batchStockError();
+  }
+
   String? _batchStockError() => BatchStock.overAllocated([
         for (final l in _lines.where((l) => l.isBatchTracked && l.baseQty > 0))
           for (final b in l.batchCandidates)
-            (l.productId, b.batchNo, 'batch ${b.batchNo} of "${l.productDisplay}"', b.allocatedQty, b.availableBalance),
+            (l.productId, b.batchNo, 'batch ${b.batchNo} of "${l.productDisplay}"', b.allocatedQty,
+                b.balanceKnown ? b.availableBalance : null),
       ]);
 
   String? _qtyError(_IssueLineRow row) {
@@ -696,6 +709,11 @@ class _MaterialIssueEntryScreenState extends ConsumerState<MaterialIssueEntryScr
       _showSnack('Issue date cannot be in the future.', color: AppColors.negative);
       return;
     }
+    // Approving a saved draft never passes through Save, so the known
+    // problems are checked here too, before anything is confirmed. The
+    // server still checks live stock for changes made by someone else.
+    final problem = _approvalProblem();
+    if (problem != null) { _showSnack(problem, color: AppColors.negative); return; }
 
     // Plain if/else: the dialog's context is never used after an await.
     final bool? confirmed;

@@ -609,11 +609,7 @@ class _StockAdjustmentEntryScreenState extends ConsumerState<StockAdjustmentEntr
       final err = _batchSerialError(l);
       if (err != null) { _showSnack(err, color: AppColors.negative); return false; }
     }
-    final stockErr = BatchStock.overAllocated([
-      for (final l in adjustableLines.where((l) => l.isBatchTracked && !l.isIncrease))
-        for (final b in l.batchCandidates)
-          (l.productId!, b.batchNo, 'batch ${b.batchNo} of "${l.productDisplay}"', b.allocatedQty, b.availableBalance),
-    ]);
+    final stockErr = _batchStockError(adjustableLines);
     if (stockErr != null) { _showSnack(stockErr, color: AppColors.negative); return false; }
 
     setState(() { _saving = true; _actionError = null; });
@@ -725,6 +721,13 @@ class _StockAdjustmentEntryScreenState extends ConsumerState<StockAdjustmentEntr
   String _productName(String display) =>
       display.contains('] ') ? display.substring(display.indexOf('] ') + 2) : display;
 
+  /// A decrease cannot take more from a batch than it holds now.
+  String? _batchStockError(List<_AdjLineRow> lines) => BatchStock.overAllocated([
+        for (final l in lines.where((l) => l.isBatchTracked && !l.isIncrease))
+          for (final b in l.batchCandidates)
+            (l.productId!, b.batchNo, 'batch ${b.batchNo} of "${l.productDisplay}"', b.allocatedQty, b.availableBalance),
+      ]);
+
   Future<void> _approveAdjustment() async {
     final phone = Responsive.isMobile(context);
     if (_busy) return;
@@ -741,6 +744,11 @@ class _StockAdjustmentEntryScreenState extends ConsumerState<StockAdjustmentEntr
       _showSnack('Adjustment date cannot be in the future.', color: AppColors.negative);
       return;
     }
+    // Approving a saved draft never passes through Save, so known problems
+    // are checked here before anything is confirmed.
+    final lines = _lines.where((l) => l.productId != null && l.baseQty > 0).toList();
+    final problem = lines.map(_batchSerialError).nonNulls.firstOrNull ?? _batchStockError(lines);
+    if (problem != null) { _showSnack(problem, color: AppColors.negative); return; }
 
     // Plain if/else: the dialog's context is never used after an await.
     final bool? confirmed;

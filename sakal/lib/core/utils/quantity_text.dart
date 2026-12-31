@@ -67,10 +67,13 @@ class PackSplit {
 /// documents), so allocations are added up per product and batch first.
 abstract final class BatchStock {
   /// [allocations] are (product id, batch no, label, allocated, available).
+  /// A null available means the balance is not known (offline, nothing
+  /// fetched): that is not a confirmed zero, so it is not checked here —
+  /// the server checks real stock at approval.
   static String? overAllocated(
-      Iterable<(String product, String batch, String label, double allocated, num available)> allocations) {
+      Iterable<(String product, String batch, String label, double allocated, num? available)> allocations) {
     final total = <String, double>{};
-    final have = <String, num>{};
+    final have = <String, num?>{};
     final names = <String, String>{};
     for (final (product, batch, label, allocated, available) in allocations) {
       if (allocated <= 0) continue;
@@ -80,8 +83,8 @@ abstract final class BatchStock {
       names[key] = label;
     }
     for (final e in total.entries) {
-      final inStock = have[e.key] ?? 0;
-      if (e.value > inStock + 0.0001) {
+      final inStock = have[e.key];
+      if (inStock != null && e.value > inStock + 0.0001) {
         return 'Only ${inStock.toStringAsFixed(2)} of ${names[e.key]} is in stock, '
             'but ${e.value.toStringAsFixed(2)} is allocated.';
       }
