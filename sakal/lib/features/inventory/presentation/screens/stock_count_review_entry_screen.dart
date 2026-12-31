@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/errors/error_presenter.dart';
@@ -15,6 +14,8 @@ import '../../../../core/theme/theme_presets.dart';
 import '../../../../core/utils/app_logger.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
+import '../../../../core/widgets/mobile_document_picker.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
 import '../../../../core/widgets/offline_banner.dart';
 import '../../../../core/widgets/sakal_field_card.dart';
 import '../../../../core/widgets/sakal_field_row.dart';
@@ -22,6 +23,8 @@ import '../../../../core/widgets/sakal_header_action_button.dart';
 import '../../../../core/widgets/sakal_table_header_bar.dart';
 import '../../domain/repositories/stock_count_review_repository.dart';
 import '../providers/stock_count_review_providers.dart';
+
+part 'stock_count_review_phone.dart';
 
 class StockCountReviewEntryScreen extends ConsumerStatefulWidget {
   final String? editReviewNo;
@@ -43,8 +46,13 @@ class _StockCountReviewEntryScreenState extends ConsumerState<StockCountReviewEn
     final canSaveNow = _status == 'DRAFT' && (_isNew ? canAdd : canEdit);
     final canPostNow = !isOffline && _status == 'DRAFT' && canApprove && !_isNew;
     return ScreenHeaderInfo(
-      title: _reviewNo != null ? 'Stock Count Review · $_reviewNo' : 'New Stock Count Review',
-      subtitle: _status == 'APPROVED' ? null : (_reviewNo != null ? 'Draft' : 'Unsaved draft'),
+      title: showDesktopActions
+          ? (_reviewNo != null ? 'Stock Count Review · $_reviewNo' : 'New Stock Count Review')
+          : (_reviewNo ?? 'New count review'),
+      subtitle: !showDesktopActions && !_isNew
+          ? (_status == 'DRAFT' ? 'Count review · Draft' : 'Count review')
+          : _status == 'APPROVED' ? null : (_reviewNo != null ? 'Draft' : 'Unsaved draft'),
+      mobileBackgroundColor: pine,
       badgeText: _status == 'APPROVED' ? 'APPROVED' : null,
       badgeColor: _status == 'APPROVED' ? AppColors.positive : null,
       actions: showDesktopActions
@@ -61,8 +69,13 @@ class _StockCountReviewEntryScreenState extends ConsumerState<StockCountReviewEn
                   loading: _approving, onPressed: _approving ? null : _approve,
                 ),
             ]
-          : (_reviewNo != null ? [_buildPrintButton()] : const []),
+          : const [],
     );
+  }
+
+  @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
   }
 
   StockCountReviewRepository get _ds => ref.read(stockCountReviewRepositoryProvider);
@@ -100,6 +113,14 @@ class _StockCountReviewEntryScreenState extends ConsumerState<StockCountReviewEn
 
   bool get _isNew => _reviewNo == null;
 
+  bool _alertOpen = false;
+  int _varianceVersion = 0;
+  void _updatePhone(VoidCallback update) => setState(update);
+  // Every change saves the review, so nothing may start while a save runs —
+  // two overlapping saves of a NEW review would create two reviews.
+  bool get _busy => _saving || _approving || _refreshingVariance;
+  bool get _editable => _status == 'DRAFT' && (_isNew ? canAdd : canEdit);
+
   @override
   void initState() {
     super.initState();
@@ -116,22 +137,30 @@ class _StockCountReviewEntryScreenState extends ConsumerState<StockCountReviewEn
 
   Future<void> _init() async {
     final session = ref.read(sessionProvider)!;
+    // Re-running after Approve must reload a review created in this session.
+    final existing = widget.editReviewNo ?? _reviewNo;
+    final existingDate = widget.editReviewDate ?? (_reviewNo != null ? _fmtDate(_reviewDate) : null);
     setState(() { _loading = true; _error = null; });
     try {
-      _locationId = session.locationId;
+      if (existing == null) _locationId = session.locationId;
       _locations  = onlyAccessibleLocations(
           await _ds.getLocations(clientId: session.clientId, companyId: session.companyId),
           await ref.read(accessibleLocationsProvider.future));
       _reasons    = await _ds.getReasons(clientId: session.clientId, companyId: session.companyId);
       _users      = await _ds.getUsers(clientId: session.clientId, companyId: session.companyId);
       final defaultReason = _reasons.where((r) => (r['description'] as String?) == 'Physical Count Variance').toList();
-      _reasonId = defaultReason.isNotEmpty ? defaultReason.first['id'] as String : null;
+      if (existing == null) _reasonId = defaultReason.isNotEmpty ? defaultReason.first['id'] as String : null;
+      if (!mounted) return;
 
-      if (widget.editReviewNo != null) {
+      if (existing != null) {
         final header = await _ds.getHeader(
           clientId: session.clientId, companyId: session.companyId,
-          reviewNo: widget.editReviewNo!, reviewDate: widget.editReviewDate,
+          reviewNo: existing, reviewDate: existingDate,
         );
+        if (!mounted) return;
+        if (header == null && Responsive.isMobile(context)) {
+          throw StateError('This stock count review could not be found.');
+        }
         if (header != null) {
           _reviewNo    = header['review_no'] as String;
           _reviewDate  = DateTime.parse(header['review_date'] as String);
@@ -148,6 +177,7 @@ class _StockCountReviewEntryScreenState extends ConsumerState<StockCountReviewEn
             clientId: session.clientId, companyId: session.companyId,
             reviewNo: _reviewNo!, reviewDate: _fmtDate(_reviewDate),
           );
+          _selectedCountKeys.clear();
           for (final s in sources) {
             _selectedCountKeys.add('${s['source_count_no']}|${s['source_count_date']}');
           }
@@ -158,8 +188,9 @@ class _StockCountReviewEntryScreenState extends ConsumerState<StockCountReviewEn
       if (_reviewNo != null) await _refreshVariance();
 
       if (mounted) setState(() => _loading = false);
-    } catch (e) {
-      if (mounted) setState(() { _loading = false; _error = 'Could not load: $e'; });
+    } catch (e, st) {
+      AppLogger.error('StockCountReviewLoad', e, st);
+      if (mounted) setState(() { _loading = false; _error = ErrorPresenter.format(e, action: 'load this stock count review'); });
     }
   }
 
@@ -178,6 +209,7 @@ class _StockCountReviewEntryScreenState extends ConsumerState<StockCountReviewEn
   }
 
   Future<void> _toggleCount(Map<String, dynamic> count, bool checked) async {
+    if (_busy || !_editable) return;
     final key = _countKey(count);
     setState(() => checked ? _selectedCountKeys.add(key) : _selectedCountKeys.remove(key));
     if (checked) unawaited(_loadCountLines(count));
@@ -202,6 +234,7 @@ class _StockCountReviewEntryScreenState extends ConsumerState<StockCountReviewEn
   }
 
   Future<bool> _saveDraft({bool showSnack = true}) async {
+    if (_saving || _approving || !_editable) return false;
     if (_locationId == null) { _showSnack('Select a Store/Location.', color: AppColors.negative); return false; }
     if (_selectedCountKeys.isEmpty) { _showSnack('Select at least one submitted Stock Count.', color: AppColors.negative); return false; }
 
@@ -229,11 +262,9 @@ class _StockCountReviewEntryScreenState extends ConsumerState<StockCountReviewEn
         if (showSnack) _showSnack('Stock Count Review $reviewNo saved.', color: AppColors.positive);
       }
       return true;
-    } on DioException catch (e) {
-      setState(() { _saving = false; _actionError = e.response?.data?['message'] ?? _serverError(e); });
-      return false;
-    } catch (e) {
-      setState(() { _saving = false; _actionError = 'Unexpected error: $e'; });
+    } catch (e, st) {
+      AppLogger.error('StockCountReviewSave', e, st);
+      if (mounted) setState(() { _saving = false; _actionError = ErrorPresenter.format(e, action: 'save this stock count review'); });
       return false;
     }
   }
@@ -241,20 +272,23 @@ class _StockCountReviewEntryScreenState extends ConsumerState<StockCountReviewEn
   Future<void> _refreshVariance() async {
     if (_reviewNo == null) return;
     final session = ref.read(sessionProvider)!;
+    final version = ++_varianceVersion;
     setState(() => _refreshingVariance = true);
     try {
       final variance = await _ds.computeVariance(
         clientId: session.clientId, companyId: session.companyId,
         reviewNo: _reviewNo!, reviewDate: _fmtDate(_reviewDate),
       );
-      if (mounted) setState(() { _variance = variance; _refreshingVariance = false; });
+      // An older answer must not replace the newest one.
+      if (mounted && version == _varianceVersion) setState(() { _variance = variance; _refreshingVariance = false; });
     } catch (e, st) {
       AppLogger.error('StockCountReviewComputeVariance', e, st);
-      if (mounted) { setState(() => _refreshingVariance = false); _showSnack(ErrorPresenter.format(e, action: 'compute variance'), color: AppColors.negative); }
+      if (mounted && version == _varianceVersion) { setState(() => _refreshingVariance = false); _showSnack(ErrorPresenter.format(e, action: 'compute variance'), color: AppColors.negative); }
     }
   }
 
   Future<void> _onAsOfDateChanged(DateTime d) async {
+    if (_busy || !_editable) return;
     setState(() => _asOfDate = d);
     if (_selectedCountKeys.isEmpty) return;
     final saved = await _saveDraft(showSnack: false);
@@ -266,10 +300,12 @@ class _StockCountReviewEntryScreenState extends ConsumerState<StockCountReviewEn
   List<Map<String, dynamic>> get _matchedRows => _variance.where((r) => r['is_unknown_serial'] != true && r['adjust_flag'] == null).toList();
 
   Future<void> _approve() async {
+    if (_busy) return;
+    if (ref.read(sessionProvider)?.offlineMode ?? false) return;
     if (_reasonId == null) { _showSnack('Select a Reason.', color: AppColors.negative); return; }
     if (_postableRows.isEmpty) { _showSnack('No variance to post.', color: AppColors.negative); return; }
 
-    final confirmed = await showDialog<bool>(
+    final confirmed = Responsive.isMobile(context) ? await _confirmApproval() : await showDialog<bool>(
       context: context,
       builder: (_) => AlertDialog(
         title: const Text('Approve Stock Count Review'),
@@ -286,7 +322,10 @@ class _StockCountReviewEntryScreenState extends ConsumerState<StockCountReviewEn
         ],
       ),
     );
-    if (confirmed != true) return;
+    if (confirmed != true || !mounted || _busy) return;
+    // Approval posts with the SAVED reason, remarks and as-of date, so the
+    // screen's current values are saved first.
+    if (!await _saveDraft(showSnack: false) || !mounted) return;
 
     final session = ref.read(sessionProvider)!;
     setState(() { _approving = true; _actionError = null; });
@@ -300,19 +339,12 @@ class _StockCountReviewEntryScreenState extends ConsumerState<StockCountReviewEn
         _showSnack('Stock Count Review $_reviewNo approved — Stock Adjustment $adjNo posted.', color: AppColors.positive);
         await _init();
       }
-    } on DioException catch (e) {
-      setState(() { _actionError = e.response?.data?['message'] ?? _serverError(e); });
-    } catch (e) {
-      setState(() { _actionError = 'Unexpected error: $e'; });
+    } catch (e, st) {
+      AppLogger.error('StockCountReviewApprove', e, st);
+      if (mounted) setState(() { _actionError = ErrorPresenter.format(e, action: 'approve this stock count review'); });
     } finally {
       if (mounted) setState(() => _approving = false);
     }
-  }
-
-  String _serverError(DioException e) {
-    final data = e.response?.data;
-    if (data is Map && data['message'] is String) return data['message'] as String;
-    return e.message ?? e.toString();
   }
 
   String _locationLabel(String? id) {
@@ -326,8 +358,7 @@ class _StockCountReviewEntryScreenState extends ConsumerState<StockCountReviewEn
   // already done on this screen.
   String? _resolveUserName(String? userId) {
     if (userId == null) return null;
-    final match = _users.firstWhere((u) => u['id'] == userId, orElse: () => const {});
-    return match['full_name'] as String?;
+    return _users.where((u) => u['id'] == userId).firstOrNull?['full_name'] as String?;
   }
 
   Map<String, dynamic> _buildPrintDocument(Map<String, dynamic> company) => {
@@ -385,8 +416,8 @@ class _StockCountReviewEntryScreenState extends ConsumerState<StockCountReviewEn
       icon: _printing
           ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
           : const Icon(Icons.print_outlined),
-      color: AppColors.primary,
-      onPressed: _printing ? null : _printReview,
+      color: Responsive.isMobile(context) ? green : AppColors.primary,
+      onPressed: _printing || _busy ? null : _printReview,
     ),
   );
 
@@ -400,7 +431,21 @@ class _StockCountReviewEntryScreenState extends ConsumerState<StockCountReviewEn
 
   void _showSnack(String msg, {Color? color}) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg), backgroundColor: color));
+    final phone = Responsive.isMobile(context);
+    if (color == AppColors.negative && phone) {
+      unawaited(_problem(msg));
+      return;
+    }
+    final messenger = ScaffoldMessenger.of(context);
+    if (phone) messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(SnackBar(
+      content: Text(msg),
+      backgroundColor: phone ? pine : color,
+      behavior: phone ? SnackBarBehavior.floating : null,
+      margin: phone ? const EdgeInsets.fromLTRB(
+        DocumentUi.edge, DocumentUi.sm, DocumentUi.edge, DocumentUi.reviewHeight,
+      ) : null,
+    ));
   }
 
   Future<void> _pickDate(DateTime? current, ValueChanged<DateTime> onPicked) async {
@@ -422,19 +467,15 @@ class _StockCountReviewEntryScreenState extends ConsumerState<StockCountReviewEn
     // ScreenHeaderMixin (see CLAUDE.md's "Screen header" pattern) — only the
     // multi-button Save/Approve row stays here as body content.
     refreshScreenHeader();
+    // AppShell already owns the mobile offline banner.
+    if (isMobile) {
+      return _ReviewPhone(page: this, save: canSave && !isOffline, approve: canPost, offline: isOffline);
+    }
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (isOffline) const OfflineBanner(),
-        if (isMobile && (canSave || canPost))
-          Padding(
-            padding: const EdgeInsets.fromLTRB(24, 20, 24, 4),
-            child: Align(
-              alignment: Alignment.centerRight,
-              child: _buildActionButtons(canSave: canSave, canApprove: canPost),
-            ),
-          ),
         const Divider(height: 20),
         Expanded(
           child: _loading
@@ -456,19 +497,6 @@ class _StockCountReviewEntryScreenState extends ConsumerState<StockCountReviewEn
       ],
     );
   }
-
-  Widget _buildActionButtons({required bool canSave, required bool canApprove}) => Row(mainAxisSize: MainAxisSize.min, children: [
-    if (canSave) FilledButton(
-      onPressed: _saving ? null : () => _saveDraft(),
-      child: _saving ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)) : const Text('Save Draft'),
-    ),
-    if (canSave && canApprove) const SizedBox(width: 12),
-    if (canApprove) FilledButton(
-      onPressed: _approving ? null : _approve,
-      style: FilledButton.styleFrom(backgroundColor: AppColors.secondary),
-      child: _approving ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)) : const Text('Approve'),
-    ),
-  ]);
 
   Widget _errorBanner(String msg, {VoidCallback? onRetry}) => Container(
     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
@@ -566,7 +594,7 @@ class _StockCountReviewEntryScreenState extends ConsumerState<StockCountReviewEn
             ..._availableCounts.map((c) => CheckboxListTile(
               dense: true, contentPadding: EdgeInsets.zero, controlAffinity: ListTileControlAffinity.leading,
               value: _selectedCountKeys.contains(_countKey(c)),
-              onChanged: locked ? null : (v) => _toggleCount(c, v ?? false),
+              onChanged: locked || _busy ? null : (v) => _toggleCount(c, v ?? false),
               title: Text(c['count_no'] as String, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
               subtitle: Text('${c['count_date']}${(c['remarks'] as String?)?.isNotEmpty == true ? ' · ${c['remarks']}' : ''}',
                   style: const TextStyle(fontSize: 11, color: AppColors.textSecondary)),

@@ -8,11 +8,15 @@ import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/theme_presets.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
+import '../../../../core/widgets/mobile_document_list.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
 import '../../../../core/widgets/offline_banner.dart';
 import '../../../../core/widgets/sakal_adaptive_list.dart';
 import '../../../../core/widgets/sakal_field_card.dart';
 import '../../data/models/stock_count_review_model.dart';
 import '../providers/stock_count_review_providers.dart';
+
+part 'stock_count_review_list_phone.dart';
 
 class StockCountReviewListScreen extends ConsumerStatefulWidget {
   const StockCountReviewListScreen({super.key});
@@ -27,8 +31,10 @@ class _StockCountReviewListScreenState extends ConsumerState<StockCountReviewLis
 
   @override
   ScreenHeaderInfo buildScreenHeader() => ScreenHeaderInfo(
-        title: 'Stock Count Review',
-        actions: canAdd
+        title: Responsive.isMobile(context) ? 'Count reviews' : 'Stock Count Review',
+        subtitle: Responsive.isMobile(context) ? ref.read(sessionProvider)?.companyName : null,
+        mobileBackgroundColor: pine,
+        actions: canAdd && !Responsive.isMobile(context)
             ? [
                 Padding(
                   padding: const EdgeInsets.only(right: 8),
@@ -64,16 +70,24 @@ class _StockCountReviewListScreenState extends ConsumerState<StockCountReviewLis
     super.dispose();
   }
 
+  int _loadVersion = 0;
+
+  @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
+  }
+
   Future<void> _load() async {
+    final version = ++_loadVersion;
     final session = ref.read(sessionProvider)!;
     setState(() { _loading = true; _error = null; });
     try {
       final rows = await ref.read(stockCountReviewRepositoryProvider).listReviews(
         clientId: session.clientId, companyId: session.companyId, status: _filterStatus,
       );
-      if (mounted) setState(() { _rows = rows; _loading = false; });
+      if (mounted && version == _loadVersion) setState(() { _rows = rows; _loading = false; });
     } catch (e) {
-      if (mounted) setState(() { _loading = false; _error = 'Could not load stock count reviews: $e'; });
+      if (mounted && version == _loadVersion) setState(() { _loading = false; _error = 'Could not load stock count reviews: $e'; });
     }
   }
 
@@ -105,6 +119,15 @@ class _StockCountReviewListScreenState extends ConsumerState<StockCountReviewLis
     final isOffline = session?.offlineMode ?? false;
     final rows = _filtered;
     final isMobile = Responsive.isMobile(context);
+
+    if (isMobile) {
+      refreshScreenHeader();
+      final visible = _searchText.isEmpty ? _rows : _rows.where((r) =>
+        [r.reviewNo, r.locationName, r.postedAdjustmentNo ?? '']
+            .any((s) => s.toLowerCase().contains(_searchText))).toList();
+      // AppShell already owns the mobile offline banner.
+      return _ReviewList(page: this, rows: visible);
+    }
 
     final statusField = SakalFieldCard(
       label: 'Status', editable: true,
