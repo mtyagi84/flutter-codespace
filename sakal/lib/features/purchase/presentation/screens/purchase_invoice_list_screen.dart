@@ -1,18 +1,25 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import '../../../../core/errors/error_presenter.dart';
 import '../../../../core/layout/screen_header.dart';
 import '../../../../core/providers/session_provider.dart';
 import '../../../../core/router/route_names.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/theme_presets.dart';
+import '../../../../core/utils/app_number_format.dart';
+import '../../../../core/utils/app_logger.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
+import '../../../../core/widgets/mobile_document_list.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
 import '../../../../core/widgets/offline_banner.dart';
 import '../../../../core/widgets/sakal_adaptive_list.dart';
 import '../../../../core/widgets/sakal_field_card.dart';
 import '../../data/models/purchase_invoice_model.dart';
 import '../providers/purchase_invoice_providers.dart';
+
+part 'purchase_invoice_list_phone.dart';
 
 class PurchaseInvoiceListScreen extends ConsumerStatefulWidget {
   const PurchaseInvoiceListScreen({super.key});
@@ -27,8 +34,10 @@ class _PurchaseInvoiceListScreenState extends ConsumerState<PurchaseInvoiceListS
 
   @override
   ScreenHeaderInfo buildScreenHeader() => ScreenHeaderInfo(
-        title: 'Purchase Bill',
-        actions: (canAdd && !(ref.read(sessionProvider)?.offlineMode ?? false))
+        title: Responsive.isMobile(context) ? 'Purchase bills' : 'Purchase Bill',
+        subtitle: Responsive.isMobile(context) ? ref.read(sessionProvider)?.companyName : null,
+        mobileBackgroundColor: pine,
+        actions: (canAdd && !Responsive.isMobile(context) && !(ref.read(sessionProvider)?.offlineMode ?? false))
             ? [
                 Padding(
                   padding: const EdgeInsets.only(right: 8),
@@ -67,7 +76,15 @@ class _PurchaseInvoiceListScreenState extends ConsumerState<PurchaseInvoiceListS
     super.dispose();
   }
 
+  int _loadVersion = 0;
+
+  @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
+  }
+
   Future<void> _load() async {
+    final version = ++_loadVersion;
     final session = ref.read(sessionProvider)!;
     setState(() { _loading = true; _error = null; });
     try {
@@ -76,9 +93,12 @@ class _PurchaseInvoiceListScreenState extends ConsumerState<PurchaseInvoiceListS
         companyId: session.companyId,
         status:    _filterStatus,
       );
-      if (mounted) setState(() { _invoices = rows; _loading = false; });
-    } catch (e) {
-      if (mounted) setState(() { _loading = false; _error = 'Could not load purchase bills: $e'; });
+      if (mounted && version == _loadVersion) setState(() { _invoices = rows; _loading = false; });
+    } catch (e, st) {
+      AppLogger.error('PurchaseInvoiceList', e, st);
+      if (mounted && version == _loadVersion) {
+        setState(() { _loading = false; _error = ErrorPresenter.format(e, action: 'load purchase bills'); });
+      }
     }
   }
 
@@ -119,6 +139,13 @@ class _PurchaseInvoiceListScreenState extends ConsumerState<PurchaseInvoiceListS
     final isOffline = session?.offlineMode ?? false;
     final rows = _filtered;
     final isMobile = Responsive.isMobile(context);
+
+    if (isMobile) {
+      refreshScreenHeader();
+      // AppShell already owns the mobile offline banner.
+      return _BillList(page: this, rows: rows, format: session?.numberFormat ?? 'INTERNATIONAL',
+          offline: isOffline);
+    }
 
     final statusField = SakalFieldCard(
       label: 'Status', editable: true,

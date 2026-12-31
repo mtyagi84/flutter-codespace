@@ -13,8 +13,11 @@ import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/theme_presets.dart';
 import '../../../../core/utils/app_logger.dart';
 import '../../../../core/utils/app_number_format.dart';
+import '../../../../core/utils/quantity_text.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
+import '../../../../core/widgets/mobile_document_picker.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
 import '../../../../core/widgets/offline_banner.dart';
 import '../../../../core/widgets/sakal_autocomplete.dart';
 import '../../../../core/widgets/sakal_field_card.dart';
@@ -23,6 +26,8 @@ import '../../../../core/widgets/sakal_header_action_button.dart';
 import '../../../../core/widgets/sakal_table_header_bar.dart';
 import '../../domain/repositories/purchase_invoice_repository.dart';
 import '../providers/purchase_invoice_providers.dart';
+
+part 'purchase_invoice_phone.dart';
 
 class PurchaseInvoiceEntryScreen extends ConsumerStatefulWidget {
   final String? editInvoiceNo;
@@ -44,6 +49,16 @@ class _PurchaseInvoiceEntryScreenState extends ConsumerState<PurchaseInvoiceEntr
     final canSaveNow    = !isOffline && _status == 'DRAFT' && (_isNew ? canAdd : canEdit);
     final canApproveNow = !isOffline && _status == 'DRAFT' && canApprove && !_isNew;
     final showDesktopActions = !Responsive.isMobile(context);
+    if (!showDesktopActions) {
+      return ScreenHeaderInfo(
+        title: _invoiceNo ?? 'New purchase bill',
+        subtitle: _status == 'DRAFT' ? 'Purchase bill · Draft' : 'Purchase bill',
+        badgeText: _status == 'APPROVED' ? 'Approved' : null,
+        badgeColor: _status == 'APPROVED' ? AppColors.positive : null,
+        mobileBackgroundColor: pine,
+        actions: const [],
+      );
+    }
     return ScreenHeaderInfo(
       title: _invoiceNo != null ? 'Purchase Bill · $_invoiceNo' : 'New Purchase Bill',
       subtitle: _status != 'APPROVED' ? (_invoiceNo != null ? 'Draft' : 'Unsaved draft') : null,
@@ -51,12 +66,17 @@ class _PurchaseInvoiceEntryScreenState extends ConsumerState<PurchaseInvoiceEntr
       badgeColor: _status == 'APPROVED' ? AppColors.positive : null,
       actions: showDesktopActions
           ? [
-              if (canSaveNow) SakalHeaderActionButton(label: 'Save Draft', icon: Icons.save_outlined, kind: SakalActionKind.save, loading: _saving, onPressed: _saving ? null : () => _saveDraft()),
-              if (canApproveNow) SakalHeaderActionButton(label: 'Approve', icon: Icons.check_circle_outline, kind: SakalActionKind.approve, loading: _approving, onPressed: _approving ? null : _approveInvoice),
+              if (canSaveNow) SakalHeaderActionButton(label: 'Save Draft', icon: Icons.save_outlined, kind: SakalActionKind.save, loading: _saving, onPressed: _busy ? null : () => _saveDraft()),
+              if (canApproveNow) SakalHeaderActionButton(label: 'Approve', icon: Icons.check_circle_outline, kind: SakalActionKind.approve, loading: _approving, onPressed: _busy ? null : _approveInvoice),
               if (_invoiceNo != null) SakalHeaderActionButton(label: 'Print', icon: Icons.print_outlined, kind: SakalActionKind.neutral, loading: _printing, onPressed: _printing ? null : _printInvoice),
             ]
-          : (_invoiceNo != null ? [_buildPrintButton()] : const []),
+          : const [],
     );
+  }
+
+  @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
   }
 
   PurchaseInvoiceRepository get _ds => ref.read(purchaseInvoiceRepositoryProvider);
@@ -76,13 +96,13 @@ class _PurchaseInvoiceEntryScreenState extends ConsumerState<PurchaseInvoiceEntr
   String?  _invoiceCurrencyCode;
   final _rateToBaseCtrl  = TextEditingController(text: '1');
   final _rateToLocalCtrl = TextEditingController(text: '1');
-  double   get _rateToBase  => double.tryParse(_rateToBaseCtrl.text) ?? 1;
-  double   get _rateToLocal => double.tryParse(_rateToLocalCtrl.text) ?? 1;
+  double   get _rateToBase  => QuantityText.parse(_rateToBaseCtrl.text) ?? 1;
+  double   get _rateToLocal => QuantityText.parse(_rateToLocalCtrl.text) ?? 1;
 
   final _taxableAmountCtrl = TextEditingController(text: '0');
   final _taxAmountCtrl     = TextEditingController(text: '0');
-  double get _taxableAmount => double.tryParse(_taxableAmountCtrl.text) ?? 0;
-  double get _taxAmount     => double.tryParse(_taxAmountCtrl.text) ?? 0;
+  double get _taxableAmount => QuantityText.value(_taxableAmountCtrl.text);
+  double get _taxAmount     => QuantityText.value(_taxAmountCtrl.text);
   final _remarksCtrl = TextEditingController();
 
   // ── GRN picker ────────────────────────────────────────────────────────────
@@ -116,6 +136,16 @@ class _PurchaseInvoiceEntryScreenState extends ConsumerState<PurchaseInvoiceEntr
 
   bool get _isNew => _invoiceNo == null;
 
+  // Phone state. _dirty: something changed since the last load or save.
+  bool _dirty = false;
+  bool _alertOpen = false;
+  int  _loadVersion = 0;
+  int  _defaultsVersion = 0;
+  void _updatePhone(VoidCallback update) => setState(update);
+  bool get _busy => _saving || _approving || _loadingGrns || _recomputing;
+  bool get _editable => !(ref.read(sessionProvider)?.offlineMode ?? false) &&
+      _status == 'DRAFT' && (_isNew ? canAdd : canEdit);
+
   @override
   void initState() {
     super.initState();
@@ -134,6 +164,7 @@ class _PurchaseInvoiceEntryScreenState extends ConsumerState<PurchaseInvoiceEntr
   }
 
   Future<void> _init() async {
+    final version = ++_loadVersion;
     final session = ref.read(sessionProvider)!;
     setState(() { _loading = true; _error = null; });
     try {
@@ -147,7 +178,12 @@ class _PurchaseInvoiceEntryScreenState extends ConsumerState<PurchaseInvoiceEntr
           clientId: session.clientId, companyId: session.companyId,
           invoiceNo: widget.editInvoiceNo!, invoiceDate: widget.editInvoiceDate,
         );
-        if (header != null) {
+        if (version != _loadVersion) return;
+        if (header == null) {
+          if (mounted) setState(() { _loading = false; _error = 'This purchase bill could not be found. It may have been removed.'; });
+          return;
+        }
+        {
           _invoiceNo           = header.invoiceNo;
           _invoiceDate         = DateTime.parse(header.invoiceDate);
           _status              = header.status;
@@ -173,18 +209,24 @@ class _PurchaseInvoiceEntryScreenState extends ConsumerState<PurchaseInvoiceEntr
               clientId: session.clientId, companyId: session.companyId,
               supplierId: _supplierId!, excludeInvoiceNo: _invoiceNo,
             );
-            _selectedGrnKeys.addAll(_pendingGrns
+            _selectedGrnKeys
+              ..clear()
+              ..addAll(_pendingGrns
                 .where((g) => g['billed_invoice_no'] == _invoiceNo)
                 .map(_grnKey));
           }
         }
       }
-      if (mounted) setState(() => _loading = false);
+      if (!mounted || version != _loadVersion) return;
+      setState(() { _loading = false; _dirty = false; });
       if (_postedVoucherNo != null && _postedVoucherDate != null) {
         unawaited(_loadPostedVoucherLines());
       }
-    } catch (e) {
-      if (mounted) setState(() { _loading = false; _error = 'Could not load: $e'; });
+    } catch (e, st) {
+      AppLogger.error('PurchaseInvoiceLoad', e, st);
+      if (mounted && version == _loadVersion) {
+        setState(() { _loading = false; _error = ErrorPresenter.format(e, action: 'load this purchase bill'); });
+      }
     }
   }
 
@@ -206,7 +248,10 @@ class _PurchaseInvoiceEntryScreenState extends ConsumerState<PurchaseInvoiceEntr
   // ── Supplier selection ────────────────────────────────────────────────────
 
   Future<void> _onSupplierSelected(Map<String, dynamic> supplier) async {
+    if (_busy || !_editable) return;
+    _defaultsVersion++;
     setState(() {
+      _dirty = true;
       _supplierId      = supplier['id'] as String;
       _supplierDisplay = '[${supplier['account_code']}] ${supplier['account_name']}';
       _selectedGrnKeys.clear();
@@ -221,7 +266,7 @@ class _PurchaseInvoiceEntryScreenState extends ConsumerState<PurchaseInvoiceEntr
         clientId: session.clientId, companyId: session.companyId,
         supplierId: _supplierId!, excludeInvoiceNo: _invoiceNo,
       );
-      if (mounted) setState(() { _pendingGrns = rows; _loadingGrns = false; });
+      if (mounted && _supplierId == supplier['id']) setState(() { _pendingGrns = rows; _loadingGrns = false; });
     } catch (e, st) {
       AppLogger.error('PurchaseInvoiceLoadPendingGrns', e, st);
       if (mounted) { setState(() => _loadingGrns = false); _showSnack(ErrorPresenter.format(e, action: 'load pending GRNs'), color: AppColors.negative); }
@@ -231,8 +276,10 @@ class _PurchaseInvoiceEntryScreenState extends ConsumerState<PurchaseInvoiceEntr
   // ── GRN checkbox toggle ───────────────────────────────────────────────────
 
   Future<void> _toggleGrn(Map<String, dynamic> grn, bool checked) async {
+    if (_saving || _approving || _loadingGrns || !_editable) return;
     final key = _grnKey(grn);
     setState(() {
+      _dirty = true;
       if (checked) {
         _selectedGrnKeys.add(key);
         // First GRN checked locks the bill's currency + defaults its rate —
@@ -262,8 +309,10 @@ class _PurchaseInvoiceEntryScreenState extends ConsumerState<PurchaseInvoiceEntr
   /// just validates against the supplier's paper invoice and only edits on
   /// a genuine mismatch.
   Future<void> _recomputeDefaults() async {
+    // Ticking GRNs quickly starts several lookups; only the last one counts.
+    final version = ++_defaultsVersion;
     if (_selectedGrnKeys.isEmpty) {
-      setState(() { _taxableAmountCtrl.text = '0'; _taxAmountCtrl.text = '0'; });
+      setState(() { _taxableAmountCtrl.text = '0'; _taxAmountCtrl.text = '0'; _recomputing = false; });
       return;
     }
     setState(() => _recomputing = true);
@@ -275,7 +324,7 @@ class _PurchaseInvoiceEntryScreenState extends ConsumerState<PurchaseInvoiceEntr
     try {
       final defaults = await _ds.getGrnBillingDefaults(
         clientId: session.clientId, companyId: session.companyId, grnRefs: refs);
-      if (mounted) {
+      if (mounted && version == _defaultsVersion) {
         setState(() {
           _taxableAmountCtrl.text = defaults['taxable_amount']!.toStringAsFixed(2);
           _taxAmountCtrl.text     = defaults['tax_amount']!.toStringAsFixed(2);
@@ -284,17 +333,29 @@ class _PurchaseInvoiceEntryScreenState extends ConsumerState<PurchaseInvoiceEntr
       }
     } catch (e, st) {
       AppLogger.error('PurchaseInvoiceComputeTotals', e, st);
-      if (mounted) { setState(() => _recomputing = false); _showSnack(ErrorPresenter.format(e, action: 'compute totals'), color: AppColors.negative); }
+      if (mounted && version == _defaultsVersion) { setState(() => _recomputing = false); _showSnack(ErrorPresenter.format(e, action: 'compute totals'), color: AppColors.negative); }
     }
   }
 
   // ── Save / Approve ────────────────────────────────────────────────────────
 
-  Future<void> _saveDraft() async {
-    if (_supplierId == null) { _showSnack('Select a supplier.', color: AppColors.negative); return; }
-    if (_selectedGrnKeys.isEmpty) { _showSnack('Select at least one GRN.', color: AppColors.negative); return; }
-    if (_supplierInvoiceNoCtrl.text.trim().isEmpty) { _showSnack('Enter the supplier\'s invoice number.', color: AppColors.negative); return; }
-    if (_supplierInvoiceDate == null) { _showSnack('Enter the supplier\'s invoice date.', color: AppColors.negative); return; }
+  Future<bool> _saveDraft() async {
+    if (_busy || !_editable) return false;
+    if (_supplierId == null) { _showSnack('Select a supplier.', color: AppColors.negative); return false; }
+    if (_selectedGrnKeys.isEmpty) { _showSnack('Select at least one GRN.', color: AppColors.negative); return false; }
+    if (_supplierInvoiceNoCtrl.text.trim().isEmpty) { _showSnack('Enter the supplier\'s invoice number.', color: AppColors.negative); return false; }
+    if (_supplierInvoiceDate == null) { _showSnack('Enter the supplier\'s invoice date.', color: AppColors.negative); return false; }
+    final badNumber = QuantityText.problem([
+      ('Rate to base', 'this bill', _rateToBaseCtrl.text),
+      ('Rate to local', 'this bill', _rateToLocalCtrl.text),
+      ('Taxable amount', 'this bill', _taxableAmountCtrl.text),
+      ('VAT / tax amount', 'this bill', _taxAmountCtrl.text),
+    ]);
+    if (badNumber != null) { _showSnack(badNumber, color: AppColors.negative); return false; }
+    if (_rateToBase <= 0 || _rateToLocal <= 0) {
+      _showSnack('Exchange rates must be more than zero.', color: AppColors.negative);
+      return false;
+    }
 
     setState(() { _saving = true; _actionError = null; });
     final session = ref.read(sessionProvider)!;
@@ -325,19 +386,27 @@ class _PurchaseInvoiceEntryScreenState extends ConsumerState<PurchaseInvoiceEntr
         userId: session.userId,
       );
       if (mounted) {
-        setState(() { _invoiceNo = invoiceNo; _saving = false; });
+        setState(() { _invoiceNo = invoiceNo; _saving = false; _dirty = false; });
         _showSnack('Purchase Bill $invoiceNo saved.', color: AppColors.positive);
       }
+      return true;
     } catch (e, st) {
       AppLogger.error('PurchaseInvoiceSave', e, st);
-      setState(() { _saving = false; _actionError = ErrorPresenter.format(e, action: 'save this purchase bill'); });
+      if (mounted) setState(() { _saving = false; _actionError = ErrorPresenter.format(e, action: 'save this purchase bill'); });
+      return false;
     }
   }
 
   Future<void> _approveInvoice() async {
-    if (_invoiceNo == null) return;
+    if (_busy || _invoiceNo == null || !canApprove || _status != 'DRAFT') return;
+    if (ref.read(sessionProvider)?.offlineMode ?? false) return;
 
-    final confirmed = await showDialog<bool>(
+    // Plain if/else: the dialog's context is never used after an await.
+    final bool? confirmed;
+    if (Responsive.isMobile(context)) {
+      confirmed = await _confirmApproval();
+    } else {
+      confirmed = await showDialog<bool>(
       context: context,
       builder: (_) => AlertDialog(
         title: const Text('Approve Purchase Bill'),
@@ -353,7 +422,14 @@ class _PurchaseInvoiceEntryScreenState extends ConsumerState<PurchaseInvoiceEntr
         ],
       ),
     );
-    if (confirmed != true) return;
+    }
+    if (confirmed != true || !mounted || _busy) return;
+
+    // Approval posts the SAVED bill, so what is on screen is saved first.
+    // A user who may approve but not edit approves the saved bill; their
+    // fields are locked, so there is nothing unsaved.
+    if (_editable && !await _saveDraft()) return;
+    if (!mounted) return;
 
     setState(() { _approving = true; _actionError = null; });
     final session = ref.read(sessionProvider)!;
@@ -363,7 +439,7 @@ class _PurchaseInvoiceEntryScreenState extends ConsumerState<PurchaseInvoiceEntr
         invoiceNo: _invoiceNo!, invoiceDate: _fmtDate(_invoiceDate), approvedBy: session.userId,
       );
       if (mounted) {
-        setState(() => _status = 'APPROVED');
+        setState(() { _status = 'APPROVED'; _approving = false; });
         _showSnack('Purchase Bill $_invoiceNo approved.', color: AppColors.positive);
         await _init();
       }
@@ -453,8 +529,8 @@ class _PurchaseInvoiceEntryScreenState extends ConsumerState<PurchaseInvoiceEntr
       icon: _printing
           ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
           : const Icon(Icons.print_outlined),
-      color: AppColors.primary,
-      onPressed: _printing ? null : _printInvoice,
+      color: Responsive.isMobile(context) ? green : AppColors.primary,
+      onPressed: _printing || _busy ? null : _printInvoice,
     ),
   );
 
@@ -470,7 +546,21 @@ class _PurchaseInvoiceEntryScreenState extends ConsumerState<PurchaseInvoiceEntr
 
   void _showSnack(String msg, {Color? color}) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg), backgroundColor: color));
+    final phone = Responsive.isMobile(context);
+    if (phone && color != AppColors.positive && color != AppColors.secondary) {
+      unawaited(_problem(msg));
+      return;
+    }
+    final messenger = ScaffoldMessenger.of(context);
+    if (phone) messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(SnackBar(
+      content: Text(msg),
+      backgroundColor: phone ? pine : color,
+      behavior: phone ? SnackBarBehavior.floating : null,
+      margin: phone ? const EdgeInsets.fromLTRB(
+        DocumentUi.edge, DocumentUi.sm, DocumentUi.edge, DocumentUi.reviewHeight,
+      ) : null,
+    ));
   }
 
   Future<void> _pickDate(DateTime? current, ValueChanged<DateTime> onPicked) async {
@@ -489,24 +579,22 @@ class _PurchaseInvoiceEntryScreenState extends ConsumerState<PurchaseInvoiceEntr
 
     final canSave     = !isOffline && _status == 'DRAFT' && (_isNew ? canAdd : canEdit);
     final showApprove = !isOffline && _status == 'DRAFT' && canApprove && !_isNew;
-    final locked      = _status != 'DRAFT';
+    final locked      = _status != 'DRAFT' || !canSave;
 
     // Title/subtitle/status-badge/Print now live in the shared TopBar via
     // ScreenHeaderMixin — see CLAUDE.md's "Screen header" pattern. Save/
     // Approve stay here as a slim body row (same reasoning as GRN Entry's
     // own migration).
     refreshScreenHeader();
+    // AppShell already owns the mobile offline banner.
+    if (isMobile) {
+      return _BillPhone(page: this, edit: !locked, save: canSave, approve: showApprove, offline: isOffline);
+    }
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (isOffline) const OfflineBanner(),
-
-        if (isMobile && (canSave || showApprove))
-          Padding(
-            padding: const EdgeInsets.fromLTRB(24, 16, 24, 8),
-            child: _buildActionButtons(canSave: canSave, canApprove: showApprove),
-          ),
 
         Expanded(
           child: _loading
@@ -544,23 +632,6 @@ class _PurchaseInvoiceEntryScreenState extends ConsumerState<PurchaseInvoiceEntr
           textAlign: TextAlign.center, style: TextStyle(fontSize: 13, color: AppColors.textSecondary)),
     ),
   );
-
-  Widget _buildActionButtons({required bool canSave, required bool canApprove}) => Row(children: [
-    if (canSave) FilledButton(
-      onPressed: _saving ? null : _saveDraft,
-      child: _saving
-          ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-          : const Text('Save Draft'),
-    ),
-    if (canSave && canApprove) const SizedBox(width: 12),
-    if (canApprove) FilledButton(
-      onPressed: _approving ? null : _approveInvoice,
-      style: FilledButton.styleFrom(backgroundColor: AppColors.secondary),
-      child: _approving
-          ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-          : const Text('Approve'),
-    ),
-  ]);
 
   Widget _errorBanner(String msg, {VoidCallback? onRetry}) => Container(
     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
@@ -612,7 +683,7 @@ class _PurchaseInvoiceEntryScreenState extends ConsumerState<PurchaseInvoiceEntr
     final billDateField = SakalFieldCard(
       label: 'Bill Date', required: true, editable: !locked,
       child: InkWell(
-        onTap: dateLocked ? null : () => _pickDate(_invoiceDate, (d) => setState(() => _invoiceDate = d)),
+        onTap: dateLocked ? null : () => _pickDate(_invoiceDate, (d) => setState(() { _invoiceDate = d; _dirty = true; })),
         child: Row(children: [
           Expanded(child: Text(_displayDate(_invoiceDate), style: style)),
           Icon(Icons.calendar_today_outlined, size: 15, color: locked ? AppColors.textDisabled : AppColors.primary),
@@ -623,12 +694,12 @@ class _PurchaseInvoiceEntryScreenState extends ConsumerState<PurchaseInvoiceEntr
     final supplierInvoiceNoField = SakalFieldCard(
       label: 'Supplier Invoice No', required: true, editable: !locked,
       child: TextFormField(controller: _supplierInvoiceNoCtrl, enabled: !locked, decoration: bare, style: style,
-          onChanged: (_) => setState(() {})),
+          onChanged: (_) => setState(() => _dirty = true)),
     );
     final supplierInvoiceDateField = SakalFieldCard(
       label: 'Supplier Invoice Date', required: true, editable: !locked,
       child: InkWell(
-        onTap: locked ? null : () => _pickDate(_supplierInvoiceDate, (d) => setState(() => _supplierInvoiceDate = d)),
+        onTap: locked ? null : () => _pickDate(_supplierInvoiceDate, (d) => setState(() { _supplierInvoiceDate = d; _dirty = true; })),
         child: Row(children: [
           Expanded(child: Text(_displayDate(_supplierInvoiceDate), style: style)),
           Icon(Icons.calendar_today_outlined, size: 15, color: locked ? AppColors.textDisabled : AppColors.primary),
@@ -650,7 +721,7 @@ class _PurchaseInvoiceEntryScreenState extends ConsumerState<PurchaseInvoiceEntr
             controller: _rateToBaseCtrl, enabled: !locked,
             keyboardType: const TextInputType.numberWithOptions(decimal: true),
             decoration: bare, style: style,
-            onChanged: (_) => setState(() {}),
+            onChanged: (_) => setState(() => _dirty = true),
           ),
         );
         final rateLocalField = SakalFieldCard(
@@ -659,13 +730,13 @@ class _PurchaseInvoiceEntryScreenState extends ConsumerState<PurchaseInvoiceEntr
             controller: _rateToLocalCtrl, enabled: !locked,
             keyboardType: const TextInputType.numberWithOptions(decimal: true),
             decoration: bare, style: style,
-            onChanged: (_) => setState(() {}),
+            onChanged: (_) => setState(() => _dirty = true),
           ),
         );
         return SakalFieldRow(isMobile: isMobile, children: [currencyField, rateBaseField, rateLocalField]);
       },
       loading: () => const SizedBox(height: 56, child: Center(child: CircularProgressIndicator(strokeWidth: 2))),
-      error: (e, _) => Text('Could not load currencies: $e'),
+      error: (e, _) => const Text('Could not load currencies. Check your connection and reopen the bill.'),
     );
 
     return Card(
@@ -741,7 +812,7 @@ class _PurchaseInvoiceEntryScreenState extends ConsumerState<PurchaseInvoiceEntr
         controller: _taxableAmountCtrl, enabled: !locked,
         keyboardType: const TextInputType.numberWithOptions(decimal: true),
         decoration: bare, style: style,
-        onChanged: (_) => setState(() {}),
+        onChanged: (_) => setState(() => _dirty = true),
       ),
     );
     final taxField = SakalFieldCard(
@@ -750,7 +821,7 @@ class _PurchaseInvoiceEntryScreenState extends ConsumerState<PurchaseInvoiceEntr
         controller: _taxAmountCtrl, enabled: !locked,
         keyboardType: const TextInputType.numberWithOptions(decimal: true),
         decoration: bare, style: style,
-        onChanged: (_) => setState(() {}),
+        onChanged: (_) => setState(() => _dirty = true),
       ),
     );
     final totalField = SakalFieldCard.readOnly(
@@ -759,7 +830,8 @@ class _PurchaseInvoiceEntryScreenState extends ConsumerState<PurchaseInvoiceEntr
     );
     final remarksField = SakalFieldCard(
       label: 'Remarks', editable: !locked, height: 72,
-      child: TextFormField(controller: _remarksCtrl, enabled: !locked, maxLines: 2, decoration: bare, style: style),
+      child: TextFormField(controller: _remarksCtrl, enabled: !locked, maxLines: 2, decoration: bare, style: style,
+          onChanged: (_) => _dirty = true),
     );
 
     return Card(

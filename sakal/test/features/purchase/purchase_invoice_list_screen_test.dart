@@ -133,9 +133,8 @@ void main() {
     await pumpApp(tester, const PurchaseInvoiceListScreen(), overrides: overrides(), session: testSession());
     await tester.pumpAndSettle();
 
-    // This screen predates the ErrorPresenter rollout and still interpolates
-    // the raw exception directly (`'Could not load purchase bills: $e'`) —
-    // this test asserts the CURRENT behavior, not the ideal one.
-    expect(find.text('Could not load purchase bills: Exception: connection refused'), findsOneWidget);
+    // Shown through ErrorPresenter — never the raw exception text.
+    expect(find.text('Unable to load purchase bills. Please try again.'), findsOneWidget);
+    expect(find.textContaining('connection refused'), findsNothing);
   });
 }
