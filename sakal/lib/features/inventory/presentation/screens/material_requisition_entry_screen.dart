@@ -16,6 +16,7 @@ import '../../../../core/utils/app_logger.dart';
 import '../../../../core/utils/barcode_scan_field_controller.dart';
 import '../../../../core/utils/deferred_row_disposal.dart';
 import '../../../../core/utils/product_lookup.dart';
+import '../../../../core/utils/quantity_text.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
 import '../../../../core/widgets/mobile_document_picker.dart';
@@ -52,8 +53,8 @@ class _RequisitionLineRow implements DisposableRow {
   final TextEditingController remarksCtrl = TextEditingController();
   double issuedQty = 0; // rollup, only set when reloading an existing line
 
-  double get qtyPack  => double.tryParse(qtyPackCtrl.text) ?? 0;
-  double get qtyLoose => double.tryParse(qtyLooseCtrl.text) ?? 0;
+  double get qtyPack  => QuantityText.value(qtyPackCtrl.text);
+  double get qtyLoose => QuantityText.value(qtyLooseCtrl.text);
   double get baseQty  => qtyPack * uomConversionFactor + qtyLoose;
 
   @override
@@ -328,6 +329,13 @@ class _MaterialRequisitionEntryScreenState extends ConsumerState<MaterialRequisi
 
   Future<bool> _saveDraft() async {
     if (_busy || !_editable) return false;
+    final badNumber = QuantityText.problem([
+      for (final l in _lines) ...[
+        ('Pack quantity', l.productDisplay, l.qtyPackCtrl.text),
+        ('Loose quantity', l.productDisplay, l.qtyLooseCtrl.text),
+      ],
+    ]);
+    if (badNumber != null) { _showSnack(badNumber, color: AppColors.negative); return false; }
     if (_locationId == null) { _showSnack('Select a From Location.', color: AppColors.negative); return false; }
     final validLines = _lines.where((l) => l.productId != null && l.baseQty > 0).toList();
     if (validLines.isEmpty) { _showSnack('Add at least one line with a product and quantity.', color: AppColors.negative); return false; }
@@ -414,21 +422,27 @@ class _MaterialRequisitionEntryScreenState extends ConsumerState<MaterialRequisi
       return;
     }
 
-    final confirmed = phone ? await _confirmApproval() : await showDialog<bool>(
-      context: context,
-      builder: (_) => AlertDialog(
-        title: const Text('Approve Material Requisition'),
-        content: const Text('Once approved, this requisition becomes available for Material Issue and can no longer be edited. Continue?'),
-        actions: [
-          TextButton(onPressed: () => Navigator.of(context, rootNavigator: true).pop(false), child: const Text('Cancel')),
-          FilledButton(
-            onPressed: () => Navigator.of(context, rootNavigator: true).pop(true),
-            style: FilledButton.styleFrom(backgroundColor: AppColors.secondary),
-            child: const Text('Approve'),
-          ),
-        ],
-      ),
-    );
+    // Plain if/else: the dialog's context is never used after an await.
+    final bool? confirmed;
+    if (phone) {
+      confirmed = await _confirmApproval();
+    } else {
+      confirmed = await showDialog<bool>(
+        context: context,
+        builder: (_) => AlertDialog(
+          title: const Text('Approve Material Requisition'),
+          content: const Text('Once approved, this requisition becomes available for Material Issue and can no longer be edited. Continue?'),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(context, rootNavigator: true).pop(false), child: const Text('Cancel')),
+            FilledButton(
+              onPressed: () => Navigator.of(context, rootNavigator: true).pop(true),
+              style: FilledButton.styleFrom(backgroundColor: AppColors.secondary),
+              child: const Text('Approve'),
+            ),
+          ],
+        ),
+      );
+    }
     if (confirmed != true || !mounted || _busy) return;
 
     final session = ref.read(sessionProvider)!;

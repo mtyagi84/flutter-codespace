@@ -17,6 +17,7 @@ import '../../../../core/utils/barcode_scan_field_controller.dart';
 import '../../../../core/utils/app_number_format.dart';
 import '../../../../core/utils/deferred_row_disposal.dart';
 import '../../../../core/utils/product_lookup.dart';
+import '../../../../core/utils/quantity_text.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
 import '../../../../core/widgets/mobile_document_picker.dart';
@@ -46,8 +47,8 @@ class _AdjNewBatchRow implements DisposableRow {
   final TextEditingController qtyPackCtrl  = TextEditingController(text: '0');
   final TextEditingController qtyLooseCtrl = TextEditingController(text: '0');
 
-  double get qtyPack  => double.tryParse(qtyPackCtrl.text) ?? 0;
-  double get qtyLoose => double.tryParse(qtyLooseCtrl.text) ?? 0;
+  double get qtyPack  => QuantityText.value(qtyPackCtrl.text);
+  double get qtyLoose => QuantityText.value(qtyLooseCtrl.text);
 
   @override
   void dispose() { batchNoCtrl.dispose(); qtyPackCtrl.dispose(); qtyLooseCtrl.dispose(); }
@@ -71,7 +72,7 @@ class _AdjBatchCandidate implements DisposableRow {
 
   _AdjBatchCandidate({required this.batchNo, this.expiryDate, this.manufacturingDate, required this.availableBalance});
 
-  double get allocatedQty => double.tryParse(qtyCtrl.text) ?? 0;
+  double get allocatedQty => QuantityText.value(qtyCtrl.text);
   @override
   void dispose() => qtyCtrl.dispose();
 }
@@ -111,8 +112,8 @@ class _AdjLineRow implements DisposableRow {
   bool candidatesFailed = false;
   int? savedLineSerial;
 
-  double get qtyPack     => double.tryParse(qtyPackCtrl.text) ?? 0;
-  double get qtyLoose    => double.tryParse(qtyLooseCtrl.text) ?? 0;
+  double get qtyPack     => QuantityText.value(qtyPackCtrl.text);
+  double get qtyLoose    => QuantityText.value(qtyLooseCtrl.text);
   double get baseQty     => qtyPack * uomConversionFactor + qtyLoose;
 
   bool get isBatchTracked  => trackingType == 'BATCH' || trackingType == 'BATCH_WITH_EXPIRY';
@@ -348,8 +349,9 @@ class _StockAdjustmentEntryScreenState extends ConsumerState<StockAdjustmentEntr
             if (match.isNotEmpty) {
               match.first.qtyCtrl.text = qty.toString();
             } else {
+              // No longer in stock, so it has nothing left to take out.
               candidates.add(_AdjBatchCandidate(batchNo: saved1['batch_no'] as String, expiryDate: saved1['expiry_date'] as String?,
-                manufacturingDate: saved1['manufacturing_date'] as String?, availableBalance: qty)
+                manufacturingDate: saved1['manufacturing_date'] as String?, availableBalance: 0)
                 ..qtyCtrl.text = qty.toString());
             }
           }
@@ -587,6 +589,18 @@ class _StockAdjustmentEntryScreenState extends ConsumerState<StockAdjustmentEntr
 
   Future<bool> _saveDraft() async {
     if (_busy || !_editable) return false;
+    final badNumber = QuantityText.problem([
+      for (final l in _lines) ...[
+        ('Pack quantity', l.productDisplay, l.qtyPackCtrl.text),
+        ('Loose quantity', l.productDisplay, l.qtyLooseCtrl.text),
+        for (final b in l.newBatchRows) ...[
+          ('Batch pack quantity', l.productDisplay, b.qtyPackCtrl.text),
+          ('Batch loose quantity', l.productDisplay, b.qtyLooseCtrl.text),
+        ],
+        for (final b in l.batchCandidates) ('Batch ${b.batchNo} quantity', l.productDisplay, b.qtyCtrl.text),
+      ],
+    ]);
+    if (badNumber != null) { _showSnack(badNumber, color: AppColors.negative); return false; }
     if (_locationId == null) { _showSnack('Select a Store/Location.', color: AppColors.negative); return false; }
     if (_reasonId == null) { _showSnack('Select a Reason.', color: AppColors.negative); return false; }
     final adjustableLines = _lines.where((l) => l.productId != null && l.baseQty > 0).toList();
@@ -595,6 +609,12 @@ class _StockAdjustmentEntryScreenState extends ConsumerState<StockAdjustmentEntr
       final err = _batchSerialError(l);
       if (err != null) { _showSnack(err, color: AppColors.negative); return false; }
     }
+    final stockErr = BatchStock.overAllocated([
+      for (final l in adjustableLines.where((l) => l.isBatchTracked && !l.isIncrease))
+        for (final b in l.batchCandidates)
+          (l.productId!, b.batchNo, 'batch ${b.batchNo} of "${l.productDisplay}"', b.allocatedQty, b.availableBalance),
+    ]);
+    if (stockErr != null) { _showSnack(stockErr, color: AppColors.negative); return false; }
 
     setState(() { _saving = true; _actionError = null; });
     final session = ref.read(sessionProvider)!;
@@ -722,21 +742,27 @@ class _StockAdjustmentEntryScreenState extends ConsumerState<StockAdjustmentEntr
       return;
     }
 
-    final confirmed = phone ? await _confirmApproval() : await showDialog<bool>(
-      context: context,
-      builder: (_) => AlertDialog(
-        title: const Text('Approve Stock Adjustment'),
-        content: const Text('Once approved, stock will be updated and the Stock/Stock Adjustment entry will be posted to Finance. This adjustment can no longer be edited. Continue?'),
-        actions: [
-          TextButton(onPressed: () => Navigator.of(context, rootNavigator: true).pop(false), child: const Text('Cancel')),
-          FilledButton(
-            onPressed: () => Navigator.of(context, rootNavigator: true).pop(true),
-            style: FilledButton.styleFrom(backgroundColor: AppColors.secondary),
-            child: const Text('Approve'),
-          ),
-        ],
-      ),
-    );
+    // Plain if/else: the dialog's context is never used after an await.
+    final bool? confirmed;
+    if (phone) {
+      confirmed = await _confirmApproval();
+    } else {
+      confirmed = await showDialog<bool>(
+        context: context,
+        builder: (_) => AlertDialog(
+          title: const Text('Approve Stock Adjustment'),
+          content: const Text('Once approved, stock will be updated and the Stock/Stock Adjustment entry will be posted to Finance. This adjustment can no longer be edited. Continue?'),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(context, rootNavigator: true).pop(false), child: const Text('Cancel')),
+            FilledButton(
+              onPressed: () => Navigator.of(context, rootNavigator: true).pop(true),
+              style: FilledButton.styleFrom(backgroundColor: AppColors.secondary),
+              child: const Text('Approve'),
+            ),
+          ],
+        ),
+      );
+    }
     if (confirmed != true || !mounted || _busy) return;
 
     final session = ref.read(sessionProvider)!;

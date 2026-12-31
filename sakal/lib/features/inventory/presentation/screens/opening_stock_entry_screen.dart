@@ -21,6 +21,7 @@ import '../../../../core/utils/app_logger.dart';
 import '../../../../core/utils/app_number_format.dart';
 import '../../../../core/utils/deferred_row_disposal.dart';
 import '../../../../core/utils/product_lookup.dart';
+import '../../../../core/utils/quantity_text.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
 import '../../../../core/widgets/mobile_document_picker.dart';
@@ -70,11 +71,12 @@ class _OpeningLineRow implements DisposableRow {
   num? currentStock;
   num? currentCost;
 
-  double get qtyPack  => double.tryParse(qtyPackCtrl.text) ?? 0;
-  double get qtyLoose => double.tryParse(qtyLooseCtrl.text) ?? 0;
+  double get qtyPack  => QuantityText.value(qtyPackCtrl.text);
+  double get qtyLoose => QuantityText.value(qtyLooseCtrl.text);
   double get baseQty  => qtyPack * uomConversionFactor + qtyLoose;
-  double get unitCost => double.tryParse(unitCostCtrl.text) ?? 0;
-  double? get unitCostSpecific => double.tryParse(unitCostSpecificCtrl.text);
+  double get unitCost => QuantityText.value(unitCostCtrl.text);
+  double? get unitCostSpecific =>
+      unitCostSpecificCtrl.text.trim().isEmpty ? null : QuantityText.parse(unitCostSpecificCtrl.text);
 
   bool get isBatchTracked  => trackingType == 'BATCH' || trackingType == 'BATCH_WITH_EXPIRY';
   bool get isSerialTracked => trackingType == 'SERIAL';
@@ -614,6 +616,15 @@ class _OpeningStockEntryScreenState extends ConsumerState<OpeningStockEntryScree
 
   Future<bool> _saveDraft() async {
     if (_busy || !_editable) return false;
+    final badNumber = QuantityText.problem([
+      for (final l in _lines) ...[
+        ('Pack quantity', l.productDisplay, l.qtyPackCtrl.text),
+        ('Loose quantity', l.productDisplay, l.qtyLooseCtrl.text),
+        ('Unit cost', l.productDisplay, l.unitCostCtrl.text),
+        ('Cost in product currency', l.productDisplay, l.unitCostSpecificCtrl.text),
+      ],
+    ]);
+    if (badNumber != null) { _showSnack(badNumber, color: AppColors.negative); return false; }
     if (_locationId == null) { _showSnack('Select a Store/Location.', color: AppColors.negative); return false; }
     final validLines = _lines.where((l) => l.productId != null && l.baseQty > 0).toList();
     if (validLines.isEmpty) { _showSnack('Add at least one line with a product and quantity.', color: AppColors.negative); return false; }
@@ -710,26 +721,32 @@ class _OpeningStockEntryScreenState extends ConsumerState<OpeningStockEntryScree
       return;
     }
 
-    final confirmed = phone ? await _confirmApproval() : await showDialog<bool>(
-      context: context,
-      builder: (_) => AlertDialog(
-        title: const Text('Approve Opening Stock'),
-        content: Text(_postGl
-            ? 'Once approved, stock and cost will be established for every line, and a journal entry will be '
-                'posted debiting each product\'s Stock Account (Cr Opening Stock Equity Account). This entry can '
-                'no longer be edited. This cannot be undone. Continue?'
-            : 'Once approved, stock and cost will be established for every line and this entry can no longer be edited. '
-                'This does not post any accounting entry. Continue?'),
-        actions: [
-          TextButton(onPressed: () => Navigator.of(context, rootNavigator: true).pop(false), child: const Text('Cancel')),
-          FilledButton(
-            onPressed: () => Navigator.of(context, rootNavigator: true).pop(true),
-            style: FilledButton.styleFrom(backgroundColor: AppColors.secondary),
-            child: const Text('Approve'),
-          ),
-        ],
-      ),
-    );
+    // Plain if/else: the dialog's context is never used after an await.
+    final bool? confirmed;
+    if (phone) {
+      confirmed = await _confirmApproval();
+    } else {
+      confirmed = await showDialog<bool>(
+        context: context,
+        builder: (_) => AlertDialog(
+          title: const Text('Approve Opening Stock'),
+          content: Text(_postGl
+              ? 'Once approved, stock and cost will be established for every line, and a journal entry will be '
+                  'posted debiting each product\'s Stock Account (Cr Opening Stock Equity Account). This entry can '
+                  'no longer be edited. This cannot be undone. Continue?'
+              : 'Once approved, stock and cost will be established for every line and this entry can no longer be edited. '
+                  'This does not post any accounting entry. Continue?'),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(context, rootNavigator: true).pop(false), child: const Text('Cancel')),
+            FilledButton(
+              onPressed: () => Navigator.of(context, rootNavigator: true).pop(true),
+              style: FilledButton.styleFrom(backgroundColor: AppColors.secondary),
+              child: const Text('Approve'),
+            ),
+          ],
+        ),
+      );
+    }
     if (confirmed != true || !mounted || _busy) return;
 
     final session = ref.read(sessionProvider)!;
@@ -875,7 +892,8 @@ class _OpeningStockEntryScreenState extends ConsumerState<OpeningStockEntryScree
     refreshScreenHeader();
     // AppShell already owns the mobile offline banner.
     if (isMobile) {
-      return _OpeningPhone(page: this, save: canSave, approve: showApprove, loose: showLooseQty, scan: showScan);
+      // The camera reads barcodes only; part numbers are found by search.
+      return _OpeningPhone(page: this, save: canSave, approve: showApprove, loose: showLooseQty, scan: showBarcode);
     }
 
     return Column(

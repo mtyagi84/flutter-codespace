@@ -108,7 +108,7 @@ void main() {
         userId: any(named: 'userId'))).thenAnswer((_) async {});
   });
 
-  List<Override> overrides({bool submit = false}) => [
+  List<Override> overrides({bool submit = false, bool edit = true}) => [
         accessibleLocationsProvider.overrideWith((ref) async => [
               {'id': 'loc-001', 'location_name': 'Main Warehouse'},
             ]),
@@ -131,8 +131,8 @@ void main() {
                               'feature_code': 'IN-CNT',
                               'feature_name': 'Stock Count',
                               'screen_name': RouteNames.stockCount,
-                              'add_allowed': true,
-                              'edit_allowed': true,
+                              'add_allowed': edit,
+                              'edit_allowed': edit,
                               'approve_allowed': true,
                             }),
                           ]),
@@ -332,5 +332,101 @@ void main() {
     await t.enterText(find.byKey(const Key('count_search')), 'zzz');
     await t.pumpAndSettle();
     expect(find.text('No matching counts'), findsOneWidget);
+  });
+
+  // Review 2026-12-31, finding 02.
+  testWidgets('an empty serial row is refused instead of counting as one',
+      (t) async {
+    _phone(t);
+    await start(t);
+    await tapVisible(t, find.byKey(const ValueKey('count_add_serial_p-phone')));
+    await t.tap(find.byKey(const Key('save_count')));
+    await t.pumpAndSettle();
+    expect(
+        find.text(
+            'Enter a serial number in every serial row of "[PH] Phone", or remove the empty row.'),
+        findsOneWidget);
+    // Only the save made by Start count happened.
+    verify(() => repo.save(
+        header: any(named: 'header'),
+        lines: any(named: 'lines'),
+        batches: any(named: 'batches'),
+        serials: any(named: 'serials'),
+        userId: any(named: 'userId'))).called(1);
+  });
+
+  // Review 2026-12-31, finding 03.
+  testWidgets('a user who may submit but not edit submits the saved count',
+      (t) async {
+    _phone(t);
+    when(() => repo.getHeader(
+            clientId: any(named: 'clientId'),
+            companyId: any(named: 'companyId'),
+            countNo: any(named: 'countNo'),
+            countDate: any(named: 'countDate')))
+        .thenAnswer((_) async => {
+              'count_no': 'CNT-001',
+              'count_date': '2026-07-05',
+              'status': 'DRAFT',
+              'location_id': 'loc-001',
+              'remarks': '',
+            });
+    when(() => repo.getLines(
+            clientId: any(named: 'clientId'),
+            companyId: any(named: 'companyId'),
+            countNo: any(named: 'countNo'),
+            countDate: any(named: 'countDate')))
+        .thenAnswer((_) async => [
+              {
+                'serial_no': 1,
+                'product_id': 'p-sugar',
+                'product': {'product_code': 'SG', 'product_name': 'Sugar', 'tracking_type': 'NONE'},
+                'uom_id': 'pc',
+                'uom': {'description': 'Piece'},
+                'uom_conversion_factor': 1,
+                'is_counted': true,
+                'counted_qty_pack': 7,
+                'counted_qty_loose': 0,
+              },
+            ]);
+    await pumpApp(
+        t,
+        const StockCountEntryScreen(
+            editCountNo: 'CNT-001', editCountDate: '2026-07-05'),
+        overrides: overrides(submit: true, edit: false),
+        session: testSession());
+    await t.pumpAndSettle();
+    expect(find.byKey(const Key('save_count')), findsNothing);
+
+    await t.tap(find.byKey(const Key('submit_count')));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Submit count'));
+    await t.pumpAndSettle();
+    verify(() => repo.submit(
+        clientId: any(named: 'clientId'),
+        companyId: any(named: 'companyId'),
+        countNo: 'CNT-001',
+        countDate: any(named: 'countDate'),
+        userId: any(named: 'userId'))).called(1);
+    verifyNever(() => repo.save(
+        header: any(named: 'header'),
+        lines: any(named: 'lines'),
+        batches: any(named: 'batches'),
+        serials: any(named: 'serials'),
+        userId: any(named: 'userId')));
+  });
+
+  // Review 2026-12-31, finding 05.
+  testWidgets('with part numbers but no barcodes there is no camera button',
+      (t) async {
+    _phone(t);
+    await pumpApp(t, const StockCountEntryScreen(),
+        overrides: overrides(),
+        session: testSession().copyWith(enablePartNumber: true));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const Key('start_count')));
+    await t.pumpAndSettle();
+    expect(find.text('Find a product in this count'), findsOneWidget);
+    expect(find.byTooltip('Scan barcode'), findsNothing);
   });
 }

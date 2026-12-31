@@ -15,6 +15,7 @@ import '../../../../core/theme/theme_presets.dart';
 import '../../../../core/utils/app_logger.dart';
 import '../../../../core/utils/deferred_row_disposal.dart';
 import '../../../../core/utils/product_lookup.dart';
+import '../../../../core/utils/quantity_text.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
 import '../../../../core/widgets/mobile_document_picker.dart';
@@ -48,8 +49,8 @@ class _NewBatchEntry implements DisposableRow {
   final TextEditingController qtyPackCtrl  = TextEditingController(text: '0');
   final TextEditingController qtyLooseCtrl = TextEditingController(text: '0');
 
-  double get qtyPack  => double.tryParse(qtyPackCtrl.text) ?? 0;
-  double get qtyLoose => double.tryParse(qtyLooseCtrl.text) ?? 0;
+  double get qtyPack  => QuantityText.value(qtyPackCtrl.text);
+  double get qtyLoose => QuantityText.value(qtyLooseCtrl.text);
 
   @override
   void dispose() { batchNoCtrl.dispose(); qtyPackCtrl.dispose(); qtyLooseCtrl.dispose(); }
@@ -100,12 +101,13 @@ class _WorksheetRow implements DisposableRow {
   bool get isBatchTracked  => trackingType == 'BATCH' || trackingType == 'BATCH_WITH_EXPIRY';
   bool get isSerialTracked => trackingType == 'SERIAL';
 
-  double get qtyPack  => double.tryParse(qtyPackCtrl.text) ?? 0;
-  double get qtyLoose => double.tryParse(qtyLooseCtrl.text) ?? 0;
+  double get qtyPack  => QuantityText.value(qtyPackCtrl.text);
+  double get qtyLoose => QuantityText.value(qtyLooseCtrl.text);
 
   double get baseQty {
     if (isBatchTracked) return batches.fold(0.0, (s, b) => s + b.qtyPack * uomConversionFactor + b.qtyLoose);
-    if (isSerialTracked) return serials.length.toDouble();
+    // Only serial numbers actually entered count — the same rows the save sends.
+    if (isSerialTracked) return serials.where((s) => s.serialCtrl.text.trim().isNotEmpty).length.toDouble();
     return qtyPack * uomConversionFactor + qtyLoose;
   }
 
@@ -465,6 +467,17 @@ class _StockCountEntryScreenState extends ConsumerState<StockCountEntryScreen>
 
   Future<bool> _saveDraft({bool showSnack = true}) async {
     if (_busy || !_editable) return false;
+    final badNumber = QuantityText.problem([
+      for (final l in _lines.where((l) => l.isCounted)) ...[
+        ('Counted pack', '[${l.productCode}] ${l.productName}', l.qtyPackCtrl.text),
+        ('Counted loose', '[${l.productCode}] ${l.productName}', l.qtyLooseCtrl.text),
+        for (final b in l.batches) ...[
+          ('Batch pack quantity', '[${l.productCode}] ${l.productName}', b.qtyPackCtrl.text),
+          ('Batch loose quantity', '[${l.productCode}] ${l.productName}', b.qtyLooseCtrl.text),
+        ],
+      ],
+    ]);
+    if (badNumber != null) { _showSnack(badNumber, color: AppColors.negative); return false; }
     if (_locationId == null) { _showSnack('Select a Store/Location.', color: AppColors.negative); return false; }
     if (_lines.isEmpty) { _showSnack('Start a count first.', color: AppColors.negative); return false; }
     final problem = _lotError();
@@ -558,6 +571,9 @@ class _StockCountEntryScreenState extends ConsumerState<StockCountEntryScreen>
         return 'Enter a batch number for every batch of "$name".';
       }
       if (l.isSerialTracked) {
+        if (l.serials.any((s) => s.serialCtrl.text.trim().isEmpty)) {
+          return 'Enter a serial number in every serial row of "$name", or remove the empty row.';
+        }
         final typed = l.serials.map((s) => s.serialCtrl.text.trim()).where((s) => s.isNotEmpty).toList();
         if (typed.toSet().length != typed.length) return 'Serial numbers for "$name" must be different.';
       }
@@ -575,8 +591,16 @@ class _StockCountEntryScreenState extends ConsumerState<StockCountEntryScreen>
     // On a phone the counter confirms first, then the count saves and submits.
     if (phone && await _confirmSubmit() != true) return;
     if (!mounted) return;
-    final saved = await _saveDraft(showSnack: false);
-    if (!saved || _countNo == null) return;
+    // A user who may submit but not edit submits the saved count as it is;
+    // their fields are locked, so there is nothing unsaved to lose.
+    if (_editable) {
+      final saved = await _saveDraft(showSnack: false);
+      if (!saved) return;
+    } else if (_isNew) {
+      _showSnack('Save this count before submitting it. You do not have permission to create a count.', color: AppColors.negative);
+      return;
+    }
+    if (_countNo == null) return;
     if (!mounted) return;
 
     final confirmed = phone ? true : await showDialog<bool>(
@@ -725,7 +749,8 @@ class _StockCountEntryScreenState extends ConsumerState<StockCountEntryScreen>
 
     final canSave     = _status == 'DRAFT' && (_isNew ? canAdd : canEdit);
     final showSubmit  = _status == 'DRAFT' && canApprove && _hasStarted && !isOffline;
-    final locked      = _status != 'DRAFT';
+    // Without edit rights nothing can be saved, so nothing may be changed.
+    final locked      = _status != 'DRAFT' || !canSave;
 
     // Title/subtitle/status-badge/Print now live in the shared TopBar via
     // ScreenHeaderMixin — see CLAUDE.md's "Screen header" pattern. Save/
@@ -733,7 +758,8 @@ class _StockCountEntryScreenState extends ConsumerState<StockCountEntryScreen>
     refreshScreenHeader();
     // AppShell already owns the mobile offline banner.
     if (isMobile) {
-      return _CountPhone(page: this, save: canSave, submit: showSubmit, loose: showLooseQty, scan: showScan);
+      // The camera reads barcodes only; part numbers are found by search.
+      return _CountPhone(page: this, save: canSave, submit: showSubmit, loose: showLooseQty, scan: showBarcode);
     }
 
     return Column(
@@ -976,7 +1002,7 @@ class _StockCountEntryScreenState extends ConsumerState<StockCountEntryScreen>
     final trackedSubtitle = isTracked
         ? (row.isBatchTracked
             ? '${row.batches.length} batch(es) — total ${row.baseQty.toStringAsFixed(2)}'
-            : '${row.serials.length} serial(s)')
+            : '${row.baseQty.toInt()} serial(s)')
         : null;
     final body = isTracked ? _buildBatchSerialEditor(row, locked, showLooseQty) : null;
 

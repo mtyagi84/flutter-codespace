@@ -317,4 +317,67 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text('No matching issues'), findsOneWidget);
   });
+
+  // Review 2026-12-31, finding 01.
+  testWidgets('pack-only issue of 13 units at 12 per carton saves 13',
+      (t) async {
+    _phone(t);
+    when(() => repo.getRequisitionLines(
+            clientId: any(named: 'clientId'),
+            companyId: any(named: 'companyId'),
+            requisitionNo: any(named: 'requisitionNo'),
+            requisitionDate: any(named: 'requisitionDate')))
+        .thenAnswer((_) async => [
+              {..._requisitionLine(), 'base_qty': 13},
+            ]);
+    await pumpApp(t, const MaterialIssueEntryScreen(),
+        overrides: overrides(),
+        session: testSession().copyWith(qtyEntryMode: 'PACK_ONLY'));
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const ValueKey('issue_requisition_MREQ-001')));
+    await t.pumpAndSettle();
+    expect(find.text('1.08'), findsOneWidget);
+    await t.tap(find.byKey(const Key('save_issue')));
+    await t.pumpAndSettle();
+    final line = (verify(() => repo.save(
+            header: any(named: 'header'),
+            lines: captureAny(named: 'lines'),
+            batches: any(named: 'batches'),
+            serials: any(named: 'serials'),
+            userId: any(named: 'userId'))).captured.single as List).single;
+    expect(line['base_qty'], 13.0);
+  });
+
+  // Review 2026-12-31, finding 06.
+  testWidgets('a draft allocating more than a batch holds cannot be saved',
+      (t) async {
+    _phone(t);
+    stubSavedIssue('DRAFT');
+    when(() => repo.getAvailableBatches(
+            clientId: any(named: 'clientId'),
+            companyId: any(named: 'companyId'),
+            locationId: any(named: 'locationId'),
+            productId: any(named: 'productId')))
+        .thenAnswer((_) async => [
+              {'batch_no': 'B1', 'expiry_date': '2027-01-31', 'balance': 1},
+            ]);
+    await pumpApp(
+        t,
+        const MaterialIssueEntryScreen(
+            editIssueNo: 'MISS-001', editIssueDate: '2026-07-05'),
+        overrides: overrides(),
+        session: testSession());
+    await t.pumpAndSettle();
+    expect(find.text('Only 1 in stock'), findsOneWidget);
+
+    await t.tap(find.byKey(const Key('save_issue')));
+    await t.pumpAndSettle();
+    expect(find.textContaining('Only 1.00 of batch B1'), findsOneWidget);
+    verifyNever(() => repo.save(
+        header: any(named: 'header'),
+        lines: any(named: 'lines'),
+        batches: any(named: 'batches'),
+        serials: any(named: 'serials'),
+        userId: any(named: 'userId')));
+  });
 }

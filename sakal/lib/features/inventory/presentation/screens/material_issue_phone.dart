@@ -476,8 +476,14 @@ class _IssueAllocation extends StatelessWidget {
             ].join(' · '),
             bold: true),
         if (edit)
-          DocumentText('In stock · ${page._units(b.availableBalance)}',
-              color: muted),
+          DocumentText(
+              b.allocatedQty > b.availableBalance + 0.0001
+                  ? 'Only ${page._units(b.availableBalance)} in stock'
+                  : 'In stock · ${page._units(b.availableBalance)}',
+              color: b.allocatedQty > b.availableBalance + 0.0001
+                  ? DocumentUi.warning
+                  : muted,
+              bold: b.allocatedQty > b.availableBalance + 0.0001),
         space,
         _IssueInput(page, 'Issue base quantity', b.qtyCtrl, edit,
             key: ValueKey('issue_batch_${row.productId}_${b.batchNo}')),

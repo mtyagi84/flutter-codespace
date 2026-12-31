@@ -341,7 +341,10 @@ class _ReceiptItem extends StatelessWidget {
       if (row.uomLabel?.isNotEmpty == true) row.uomLabel!,
       if (row.uomConversionFactor != 1)
         '${page._units(row.uomConversionFactor)} base units',
-      if (row.barcode?.isNotEmpty == true) row.barcode!,
+      // Still saved for traceability, shown only when barcodes are in use.
+      if (row.barcode?.isNotEmpty == true &&
+          (page.ref.read(sessionProvider)?.enableBarcode ?? false))
+        row.barcode!,
     ];
     final qtyError = page._qtyError(row);
     final short = row.shortfallQty > 0.0001;

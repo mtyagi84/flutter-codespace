@@ -16,6 +16,7 @@ import '../../../../core/theme/theme_presets.dart';
 import '../../../../core/utils/app_logger.dart';
 import '../../../../core/utils/barcode_scan_field_controller.dart';
 import '../../../../core/utils/app_number_format.dart';
+import '../../../../core/utils/quantity_text.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
 import '../../../../core/widgets/offline_banner.dart';
@@ -42,7 +43,7 @@ class _TransferBatchCandidate {
   num availableBalance;
   final TextEditingController qtyCtrl = TextEditingController(text: '0');
   _TransferBatchCandidate({required this.batchNo, this.expiryDate, this.manufacturingDate, required this.availableBalance});
-  double get allocatedQty => double.tryParse(qtyCtrl.text) ?? 0;
+  double get allocatedQty => QuantityText.value(qtyCtrl.text);
   void dispose() => qtyCtrl.dispose();
 }
 
@@ -93,10 +94,10 @@ class _TransferLineRow {
   bool get isBatchTracked  => trackingType == 'BATCH' || trackingType == 'BATCH_WITH_EXPIRY';
   bool get isSerialTracked => trackingType == 'SERIAL';
 
-  double get qtyPack  => double.tryParse(qtyPackCtrl.text) ?? 0;
-  double get qtyLoose => double.tryParse(qtyLooseCtrl.text) ?? 0;
+  double get qtyPack  => QuantityText.value(qtyPackCtrl.text);
+  double get qtyLoose => QuantityText.value(qtyLooseCtrl.text);
   double get baseQty  => qtyPack * uomConversionFactor + qtyLoose;
-  double get salesPrice => double.tryParse(salesPriceCtrl.text) ?? 0;
+  double get salesPrice => QuantityText.value(salesPriceCtrl.text);
   double get batchQtySum => batchCandidates.fold(0.0, (s, b) => s + b.allocatedQty);
   int    get selectedSerialCount => serialCandidates.where((s) => s.selected).length;
 
@@ -120,7 +121,7 @@ class _TransferChargeRow {
   final TextEditingController amountCtrl;
   _TransferChargeRow({required this.chargeId, required this.chargeName, required this.nature, this.glAccountId, double amount = 0})
       : amountCtrl = TextEditingController(text: amount.toStringAsFixed(2));
-  double get amount => double.tryParse(amountCtrl.text) ?? 0;
+  double get amount => QuantityText.value(amountCtrl.text);
   void dispose() => amountCtrl.dispose();
 }
 
@@ -706,6 +707,16 @@ class _StockTransferEntryScreenState extends ConsumerState<StockTransferEntryScr
 
   Future<bool> _saveDraft() async {
     if (_busy) return false;
+    final badNumber = QuantityText.problem([
+      for (final l in _lines) ...[
+        ('Pack quantity', l.productDisplay, l.qtyPackCtrl.text),
+        ('Loose quantity', l.productDisplay, l.qtyLooseCtrl.text),
+        ('Sales price', l.productDisplay, l.salesPriceCtrl.text),
+        for (final b in l.batchCandidates) ('Batch ${b.batchNo} quantity', l.productDisplay, b.qtyCtrl.text),
+      ],
+      for (final c in _charges) ('Amount', c.chargeName, c.amountCtrl.text),
+    ]);
+    if (badNumber != null) { _showSnack(badNumber, color: AppColors.negative); return false; }
     if (Responsive.isMobile(context) && !_canSubmitPhone()) return false;
     if (_fromLocationId == null || _toLocationId == null) { _showSnack('Select both From Location and To Location.', color: AppColors.negative); return false; }
     if (_fromLocationId == _toLocationId) { _showSnack('From Location and To Location cannot be the same.', color: AppColors.negative); return false; }
@@ -717,6 +728,12 @@ class _StockTransferEntryScreenState extends ConsumerState<StockTransferEntryScr
       final err = _batchSerialError(l);
       if (err != null) { _showSnack(err, color: AppColors.negative); return false; }
     }
+    final stockErr = BatchStock.overAllocated([
+      for (final l in _lines.where((l) => l.isBatchTracked))
+        for (final b in l.batchCandidates)
+          (l.productId ?? '', b.batchNo, 'batch ${b.batchNo} of "${l.productDisplay}"', b.allocatedQty, b.availableBalance),
+    ]);
+    if (stockErr != null) { _showSnack(stockErr, color: AppColors.negative); return false; }
     for (final c in _charges) {
       if (c.glAccountId == null) { _showSnack('Charge "${c.chargeName}" has no GL account configured.', color: AppColors.negative); return false; }
     }

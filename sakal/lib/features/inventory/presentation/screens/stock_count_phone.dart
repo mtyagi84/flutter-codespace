@@ -28,11 +28,13 @@ extension _CountPhoneActions on _StockCountEntryScreenState {
   List<_WorksheetRow> get _phoneRows {
     final focus = _focusRow;
     if (focus != null && _lines.contains(focus)) return [focus];
-    return _filteredLines.where((l) => switch (_phoneFilter) {
-          'TODO' => !l.isCounted,
-          'DONE' => l.isCounted,
-          _ => true,
-        }).toList();
+    return _filteredLines
+        .where((l) => switch (_phoneFilter) {
+              'TODO' => !l.isCounted,
+              'DONE' => l.isCounted,
+              _ => true,
+            })
+        .toList();
   }
 
   Future<bool?> _confirmSubmit() {
@@ -279,9 +281,6 @@ class _CountSheet extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final rows = page._phoneRows;
-    final focus = page._focusRow;
-    final total = page._lines.length;
-    final counted = page._countedCount;
     return AbsorbPointer(
       absorbing: page._busy && !page._selecting,
       child: CustomScrollView(
@@ -290,100 +289,11 @@ class _CountSheet extends StatelessWidget {
           SliverPadding(
             padding: DocumentUi.inset.copyWith(top: DocumentUi.md),
             sliver: SliverList.list(children: [
-              DocumentPanel(
-                  Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        DocumentText(
-                            [
-                              page._locationLabel(page._locationId),
-                              page._displayDate(page._countDate),
-                            ].join(' · '),
-                            bold: true),
-                        DocumentText(
-                            [
-                              page._categoryDisplay.isEmpty
-                                  ? 'All categories'
-                                  : page._categoryDisplay,
-                              if (page._natureFilter != null)
-                                ProductModel.natureLabels[page._natureFilter] ??
-                                    page._natureFilter!,
-                            ].join(' · '),
-                            color: muted),
-                        space,
-                        Row(children: [
-                          const Expanded(
-                              child: DocumentText('Counted',
-                                  color: muted, size: DocumentUi.label)),
-                          if (page._dirty) ...[
-                            const DocumentBadge('Not saved',
-                                fg: DocumentUi.amber, bg: DocumentUi.amberBg),
-                            gap,
-                          ],
-                          DocumentText('$counted of $total',
-                              key: const Key('count_progress'),
-                              bold: true,
-                              color: green),
-                        ]),
-                        const SizedBox(height: DocumentUi.xs),
-                        LinearProgressIndicator(
-                            value: total == 0 ? 0 : counted / total,
-                            color: green,
-                            backgroundColor: DocumentUi.faint),
-                      ]),
-                  color: mint,
-                  outline: false),
+              _CountProgress(page),
               space,
-              DocumentPanel(
-                  ConstrainedBox(
-                      constraints:
-                          const BoxConstraints(minHeight: DocumentUi.target),
-                      child: Row(children: [
-                        gap,
-                        const Icon(Icons.search, color: green),
-                        gap,
-                        const Expanded(
-                            child: DocumentText('Find a product in this count',
-                                color: green, bold: true)),
-                        if (scan)
-                          IconButton(
-                              tooltip: 'Scan barcode',
-                              icon: const Icon(Icons.qr_code_scanner,
-                                  color: green),
-                              onPressed: () => page._findInCount(camera: true)),
-                      ])),
-                  key: const Key('count_find'),
-                  padding: const EdgeInsets.symmetric(
-                      horizontal: DocumentUi.sm, vertical: DocumentUi.xs),
-                  tap: () => page._findInCount()),
+              _CountFind(page, scan),
               space,
-              if (focus != null && page._lines.contains(focus))
-                Wrap(
-                    spacing: DocumentUi.sm,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      const DocumentText('Showing one product', color: muted),
-                      TextButton.icon(
-                          key: const Key('count_show_all'),
-                          onPressed: () =>
-                              page._updatePhone(() => page._focusRow = null),
-                          icon: const Icon(Icons.list),
-                          label: const Text('Show all')),
-                    ])
-              else
-                Wrap(spacing: DocumentUi.sm, runSpacing: DocumentUi.xs, children: [
-                  for (final (key, label) in [
-                    ('ALL', 'All · $total'),
-                    ('TODO', 'Not counted · ${total - counted}'),
-                    ('DONE', 'Counted · $counted'),
-                  ])
-                    ChoiceChip(
-                        key: ValueKey('count_filter_$key'),
-                        label: Text(label),
-                        selected: page._phoneFilter == key,
-                        onSelected: (_) =>
-                            page._updatePhone(() => page._phoneFilter = key)),
-                ]),
+              _CountFilters(page),
               if (page._selecting) const LinearProgressIndicator(),
               if (rows.isEmpty) ...[
                 space,
@@ -413,6 +323,124 @@ class _CountSheet extends StatelessWidget {
         ],
       ),
     );
+  }
+}
+
+/// Where and what is being counted, and how far the count has got.
+class _CountProgress extends StatelessWidget {
+  const _CountProgress(this.page);
+  final _StockCountEntryScreenState page;
+
+  @override
+  Widget build(BuildContext context) {
+    final total = page._lines.length;
+    final counted = page._countedCount;
+    return DocumentPanel(
+        Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          DocumentText(
+              [
+                page._locationLabel(page._locationId),
+                page._displayDate(page._countDate),
+              ].join(' · '),
+              bold: true),
+          DocumentText(
+              [
+                page._categoryDisplay.isEmpty
+                    ? 'All categories'
+                    : page._categoryDisplay,
+                if (page._natureFilter != null)
+                  ProductModel.natureLabels[page._natureFilter] ??
+                      page._natureFilter!,
+              ].join(' · '),
+              color: muted),
+          space,
+          Row(children: [
+            const Expanded(
+                child: DocumentText('Counted',
+                    color: muted, size: DocumentUi.label)),
+            if (page._dirty) ...[
+              const DocumentBadge('Not saved',
+                  fg: DocumentUi.amber, bg: DocumentUi.amberBg),
+              gap,
+            ],
+            DocumentText('$counted of $total',
+                key: const Key('count_progress'), bold: true, color: green),
+          ]),
+          const SizedBox(height: DocumentUi.xs),
+          LinearProgressIndicator(
+              value: total == 0 ? 0 : counted / total,
+              color: green,
+              backgroundColor: DocumentUi.faint),
+        ]),
+        color: mint,
+        outline: false);
+  }
+}
+
+class _CountFind extends StatelessWidget {
+  const _CountFind(this.page, this.scan);
+  final _StockCountEntryScreenState page;
+  final bool scan;
+
+  @override
+  Widget build(BuildContext context) => DocumentPanel(
+      ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: DocumentUi.target),
+          child: Row(children: [
+            gap,
+            const Icon(Icons.search, color: green),
+            gap,
+            const Expanded(
+                child: DocumentText('Find a product in this count',
+                    color: green, bold: true)),
+            if (scan)
+              IconButton(
+                  tooltip: 'Scan barcode',
+                  icon: const Icon(Icons.qr_code_scanner, color: green),
+                  onPressed: () => page._findInCount(camera: true)),
+          ])),
+      key: const Key('count_find'),
+      padding: const EdgeInsets.symmetric(
+          horizontal: DocumentUi.sm, vertical: DocumentUi.xs),
+      tap: () => page._findInCount());
+}
+
+/// All / Not counted / Counted — or, after a find, the way back to all.
+class _CountFilters extends StatelessWidget {
+  const _CountFilters(this.page);
+  final _StockCountEntryScreenState page;
+
+  @override
+  Widget build(BuildContext context) {
+    final focus = page._focusRow;
+    if (focus != null && page._lines.contains(focus)) {
+      return Wrap(
+          spacing: DocumentUi.sm,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            const DocumentText('Showing one product', color: muted),
+            TextButton.icon(
+                key: const Key('count_show_all'),
+                onPressed: () => page._updatePhone(() => page._focusRow = null),
+                icon: const Icon(Icons.list),
+                label: const Text('Show all')),
+          ]);
+    }
+    final total = page._lines.length;
+    final counted = page._countedCount;
+    return Wrap(spacing: DocumentUi.sm, runSpacing: DocumentUi.xs, children: [
+      for (final (key, label) in [
+        ('ALL', 'All · $total'),
+        ('TODO', 'Not counted · ${total - counted}'),
+        ('DONE', 'Counted · $counted'),
+      ])
+        ChoiceChip(
+            key: ValueKey('count_filter_$key'),
+            label: Text(label),
+            selected: page._phoneFilter == key,
+            onSelected: (_) =>
+                page._updatePhone(() => page._phoneFilter = key)),
+    ]);
   }
 }
 
@@ -449,8 +477,7 @@ class _CountFooter extends StatelessWidget {
             flex: 2,
             child: DocumentAction(page._submitting ? 'Submitting…' : 'Submit',
                 busy ? null : () => page._submitPhone(submit: true),
-                key: const Key('submit_count'),
-                bright: true)),
+                key: const Key('submit_count'), bright: true)),
     ]));
   }
 }
@@ -513,8 +540,8 @@ class _CountItem extends StatelessWidget {
       space,
       if (!tracked)
         _CountPair([
-          _CountInput(page, loose ? 'Qty pack' : 'Quantity', row.qtyPackCtrl,
-              edit,
+          _CountInput(
+              page, loose ? 'Qty pack' : 'Quantity', row.qtyPackCtrl, edit,
               key: ValueKey('count_pack_${row.productId}'),
               changed: () => page._typed(row)),
           if (loose)
@@ -551,12 +578,14 @@ class _CountLots extends StatelessWidget {
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       Row(children: [
         Expanded(
-            child: DocumentText(batch ? 'Batches found' : 'Serial numbers found',
-                bold: true, color: green)),
+            child: DocumentText(
+                batch ? 'Batches found' : 'Serial numbers found',
+                bold: true,
+                color: green)),
         DocumentText(
             batch
                 ? '${page._units(row.baseQty)} base units'
-                : '${row.serials.length}',
+                : page._units(row.baseQty),
             bold: true),
       ]),
       if (batch)
@@ -628,7 +657,8 @@ class _CountLots extends StatelessWidget {
               padding: const EdgeInsets.only(top: DocumentUi.md),
               child: Row(children: [
                 Expanded(
-                    child: _CountInput(page, 'Serial number', s.serialCtrl, edit,
+                    child: _CountInput(
+                        page, 'Serial number', s.serialCtrl, edit,
                         key: ValueKey('count_serial_${row.productId}_$i'),
                         numeric: false)),
                 if (edit)
@@ -656,8 +686,8 @@ class _CountLots extends StatelessWidget {
   }
 
   // An expiry date is normally in the future, so it is not capped at today.
-  Future<void> _pick(BuildContext context, DateTime? current,
-      void Function(DateTime) set,
+  Future<void> _pick(
+      BuildContext context, DateTime? current, void Function(DateTime) set,
       {bool future = false}) async {
     final now = DateTime.now();
     final d = await showDatePicker(

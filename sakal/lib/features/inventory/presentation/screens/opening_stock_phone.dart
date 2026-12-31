@@ -390,7 +390,9 @@ class _OpeningItem extends StatelessWidget {
       if (row.uomLabel?.isNotEmpty == true) row.uomLabel!,
       if (row.uomConversionFactor != 1)
         '${page._units(row.uomConversionFactor)} base units',
-      if (row.matchedBarcode?.isNotEmpty == true) row.matchedBarcode!,
+      if (row.matchedBarcode?.isNotEmpty == true &&
+          (page.ref.read(sessionProvider)?.enableBarcode ?? false))
+        row.matchedBarcode!,
     ];
     return DocumentPanel(
         Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -413,8 +415,47 @@ class _OpeningItem extends StatelessWidget {
             'Already has stock or cost here, so approval will be refused.',
             color: DocumentUi.warning,
             bold: true),
-      if (row.isBatchTracked) ...[
+      _OpeningLot(page, row, id, edit),
+      space,
+      _OpeningPair([
+        _OpeningInput(
+            page, loose ? 'Qty pack' : 'Quantity', row.qtyPackCtrl, edit,
+            key: ValueKey('opening_pack_$id')),
+        if (loose)
+          _OpeningInput(page, 'Qty loose', row.qtyLooseCtrl, edit,
+              key: ValueKey('opening_loose_$id')),
+      ]),
+      space,
+      _OpeningCost(page, row, id, edit),
+      if (edit || row.remarksCtrl.text.isNotEmpty) ...[
         space,
+        _OpeningInput(page, 'Line remarks', row.remarksCtrl, edit,
+            numeric: false),
+      ],
+    ]));
+  }
+}
+
+/// Batch number and dates, or the serial number — one lot per line.
+class _OpeningLot extends StatelessWidget {
+  const _OpeningLot(this.page, this.row, this.id, this.edit);
+  final _OpeningStockEntryScreenState page;
+  final _OpeningLineRow row;
+  final String id;
+  final bool edit;
+
+  @override
+  Widget build(BuildContext context) {
+    if (row.isSerialTracked) {
+      return Padding(
+          padding: const EdgeInsets.only(top: DocumentUi.md),
+          child: _OpeningInput(page, 'Serial number', row.serialNoCtrl, edit,
+              key: ValueKey('opening_serial_$id'), numeric: false));
+    }
+    if (!row.isBatchTracked) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(top: DocumentUi.md),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         _OpeningInput(page, 'Batch number', row.batchNoCtrl, edit,
             key: ValueKey('opening_batch_$id'), numeric: false),
         space,
@@ -446,37 +487,31 @@ class _OpeningItem extends StatelessWidget {
                   icon: Icons.calendar_today_outlined,
                   empty: 'Optional')),
         ]),
-      ],
-      if (row.isSerialTracked) ...[
-        space,
-        _OpeningInput(page, 'Serial number', row.serialNoCtrl, edit,
-            key: ValueKey('opening_serial_$id'), numeric: false),
-      ],
-      space,
-      _OpeningPair([
-        _OpeningInput(
-            page, loose ? 'Qty pack' : 'Quantity', row.qtyPackCtrl, edit,
-            key: ValueKey('opening_pack_$id')),
-        if (loose)
-          _OpeningInput(page, 'Qty loose', row.qtyLooseCtrl, edit,
-              key: ValueKey('opening_loose_$id')),
       ]),
-      space,
-      _OpeningPair([
+    );
+  }
+}
+
+/// Unit cost, cost in the product's currency and the line value. Stacked so
+/// "cost in product currency" is never cut off on a narrow phone.
+class _OpeningCost extends StatelessWidget {
+  const _OpeningCost(this.page, this.row, this.id, this.edit);
+  final _OpeningStockEntryScreenState page;
+  final _OpeningLineRow row;
+  final String id;
+  final bool edit;
+
+  @override
+  Widget build(BuildContext context) =>
+      Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         _OpeningInput(page, 'Unit cost', row.unitCostCtrl, edit,
             key: ValueKey('opening_cost_$id')),
+        space,
         _OpeningInput(
             page, 'Cost in product currency', row.unitCostSpecificCtrl, edit),
-      ]),
-      if (row.baseQty > 0 && row.unitCost > 0)
-        DocumentPair.amount('Value', page._money(row.baseQty * row.unitCost)),
-      if (edit || row.remarksCtrl.text.isNotEmpty) ...[
-        space,
-        _OpeningInput(page, 'Line remarks', row.remarksCtrl, edit,
-            numeric: false),
-      ],
-    ]));
-  }
+        if (row.baseQty > 0 && row.unitCost > 0)
+          DocumentPair.amount('Value', page._money(row.baseQty * row.unitCost)),
+      ]);
 }
 
 /// Two fields side by side when there is room, otherwise stacked.

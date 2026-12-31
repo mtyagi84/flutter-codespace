@@ -15,6 +15,7 @@ import '../../../../core/theme/theme_presets.dart';
 import '../../../../core/utils/app_logger.dart';
 import '../../../../core/utils/app_number_format.dart';
 import '../../../../core/utils/deferred_row_disposal.dart';
+import '../../../../core/utils/quantity_text.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
 import '../../../../core/widgets/mobile_document_widgets.dart';
@@ -44,7 +45,7 @@ class _IssueBatchCandidate {
 
   _IssueBatchCandidate({required this.batchNo, this.expiryDate, this.manufacturingDate, required this.availableBalance});
 
-  double get allocatedQty => double.tryParse(qtyCtrl.text) ?? 0;
+  double get allocatedQty => QuantityText.value(qtyCtrl.text);
   void dispose() => qtyCtrl.dispose();
 }
 
@@ -100,22 +101,27 @@ class _IssueLineRow implements DisposableRow {
     fill(requisitionRemainingQty, packOnly);
   }
 
+  /// The quantity filled in from the requisition or the saved draft — used
+  /// exactly until the user edits either field (see PackSplit).
+  late PackSplit filled;
+  bool get _untouched => filled.shows(qtyPackCtrl.text, qtyLooseCtrl.text);
+
   /// Splits a base quantity into packs + loose for this line's unit, so a
   /// carton line never shows its piece count in the Pack field.
-  void fill(double base, bool packOnly) {
-    final factor = uomConversionFactor;
-    final packs = factor > 1 ? (packOnly ? base / factor : (base / factor).floorToDouble()) : base;
-    final loose = factor > 1 && !packOnly ? base - packs * factor : 0.0;
-    qtyPackCtrl.text = packs.toStringAsFixed(2);
-    qtyLooseCtrl.text = loose.toStringAsFixed(2);
+  void fill(double base, bool packOnly) => show(PackSplit.of(base, uomConversionFactor, packOnly: packOnly));
+
+  void show(PackSplit split) {
+    filled = split;
+    qtyPackCtrl.text = split.packText;
+    qtyLooseCtrl.text = split.looseText;
   }
 
   bool get isBatchTracked  => trackingType == 'BATCH' || trackingType == 'BATCH_WITH_EXPIRY';
   bool get isSerialTracked => trackingType == 'SERIAL';
 
-  double get qtyPack  => double.tryParse(qtyPackCtrl.text) ?? 0;
-  double get qtyLoose => double.tryParse(qtyLooseCtrl.text) ?? 0;
-  double get baseQty  => qtyPack * uomConversionFactor + qtyLoose;
+  double get qtyPack  => _untouched ? filled.pack : QuantityText.value(qtyPackCtrl.text);
+  double get qtyLoose => _untouched ? filled.loose : QuantityText.value(qtyLooseCtrl.text);
+  double get baseQty  => _untouched ? filled.base : qtyPack * uomConversionFactor + qtyLoose;
   double get batchQtySum => batchCandidates.fold(0.0, (s, b) => s + b.allocatedQty);
   int    get selectedSerialCount => serialCandidates.where((s) => s.selected).length;
 
@@ -332,8 +338,11 @@ class _MaterialIssueEntryScreenState extends ConsumerState<MaterialIssueEntryScr
         barcode: sl['barcode'] as String?,
         trackingType: product?['tracking_type'] as String? ?? 'NONE',
       )..savedLineSerial = (sl['serial_no'] as num?)?.toInt();
-      row.qtyPackCtrl.text = (sl['qty_pack'] as num? ?? 0).toStringAsFixed(2);
-      row.qtyLooseCtrl.text = (sl['qty_loose'] as num? ?? 0).toStringAsFixed(2);
+      row.show(PackSplit.saved(
+        base: base,
+        pack: (sl['qty_pack'] as num? ?? 0).toDouble(),
+        loose: (sl['qty_loose'] as num? ?? 0).toDouble(),
+      ));
       _lines.add(row);
       _selectedRequisitionKeys.add('$reqNo|$reqDate');
       restored.add((row,
@@ -535,6 +544,12 @@ class _MaterialIssueEntryScreenState extends ConsumerState<MaterialIssueEntryScr
     return null;
   }
 
+  String? _batchStockError() => BatchStock.overAllocated([
+        for (final l in _lines.where((l) => l.isBatchTracked && l.baseQty > 0))
+          for (final b in l.batchCandidates)
+            (l.productId, b.batchNo, 'batch ${b.batchNo} of "${l.productDisplay}"', b.allocatedQty, b.availableBalance),
+      ]);
+
   String? _qtyError(_IssueLineRow row) {
     if (row.baseQty < 0) return 'Issue qty for "${row.productDisplay}" cannot be negative.';
     if (row.baseQty > row.requisitionRemainingQty + 0.0001) {
@@ -546,6 +561,14 @@ class _MaterialIssueEntryScreenState extends ConsumerState<MaterialIssueEntryScr
   Future<bool> _saveDraft() async {
     if (_busy || !_editable) return false;
     if (_locationId == null) { _showSnack('Select a From Location.', color: AppColors.negative); return false; }
+    final badNumber = QuantityText.problem([
+      for (final l in _lines) ...[
+        ('Issue pack', l.productDisplay, l.qtyPackCtrl.text),
+        ('Issue loose', l.productDisplay, l.qtyLooseCtrl.text),
+        for (final b in l.batchCandidates) ('Batch ${b.batchNo} quantity', l.productDisplay, b.qtyCtrl.text),
+      ],
+    ]);
+    if (badNumber != null) { _showSnack(badNumber, color: AppColors.negative); return false; }
     final issuableLines = _lines.where((l) => l.baseQty > 0).toList();
     if (issuableLines.isEmpty) { _showSnack('Enter an issue quantity for at least one line.', color: AppColors.negative); return false; }
     for (final l in _lines) {
@@ -554,6 +577,8 @@ class _MaterialIssueEntryScreenState extends ConsumerState<MaterialIssueEntryScr
       final err = _batchSerialError(l);
       if (err != null) { _showSnack(err, color: AppColors.negative); return false; }
     }
+    final stockErr = _batchStockError();
+    if (stockErr != null) { _showSnack(stockErr, color: AppColors.negative); return false; }
 
     setState(() { _saving = true; _actionError = null; });
     final session = ref.read(sessionProvider)!;
@@ -672,21 +697,27 @@ class _MaterialIssueEntryScreenState extends ConsumerState<MaterialIssueEntryScr
       return;
     }
 
-    final confirmed = phone ? await _confirmApproval() : await showDialog<bool>(
-      context: context,
-      builder: (_) => AlertDialog(
-        title: const Text('Approve Material Issue'),
-        content: const Text('Once approved, stock will be reduced and the Consumption Expense/Stock entry will be posted to Finance. This issue can no longer be edited. Continue?'),
-        actions: [
-          TextButton(onPressed: () => Navigator.of(context, rootNavigator: true).pop(false), child: const Text('Cancel')),
-          FilledButton(
-            onPressed: () => Navigator.of(context, rootNavigator: true).pop(true),
-            style: FilledButton.styleFrom(backgroundColor: AppColors.secondary),
-            child: const Text('Approve'),
-          ),
-        ],
-      ),
-    );
+    // Plain if/else: the dialog's context is never used after an await.
+    final bool? confirmed;
+    if (phone) {
+      confirmed = await _confirmApproval();
+    } else {
+      confirmed = await showDialog<bool>(
+        context: context,
+        builder: (_) => AlertDialog(
+          title: const Text('Approve Material Issue'),
+          content: const Text('Once approved, stock will be reduced and the Consumption Expense/Stock entry will be posted to Finance. This issue can no longer be edited. Continue?'),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(context, rootNavigator: true).pop(false), child: const Text('Cancel')),
+            FilledButton(
+              onPressed: () => Navigator.of(context, rootNavigator: true).pop(true),
+              style: FilledButton.styleFrom(backgroundColor: AppColors.secondary),
+              child: const Text('Approve'),
+            ),
+          ],
+        ),
+      );
+    }
     if (confirmed != true || !mounted || _busy) return;
 
     final session = ref.read(sessionProvider)!;

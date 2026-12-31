@@ -118,7 +118,7 @@ void main() {
             ]);
   });
 
-  List<Override> overrides({bool approve = false}) => [
+  List<Override> overrides({bool approve = false, bool edit = true}) => [
         accessibleLocationsProvider.overrideWith((ref) async => [
               {'id': 'loc-001', 'location_name': 'Main Warehouse'},
             ]),
@@ -139,8 +139,8 @@ void main() {
                               'feature_code': 'IN-CNR',
                               'feature_name': 'Stock Count Review',
                               'screen_name': RouteNames.stockCountReview,
-                              'add_allowed': true,
-                              'edit_allowed': true,
+                              'add_allowed': edit,
+                              'edit_allowed': edit,
                               'approve_allowed': true,
                             }),
                           ]),
@@ -333,5 +333,62 @@ void main() {
     await t.enterText(find.byKey(const Key('review_search')), 'zzz');
     await t.pumpAndSettle();
     expect(find.text('No matching reviews'), findsOneWidget);
+  });
+
+  // Review 2026-12-31, finding 03.
+  testWidgets('a user who may approve but not edit approves the saved review',
+      (t) async {
+    _phone(t);
+    when(() => repo.getHeader(
+            clientId: any(named: 'clientId'),
+            companyId: any(named: 'companyId'),
+            reviewNo: any(named: 'reviewNo'),
+            reviewDate: any(named: 'reviewDate')))
+        .thenAnswer((_) async => {
+              'review_no': 'CNR-001',
+              'review_date': '2026-07-05',
+              'as_of_date': '2026-07-05',
+              'status': 'DRAFT',
+              'location_id': 'loc-001',
+              'reason_id': 'r-count',
+              'remarks': '',
+            });
+    when(() => repo.getSources(
+            clientId: any(named: 'clientId'),
+            companyId: any(named: 'companyId'),
+            reviewNo: any(named: 'reviewNo'),
+            reviewDate: any(named: 'reviewDate')))
+        .thenAnswer((_) async => [
+              {'source_count_no': 'CNT-001', 'source_count_date': '2026-07-01'},
+            ]);
+    when(() => repo.approve(
+        clientId: any(named: 'clientId'),
+        companyId: any(named: 'companyId'),
+        reviewNo: any(named: 'reviewNo'),
+        reviewDate: any(named: 'reviewDate'),
+        approvedBy: any(named: 'approvedBy'))).thenAnswer((_) async => 'ADJ-1');
+    await pumpApp(
+        t,
+        const StockCountReviewEntryScreen(
+            editReviewNo: 'CNR-001', editReviewDate: '2026-07-05'),
+        overrides: overrides(approve: true, edit: false),
+        session: testSession());
+    await t.pumpAndSettle();
+    expect(find.byKey(const Key('save_review')), findsNothing);
+
+    await t.tap(find.byKey(const Key('approve_review')));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Approve review'));
+    await t.pumpAndSettle();
+    verify(() => repo.approve(
+        clientId: any(named: 'clientId'),
+        companyId: any(named: 'companyId'),
+        reviewNo: 'CNR-001',
+        reviewDate: any(named: 'reviewDate'),
+        approvedBy: any(named: 'approvedBy'))).called(1);
+    verifyNever(() => repo.save(
+        header: any(named: 'header'),
+        sourceRefs: any(named: 'sourceRefs'),
+        userId: any(named: 'userId')));
   });
 }

@@ -323,4 +323,16 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text('No matching entries'), findsOneWidget);
   });
+
+  // Review 2026-12-31, finding 05.
+  testWidgets('with part numbers but no barcodes there is no camera button',
+      (t) async {
+    _phone(t);
+    await pumpApp(t, const OpeningStockEntryScreen(),
+        overrides: overrides(),
+        session: testSession().copyWith(enablePartNumber: true));
+    await t.pumpAndSettle();
+    expect(find.text('Find or add product'), findsOneWidget);
+    expect(find.byTooltip('Scan barcode'), findsNothing);
+  });
 }

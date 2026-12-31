@@ -15,6 +15,7 @@ import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/theme_presets.dart';
 import '../../../../core/utils/app_logger.dart';
 import '../../../../core/utils/app_number_format.dart';
+import '../../../../core/utils/quantity_text.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
 import '../../../../core/widgets/mobile_document_picker.dart';
@@ -44,7 +45,7 @@ class _ReceiptBatchCandidate {
   final TextEditingController qtyCtrl;
   _ReceiptBatchCandidate({required this.batchNo, this.expiryDate, this.manufacturingDate, required this.dispatchedQty})
       : qtyCtrl = TextEditingController(text: dispatchedQty.toStringAsFixed(2));
-  double get allocatedQty => double.tryParse(qtyCtrl.text) ?? 0;
+  double get allocatedQty => QuantityText.value(qtyCtrl.text);
   void dispose() => qtyCtrl.dispose();
 }
 
@@ -83,17 +84,21 @@ class _ReceiptLineRow {
     required this.dispatchedQty,
     this.barcode,
     this.trackingType = 'NONE',
-    double initialQtyPack = 0,
-    double initialQtyLoose = 0,
-  }) : qtyPackCtrl = TextEditingController(text: initialQtyPack.toStringAsFixed(2)),
-       qtyLooseCtrl = TextEditingController(text: initialQtyLoose.toStringAsFixed(2));
+    required this.filled,
+  }) : qtyPackCtrl = TextEditingController(text: filled.packText),
+       qtyLooseCtrl = TextEditingController(text: filled.looseText);
+
+  /// The quantity filled in from the transfer or the saved draft — used
+  /// exactly until the user edits either field.
+  final PackSplit filled;
+  bool get _untouched => filled.shows(qtyPackCtrl.text, qtyLooseCtrl.text);
 
   bool get isBatchTracked  => trackingType == 'BATCH' || trackingType == 'BATCH_WITH_EXPIRY';
   bool get isSerialTracked => trackingType == 'SERIAL';
 
-  double get qtyPack  => double.tryParse(qtyPackCtrl.text) ?? 0;
-  double get qtyLoose => double.tryParse(qtyLooseCtrl.text) ?? 0;
-  double get receivedQty  => qtyPack * uomConversionFactor + qtyLoose;
+  double get qtyPack  => _untouched ? filled.pack : QuantityText.value(qtyPackCtrl.text);
+  double get qtyLoose => _untouched ? filled.loose : QuantityText.value(qtyLooseCtrl.text);
+  double get receivedQty  => _untouched ? filled.base : qtyPack * uomConversionFactor + qtyLoose;
   double get shortfallQty => dispatchedQty - receivedQty;
   double get batchQtySum => batchCandidates.fold(0.0, (s, b) => s + b.allocatedQty);
   int    get selectedSerialCount => serialCandidates.where((s) => s.selected).length;
@@ -265,8 +270,13 @@ class _StockReceiptEntryScreenState extends ConsumerState<StockReceiptEntryScree
               dispatchedQty: dispatchedQtyBySerial[sourceSerial] ?? 0,
               barcode: barcodeBySerial[sourceSerial],
               trackingType: product?['tracking_type'] as String? ?? 'NONE',
-              initialQtyPack: (sl['received_qty_pack'] as num? ?? 0).toDouble(),
-              initialQtyLoose: (sl['received_qty_loose'] as num? ?? 0).toDouble(),
+              filled: PackSplit.saved(
+                base: (sl['received_base_qty'] as num?)?.toDouble() ??
+                    (sl['received_qty_pack'] as num? ?? 0).toDouble() * (sl['uom_conversion_factor'] as num? ?? 1).toDouble() +
+                        (sl['received_qty_loose'] as num? ?? 0).toDouble(),
+                pack: (sl['received_qty_pack'] as num? ?? 0).toDouble(),
+                loose: (sl['received_qty_loose'] as num? ?? 0).toDouble(),
+              ),
             );
             row.remarksCtrl.text = sl['remarks'] as String? ?? '';
             row.savedLineSerial = (sl['serial_no'] as num?)?.toInt() ?? newRows.length + 1;
@@ -328,11 +338,9 @@ class _StockReceiptEntryScreenState extends ConsumerState<StockReceiptEntryScree
           final uom     = tl['uom'] as Map<String, dynamic>?;
           final dispatched = (tl['base_qty'] as num? ?? 0).toDouble();
           final factor = (tl['uom_conversion_factor'] as num? ?? 1).toDouble();
-          // Dispatched qty is in base units; the Pack field is multiplied by
-          // the conversion factor, so split it back into packs + loose.
+          // Dispatched qty is in base units; split it into packs + loose,
+          // keeping the exact base quantity (see PackSplit).
           final packOnly = session.qtyEntryMode == 'PACK_ONLY';
-          final packs = factor > 1 ? (packOnly ? dispatched / factor : (dispatched / factor).floorToDouble()) : dispatched;
-          final loose = factor > 1 && !packOnly ? dispatched - packs * factor : 0.0;
           final row = _ReceiptLineRow(
             sourceTransferLineSerial: tl['serial_no'] as int,
             productId: tl['product_id'] as String,
@@ -344,8 +352,7 @@ class _StockReceiptEntryScreenState extends ConsumerState<StockReceiptEntryScree
             barcode: tl['barcode'] as String?,
             trackingType: product?['tracking_type'] as String? ?? 'NONE',
             // Default to fully received — user reduces to record a shortfall.
-            initialQtyPack: packs,
-            initialQtyLoose: loose,
+            filled: PackSplit.of(dispatched, factor, packOnly: packOnly),
           );
           _lines.add(row);
           newRows.add(row);
@@ -485,6 +492,14 @@ class _StockReceiptEntryScreenState extends ConsumerState<StockReceiptEntryScree
     if (_busy || !_editable) return false;
     if (_sourceTransferNo == null) { _showSnack('Select a Stock Transfer to receive.', color: AppColors.negative); return false; }
     if (_lines.isEmpty) { _showSnack('The selected transfer has no lines.', color: AppColors.negative); return false; }
+    final badNumber = QuantityText.problem([
+      for (final l in _lines) ...[
+        ('Received pack', l.productDisplay, l.qtyPackCtrl.text),
+        ('Received loose', l.productDisplay, l.qtyLooseCtrl.text),
+        for (final b in l.batchCandidates) ('Batch ${b.batchNo} quantity', l.productDisplay, b.qtyCtrl.text),
+      ],
+    ]);
+    if (badNumber != null) { _showSnack(badNumber, color: AppColors.negative); return false; }
     for (final l in _lines) {
       final qtyErr = _qtyError(l);
       if (qtyErr != null) { _showSnack(qtyErr, color: AppColors.negative); return false; }
@@ -590,23 +605,29 @@ class _StockReceiptEntryScreenState extends ConsumerState<StockReceiptEntryScree
     }
 
     final hasShortfall = _lines.any((l) => l.shortfallQty > 0.0001);
-    final confirmed = phone ? await _confirmApproval(hasShortfall) : await showDialog<bool>(
-      context: context,
-      builder: (_) => AlertDialog(
-        title: const Text('Approve Stock Receipt'),
-        content: Text(hasShortfall
-            ? 'Once approved, stock will be added to the To Location and the transfer will close. The shortfall on one or more lines will be written off to the Stock Transfer Loss account immediately and finally. This receipt can no longer be edited. Continue?'
-            : 'Once approved, stock will be added to the To Location and the transfer will close. This receipt can no longer be edited. Continue?'),
-        actions: [
-          TextButton(onPressed: () => Navigator.of(context, rootNavigator: true).pop(false), child: const Text('Cancel')),
-          FilledButton(
-            onPressed: () => Navigator.of(context, rootNavigator: true).pop(true),
-            style: FilledButton.styleFrom(backgroundColor: AppColors.secondary),
-            child: const Text('Approve'),
-          ),
-        ],
-      ),
-    );
+    // Plain if/else: the dialog's context is never used after an await.
+    final bool? confirmed;
+    if (phone) {
+      confirmed = await _confirmApproval(hasShortfall);
+    } else {
+      confirmed = await showDialog<bool>(
+        context: context,
+        builder: (_) => AlertDialog(
+          title: const Text('Approve Stock Receipt'),
+          content: Text(hasShortfall
+              ? 'Once approved, stock will be added to the To Location and the transfer will close. The shortfall on one or more lines will be written off to the Stock Transfer Loss account immediately and finally. This receipt can no longer be edited. Continue?'
+              : 'Once approved, stock will be added to the To Location and the transfer will close. This receipt can no longer be edited. Continue?'),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(context, rootNavigator: true).pop(false), child: const Text('Cancel')),
+            FilledButton(
+              onPressed: () => Navigator.of(context, rootNavigator: true).pop(true),
+              style: FilledButton.styleFrom(backgroundColor: AppColors.secondary),
+              child: const Text('Approve'),
+            ),
+          ],
+        ),
+      );
+    }
     if (!mounted || confirmed != true || _status != 'DRAFT' || _busy) return;
 
     final session = ref.read(sessionProvider)!;

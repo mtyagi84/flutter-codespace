@@ -305,27 +305,35 @@ class _StockCountReviewEntryScreenState extends ConsumerState<StockCountReviewEn
     if (_reasonId == null) { _showSnack('Select a Reason.', color: AppColors.negative); return; }
     if (_postableRows.isEmpty) { _showSnack('No variance to post.', color: AppColors.negative); return; }
 
-    final confirmed = Responsive.isMobile(context) ? await _confirmApproval() : await showDialog<bool>(
-      context: context,
-      builder: (_) => AlertDialog(
-        title: const Text('Approve Stock Count Review'),
-        content: Text('This will post a Stock Adjustment for ${_postableRows.length} line(s) and finalize this review. '
-            '${_exceptionRows.isNotEmpty ? '${_exceptionRows.length} exception(s) will be skipped and need manual resolution. ' : ''}'
-            'This cannot be undone. Continue?'),
-        actions: [
-          TextButton(onPressed: () => Navigator.of(context, rootNavigator: true).pop(false), child: const Text('Cancel')),
-          FilledButton(
-            onPressed: () => Navigator.of(context, rootNavigator: true).pop(true),
-            style: FilledButton.styleFrom(backgroundColor: AppColors.secondary),
-            child: const Text('Approve'),
-          ),
-        ],
-      ),
-    );
+    // Plain if/else: the dialog's context is never used after an await.
+    final bool? confirmed;
+    if (Responsive.isMobile(context)) {
+      confirmed = await _confirmApproval();
+    } else {
+      confirmed = await showDialog<bool>(
+        context: context,
+        builder: (_) => AlertDialog(
+          title: const Text('Approve Stock Count Review'),
+          content: Text('This will post a Stock Adjustment for ${_postableRows.length} line(s) and finalize this review. '
+              '${_exceptionRows.isNotEmpty ? '${_exceptionRows.length} exception(s) will be skipped and need manual resolution. ' : ''}'
+              'This cannot be undone. Continue?'),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(context, rootNavigator: true).pop(false), child: const Text('Cancel')),
+            FilledButton(
+              onPressed: () => Navigator.of(context, rootNavigator: true).pop(true),
+              style: FilledButton.styleFrom(backgroundColor: AppColors.secondary),
+              child: const Text('Approve'),
+            ),
+          ],
+        ),
+      );
+    }
     if (confirmed != true || !mounted || _busy) return;
     // Approval posts with the SAVED reason, remarks and as-of date, so the
-    // screen's current values are saved first.
-    if (!await _saveDraft(showSnack: false) || !mounted) return;
+    // screen's current values are saved first. A user who may approve but
+    // not edit approves the saved review; their fields are locked.
+    if (_editable && (!await _saveDraft(showSnack: false) || !mounted)) return;
+    if (!mounted) return;
 
     final session = ref.read(sessionProvider)!;
     setState(() { _approving = true; _actionError = null; });
@@ -461,7 +469,8 @@ class _StockCountReviewEntryScreenState extends ConsumerState<StockCountReviewEn
 
     final canSave    = _status == 'DRAFT' && (_isNew ? canAdd : canEdit);
     final canPost    = !isOffline && _status == 'DRAFT' && canApprove && !_isNew;
-    final locked     = _status != 'DRAFT';
+    // Without edit rights nothing can be saved, so nothing may be changed.
+    final locked     = _status != 'DRAFT' || !canSave;
 
     // Title/subtitle/badge/Print live in the shared TopBar via
     // ScreenHeaderMixin (see CLAUDE.md's "Screen header" pattern) — only the

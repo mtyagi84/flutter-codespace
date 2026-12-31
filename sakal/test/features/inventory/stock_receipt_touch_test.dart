@@ -288,4 +288,93 @@ void main() {
     await t.pumpAndSettle();
     expect(find.text('No matching receipts'), findsOneWidget);
   });
+
+  Future<void> pickTransfer(WidgetTester t) async {
+    await t.tap(find.byKey(const Key('receipt_transfer')));
+    await t.pumpAndSettle();
+    await t.tap(find.text('ST-009'));
+    await t.pumpAndSettle();
+  }
+
+  // Review 2026-12-31, finding 01.
+  testWidgets(
+      'pack-only receipt of 13 units at 12 per carton saves 13, not 12.96',
+      (t) async {
+    _phone(t);
+    when(() => repo.getTransferLines(
+            clientId: any(named: 'clientId'),
+            companyId: any(named: 'companyId'),
+            transferNo: any(named: 'transferNo'),
+            transferDate: any(named: 'transferDate')))
+        .thenAnswer((_) async => [
+              {
+                'serial_no': 1,
+                'product_id': 'prod-001',
+                'product': {'product_code': 'BOX', 'product_name': 'Soap carton', 'tracking_type': 'NONE'},
+                'uom_id': 'uom-ctn',
+                'uom': {'description': 'Carton'},
+                'uom_conversion_factor': 12,
+                'base_qty': 13,
+              },
+            ]);
+    await pumpApp(t, const StockReceiptEntryScreen(),
+        overrides: overrides(),
+        session: testSession().copyWith(qtyEntryMode: 'PACK_ONLY'));
+    await t.pumpAndSettle();
+    await pickTransfer(t);
+    expect(find.text('1.08'), findsOneWidget);
+    expect(find.textContaining('will be written off'), findsNothing);
+
+    await t.tap(find.byKey(const Key('save_receipt')));
+    await t.pumpAndSettle();
+    final line = (verify(() => repo.save(
+            header: any(named: 'header'),
+            lines: captureAny(named: 'lines'),
+            batches: any(named: 'batches'),
+            serials: any(named: 'serials'),
+            userId: any(named: 'userId'))).captured.single as List).single;
+    expect(line['received_base_qty'], 13.0);
+  });
+
+  // Review 2026-12-31, finding 04.
+  testWidgets('a comma in the pack field is refused, never read as zero',
+      (t) async {
+    _phone(t);
+    await pumpApp(t, const StockReceiptEntryScreen(),
+        overrides: overrides(), session: testSession());
+    await t.pumpAndSettle();
+    await pickTransfer(t);
+    await t.enterText(find.byKey(const ValueKey('receipt_pack_1')), '2,5');
+    await t.pumpAndSettle();
+    await t.tap(find.byKey(const Key('save_receipt')));
+    await t.pumpAndSettle();
+    expect(find.textContaining('"2,5", which is not a number'), findsOneWidget);
+    verifyNever(() => repo.save(
+        header: any(named: 'header'),
+        lines: any(named: 'lines'),
+        batches: any(named: 'batches'),
+        serials: any(named: 'serials'),
+        userId: any(named: 'userId')));
+  });
+
+  // Review 2026-12-31, finding 05.
+  testWidgets('the source barcode shows only when barcodes are in use',
+      (t) async {
+    _phone(t);
+    await pumpApp(t, const StockReceiptEntryScreen(),
+        overrides: overrides(), session: testSession());
+    await t.pumpAndSettle();
+    await pickTransfer(t);
+    expect(find.textContaining('600100'), findsNothing);
+    await t.tap(find.byKey(const Key('save_receipt')));
+    await t.pumpAndSettle();
+    final line = (verify(() => repo.save(
+            header: any(named: 'header'),
+            lines: captureAny(named: 'lines'),
+            batches: any(named: 'batches'),
+            serials: any(named: 'serials'),
+            userId: any(named: 'userId'))).captured.single as List).single;
+    // Still saved for traceability.
+    expect(line['barcode'], '600100');
+  });
 }
