@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
@@ -6,7 +7,9 @@ import 'package:sakal/core/config/master_type_keys.dart';
 import 'package:sakal/core/layout/screen_header.dart';
 import 'package:sakal/core/providers/master_cache_providers.dart';
 import 'package:sakal/core/sync/sync_engine.dart';
+import 'package:sakal/core/widgets/sakal_autocomplete.dart';
 import 'package:sakal/core/widgets/sakal_field_card.dart';
+import 'package:sakal/core/widgets/sakal_header_action_button.dart';
 import 'package:sakal/features/purchase/data/models/po_charge_line_model.dart';
 import 'package:sakal/features/purchase/data/models/po_payment_term_model.dart';
 import 'package:sakal/features/purchase/data/models/purchase_order_line_model.dart';
@@ -28,17 +31,9 @@ Future<void> _pumpBriefly(WidgetTester tester, {int times = 5}) async {
   }
 }
 
-/// The line-items grid renders as a mobile SakalLineItemCard (title
-/// "N. <product>") below 600px, and a desktop table row above it — the
-/// flutter_test default viewport (~800x600) is above 600 but below this
-/// app's own 1024px desktop breakpoint elsewhere, so it lands on the
-/// desktop branch by default. Tests asserting the mobile-only card title
-/// text need to force a narrower viewport before pumping.
-void _useMobileViewport(WidgetTester tester) {
-  tester.view.physicalSize = const Size(400, 1600);
-  tester.view.devicePixelRatio = 1.0;
-  addTearDown(tester.view.reset);
-}
+/// Labels of the desktop TopBar action buttons the screen registered.
+List<String> _actionLabels(ScreenHeaderInfo? header) =>
+    (header?.actions ?? const []).whereType<SakalHeaderActionButton>().map((b) => b.label).toList();
 
 /// SakalFieldCard renders its label as a raw RichText, not wrapped in
 /// Text/Text.rich — find.text()/find.textContaining() don't reliably match
@@ -151,7 +146,7 @@ void main() {
   group('New (blank) purchase order', () {
     testWidgets('renders the blank form with all key fields, one auto-added blank line, and the charges/payment-terms sections',
         (tester) async {
-      _useMobileViewport(tester); // asserts '1. New Line' — the mobile-only SakalLineItemCard title
+      // Desktop table; the phone layout is tested in purchase_order_touch_test.dart.
       await pumpApp(tester, const PurchaseOrderEntryScreen(), overrides: overrides(), session: testSession());
       await tester.pumpAndSettle();
 
@@ -175,7 +170,7 @@ void main() {
       // "no lines" empty state is never actually reachable on this screen.
       expect(find.text('Line Items'), findsOneWidget);
       expect(find.text('No line items yet.'), findsNothing);
-      expect(find.text('1. New Line'), findsOneWidget);
+      expect(find.byType(SakalAutocomplete<Map<String, dynamic>>), findsNWidgets(2)); // supplier + the blank line's product
       expect(find.text('Add Item'), findsOneWidget);
 
       // Charges section is always present, even when empty.
@@ -188,14 +183,8 @@ void main() {
       expect(find.text('No payment terms added.'), findsOneWidget);
       expect(find.text('Add Term'), findsNothing); // no configured payment-term masters in this fixture
 
-      // This test forces a MOBILE viewport (_useMobileViewport above) — the
-      // button-consolidation pilot is desktop-only, so Save Draft still
-      // comes from the body's own Wrap row here; header.actions stays
-      // exactly as it always was on mobile (empty, since there's no order
-      // number yet for a Print button either).
-      expect(find.text('Save Draft'), findsOneWidget);
-      expect(header?.actions, isEmpty);
-      expect(find.text('Approve'), findsNothing);
+      // Desktop actions live in the TopBar: Save Draft only, no number yet.
+      expect(_actionLabels(header), ['Save Draft']);
     });
 
     testWidgets('blocks save and shows a validation message when no supplier is selected', (tester) async {
@@ -286,8 +275,6 @@ void main() {
 
     testWidgets('loads and displays every field from the saved header and line', (tester) async {
       stubExistingDraft();
-      _useMobileViewport(tester); // asserts '1. [WID-A] Widget A' — the mobile-only SakalLineItemCard title
-
       await pumpApp(
         tester,
         const PurchaseOrderEntryScreen(editOrderNo: 'PO-001', editOrderDate: '2026-07-01'),
@@ -307,7 +294,7 @@ void main() {
       expect(find.text('Test User'), findsOneWidget); // Buyer dropdown
 
       // Line — untracked product, single line loaded from the saved draft.
-      expect(find.text('1. [WID-A] Widget A'), findsOneWidget);
+      expect(find.text('[WID-A] Widget A'), findsOneWidget);
       expect(find.text('Piece'), findsOneWidget);
       expect(find.text('10.0'), findsOneWidget); // qtyPackCtrl set via l.qtyPack.toString()
       expect(find.text('25.0'), findsOneWidget); // rateCtrl set via l.rate.toString()
@@ -322,13 +309,9 @@ void main() {
       expect(find.text('Bill To Address'), findsOneWidget);
       expect(find.text('Ship To Address'), findsOneWidget);
 
-      // This test forces a MOBILE viewport (_useMobileViewport above) — the
-      // button-consolidation pilot is desktop-only, so Save Draft still
-      // comes from the body's own Wrap row here; header.actions stays
-      // exactly as it always was on mobile (Print only).
-      expect(find.text('Save Draft'), findsOneWidget);
-      expect(find.text('Approve'), findsNothing); // canApprove defaults false from the harness's empty menuProvider
-      expect(header?.actions.length, 1); // Print only, on mobile
+      // canApprove defaults false from the harness's empty menuProvider.
+      expect(_actionLabels(header), containsAll(['Save Draft', 'Print']));
+      expect(_actionLabels(header), isNot(contains('Approve')));
     });
 
     testWidgets('editing remarks and saving calls the repository with the updated payload', (tester) async {
@@ -468,30 +451,29 @@ void main() {
             locationId: any(named: 'locationId'),
           )).thenAnswer((_) async => {'current_stock': 0.0, 'reorder_level': 0.0});
 
-      _useMobileViewport(tester); // asserts '1. New Line' / '1. [WID-A] Widget A' — the mobile-only SakalLineItemCard title
       await pumpApp(tester, const PurchaseOrderEntryScreen(), overrides: overrides(), session: testSession());
       await tester.pumpAndSettle();
 
       // _init() auto-adds one blank line for a brand-new DIRECT order — no
-      // "Add Item" tap needed, unlike GRN/Stock Transfer Request.
-      expect(find.text('1. New Line'), findsOneWidget);
-
-      final productField = fieldInCard('Product', () => find.byType(TextFormField));
+      // "Add Item" tap needed. Its product field is the second autocomplete.
+      final productField = find.descendant(
+        of: find.byType(SakalAutocomplete<Map<String, dynamic>>).last,
+        matching: find.byType(TextFormField),
+      );
       await tester.enterText(productField, 'Widget');
       await tester.pumpAndSettle();
 
-      expect(find.text('[WID-A] Widget A'), findsOneWidget);
-
-      await tester.tap(find.text('[WID-A] Widget A'));
+      expect(find.text('[WID-A] Widget A'), findsWidgets);
+      // Enter selects the highlighted option (a tap can miss the overlay).
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
       await tester.pumpAndSettle();
 
       // _onProductSelected sets row.productId/productDisplay (line title, a
       // plain Text — updates on rebuild, no remount needed) and
       // row.rateCtrl.text from last_purchase_cost (TextEditingController-
       // bound, not `initialValue`-driven, so it also updates live).
-      expect(find.text('1. [WID-A] Widget A'), findsOneWidget);
-      final rateField = fieldInCard('Rate', () => find.byType(TextFormField));
-      expect(tester.widget<TextFormField>(rateField).controller!.text, '25.5');
+      expect(find.text('[WID-A] Widget A'), findsOneWidget);
+      expect(find.widgetWithText(TextFormField, '25.5'), findsOneWidget);
     });
   });
 }

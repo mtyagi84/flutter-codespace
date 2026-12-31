@@ -18,7 +18,12 @@ import '../../../../core/utils/app_number_format.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
 import '../../../../core/sync/sync_engine.dart';
-import '../../../../core/utils/local_id.dart';
+import '../../../../core/utils/deferred_row_disposal.dart';
+import '../../../../core/utils/product_lookup.dart';
+import '../../../../core/utils/quantity_text.dart';
+import '../../../../core/widgets/mobile_document_picker.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
+import '../../../../core/widgets/mobile_product_picker.dart';
 import '../../../../core/widgets/offline_banner.dart';
 import '../../../../core/widgets/pending_sync_badge.dart';
 import '../../../../core/widgets/sakal_autocomplete.dart';
@@ -26,15 +31,16 @@ import '../../../../core/widgets/sakal_field_card.dart';
 import '../../../../core/widgets/sakal_field_row.dart';
 import '../../../../core/widgets/sakal_financial_summary_card.dart';
 import '../../../../core/widgets/sakal_header_action_button.dart';
-import '../../../../core/widgets/sakal_line_item_card.dart';
 import '../../../../core/widgets/sakal_scrollable_table.dart';
 import '../../../../core/widgets/sakal_table_header_bar.dart';
 import '../../domain/repositories/purchase_order_repository.dart';
 import '../providers/purchase_order_providers.dart';
 
+part 'purchase_order_phone.dart';
+
 // ── UI-state row classes (live editing — not DB models) ──────────────────────
 
-class _POLineRow {
+class _POLineRow implements DisposableRow {
   String? productId;
   String  productDisplay = '';
   final TextEditingController barcodeCtrl  = TextEditingController();
@@ -75,12 +81,13 @@ class _POLineRow {
   double chargeAmount   = 0;
   double landedAmount   = 0;
 
-  double get qtyPack        => double.tryParse(qtyPackCtrl.text) ?? 0;
-  double get qtyLoose       => double.tryParse(qtyLooseCtrl.text) ?? 0;
+  double get qtyPack        => QuantityText.value(qtyPackCtrl.text);
+  double get qtyLoose       => QuantityText.value(qtyLooseCtrl.text);
   double get convFactor     => double.tryParse(convFactorCtrl.text) ?? 1;
-  double get rate           => double.tryParse(rateCtrl.text) ?? 0;
-  double get discountPct    => double.tryParse(discountPctCtrl.text) ?? 0;
+  double get rate           => QuantityText.value(rateCtrl.text);
+  double get discountPct    => QuantityText.value(discountPctCtrl.text);
 
+  @override
   void dispose() {
     barcodeScan?.dispose();
     barcodeCtrl.dispose(); barcodeFocusNode.dispose();
@@ -89,15 +96,16 @@ class _POLineRow {
   }
 }
 
-class _PaymentTermRow {
+class _PaymentTermRow implements DisposableRow {
   String? termId;
   String  termName = '';
   final TextEditingController descCtrl = TextEditingController();
 
+  @override
   void dispose() => descCtrl.dispose();
 }
 
-class _ChargeRow {
+class _ChargeRow implements DisposableRow {
   String  chargeId;
   String  chargeName;
   bool    isTaxable;
@@ -122,8 +130,9 @@ class _ChargeRow {
     String initialValue = '0',
   }) : valueCtrl = TextEditingController(text: initialValue);
 
-  double get value => double.tryParse(valueCtrl.text) ?? 0;
+  double get value => QuantityText.value(valueCtrl.text);
 
+  @override
   void dispose() => valueCtrl.dispose();
 }
 
@@ -139,7 +148,8 @@ class PurchaseOrderEntryScreen extends ConsumerStatefulWidget {
 }
 
 class _PurchaseOrderEntryScreenState extends ConsumerState<PurchaseOrderEntryScreen>
-    with ScreenPermissionMixin<PurchaseOrderEntryScreen>, ScreenHeaderMixin<PurchaseOrderEntryScreen> {
+    with ScreenPermissionMixin<PurchaseOrderEntryScreen>, ScreenHeaderMixin<PurchaseOrderEntryScreen>,
+        DeferredRowDisposal<PurchaseOrderEntryScreen> {
   // Same key as the list screen — the entry screen is not itself a menu
   // item, per the shared ERP navigation pattern (Menu -> List -> Entry).
   @override String get screenName => RouteNames.purchaseOrders;
@@ -157,8 +167,13 @@ class _PurchaseOrderEntryScreenState extends ConsumerState<PurchaseOrderEntryScr
     final canApproveNow = _status == 'DRAFT' && !isOffline && canApprove && _orderNo != null;
     final showDesktopActions = !Responsive.isMobile(context);
     return ScreenHeaderInfo(
-      title: _orderNo != null ? 'Purchase Order · $_orderNo' : 'New Purchase Order',
-      subtitle: locked ? null : (_orderNo != null ? 'Draft' : 'Unsaved draft'),
+      title: showDesktopActions
+          ? (_orderNo != null ? 'Purchase Order · $_orderNo' : 'New Purchase Order')
+          : (_orderNo ?? 'New purchase order'),
+      subtitle: !showDesktopActions && _orderNo != null
+          ? (_status == 'DRAFT' ? 'Purchase order · Draft' : 'Purchase order')
+          : locked ? null : (_orderNo != null ? 'Draft' : 'Unsaved draft'),
+      mobileBackgroundColor: pine,
       badgeText: locked ? _status : null,
       badgeColor: locked
           ? (_status == 'APPROVED' ? AppColors.positive : _status == 'CANCELLED' ? AppColors.negative : AppColors.secondary)
@@ -187,11 +202,13 @@ class _PurchaseOrderEntryScreenState extends ConsumerState<PurchaseOrderEntryScr
                   loading: _printing, onPressed: _printing ? null : _printPO,
                 ),
             ]
-          : [
-              if (_canCopy) _buildCopyButton(),
-              if (_orderNo != null) _buildPrintButton(),
-            ],
+          : const [],
     );
+  }
+
+  @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
   }
 
   PurchaseOrderRepository get _ds => ref.read(purchaseOrderRepositoryProvider);
@@ -256,6 +273,13 @@ class _PurchaseOrderEntryScreenState extends ConsumerState<PurchaseOrderEntryScr
   bool    _printing = false;
   String? _actionError;
 
+  bool _picking = false;
+  bool _alertOpen = false;
+  bool _dirty = false;
+  void _updatePhone(VoidCallback update) => setState(update);
+  bool get _busy => _saving || _approving || _picking;
+  bool get _editable => _status == 'DRAFT' && (_orderNo == null ? canAdd : canEdit);
+
   @override
   void initState() {
     super.initState();
@@ -270,6 +294,7 @@ class _PurchaseOrderEntryScreenState extends ConsumerState<PurchaseOrderEntryScr
     for (final l in _lines) { l.dispose(); }
     for (final c in _charges) { c.dispose(); }
     for (final t in _paymentTerms) { t.dispose(); }
+    disposeDeferredRows();
     super.dispose();
   }
 
@@ -318,8 +343,9 @@ class _PurchaseOrderEntryScreenState extends ConsumerState<PurchaseOrderEntryScr
         _poCurrencyId = null;
         if (mounted) setState(() { _loading = false; _addLine(); });
       }
-    } catch (e) {
-      if (mounted) setState(() { _loading = false; _error = 'Could not load data: $e'; });
+    } catch (e, st) {
+      AppLogger.error('PurchaseOrderInit', e, st);
+      if (mounted) setState(() { _loading = false; _error = ErrorPresenter.format(e, action: 'load this purchase order'); });
     }
   }
 
@@ -344,7 +370,11 @@ class _PurchaseOrderEntryScreenState extends ConsumerState<PurchaseOrderEntryScr
     try {
       final header = await _ds.getHeader(clientId: session.clientId, companyId: session.companyId,
           orderNo: orderNo, orderDate: orderDate);
-      if (header == null || !mounted) { setState(() => _loading = false); return; }
+      if (!mounted) return;
+      if (header == null) {
+        setState(() { _loading = false; _error = 'This purchase order could not be found.'; });
+        return;
+      }
       final lines   = await _ds.getLines(clientId: session.clientId, companyId: session.companyId,
           orderNo: orderNo, orderDate: header.orderDate);
       final charges = await _ds.getCharges(clientId: session.clientId, companyId: session.companyId,
@@ -352,9 +382,10 @@ class _PurchaseOrderEntryScreenState extends ConsumerState<PurchaseOrderEntryScr
       final terms   = await _ds.getPaymentTerms(clientId: session.clientId, companyId: session.companyId,
           orderNo: orderNo, orderDate: header.orderDate);
 
-      for (final l in _lines) { l.dispose(); }
-      for (final c in _charges) { c.dispose(); }
-      for (final t in _paymentTerms) { t.dispose(); }
+      if (!mounted) return;
+      _lines.forEach(deferRowDisposal);
+      _charges.forEach(deferRowDisposal);
+      _paymentTerms.forEach(deferRowDisposal);
       _lines.clear();
       _charges.clear();
       _paymentTerms.clear();
@@ -430,10 +461,12 @@ class _PurchaseOrderEntryScreenState extends ConsumerState<PurchaseOrderEntryScr
           _preparedByName   = _resolveUserName(header.createdBy);
           _authorisedByName = _resolveUserName(header.approvedBy);
           _loading = false;
+          _dirty = false;
         });
       }
-    } catch (e) {
-      if (mounted) setState(() { _loading = false; _error = 'Could not load purchase order: $e'; });
+    } catch (e, st) {
+      AppLogger.error('PurchaseOrderLoad', e, st);
+      if (mounted) setState(() { _loading = false; _error = ErrorPresenter.format(e, action: 'load this purchase order'); });
     }
   }
 
@@ -455,7 +488,10 @@ class _PurchaseOrderEntryScreenState extends ConsumerState<PurchaseOrderEntryScr
 
   void _addLine() => setState(() => _lines.add(_newLineRow()));
 
-  void _removeLine(_POLineRow row) => setState(() { row.dispose(); _lines.remove(row); });
+  void _removeLine(_POLineRow row) {
+    setState(() => _lines.remove(row));
+    deferRowDisposal(row);
+  }
 
   void _addCharge() {
     if (_additionalCharges.isEmpty) return;
@@ -473,7 +509,10 @@ class _PurchaseOrderEntryScreenState extends ConsumerState<PurchaseOrderEntryScr
     )));
   }
 
-  void _removeCharge(_ChargeRow row) => setState(() { row.dispose(); _charges.remove(row); });
+  void _removeCharge(_ChargeRow row) {
+    setState(() => _charges.remove(row));
+    deferRowDisposal(row);
+  }
 
   void _addPaymentTerm() {
     if (_paymentTermMasters.isEmpty) return;
@@ -483,7 +522,10 @@ class _PurchaseOrderEntryScreenState extends ConsumerState<PurchaseOrderEntryScr
       ..termName = first['description'] as String));
   }
 
-  void _removePaymentTerm(_PaymentTermRow row) => setState(() { row.dispose(); _paymentTerms.remove(row); });
+  void _removePaymentTerm(_PaymentTermRow row) {
+    setState(() => _paymentTerms.remove(row));
+    deferRowDisposal(row);
+  }
 
   bool _isDuplicateProduct(String productId, {required _POLineRow excluding}) =>
       _lines.any((l) => l != excluding && l.productId == productId);
@@ -510,9 +552,9 @@ class _PurchaseOrderEntryScreenState extends ConsumerState<PurchaseOrderEntryScr
       row.rateCtrl.text  = cost.toString();
     });
     if (!fromBarcode) await _loadUomOptionsForLine(row, productId);
-    if (_locationId != null) {
-      final snap = await _ds.getProductStockSnapshot(productId: row.productId!, locationId: _locationId!);
-      if (mounted) {
+    if (_locationId != null && mounted && row.productId == productId) {
+      final snap = await _ds.getProductStockSnapshot(productId: productId, locationId: _locationId!);
+      if (mounted && _lines.contains(row) && row.productId == productId) {
         setState(() {
           row.qtyOnHandAtOrder    = snap['current_stock'] ?? 0;
           row.reorderLevelAtOrder = snap['reorder_level'] ?? 0;
@@ -689,6 +731,24 @@ class _PurchaseOrderEntryScreenState extends ConsumerState<PurchaseOrderEntryScr
   // ── Save / Approve ────────────────────────────────────────────────────────
 
   Future<bool> _saveDraft() async {
+    if (_busy || !_editable) return false;
+    final badNumber = QuantityText.problem([
+      ('Rate to base', 'this order', _rateToBaseCtrl.text),
+      ('Rate to local', 'this order', _rateToLocalCtrl.text),
+      for (final l in _lines.where((l) => l.productId != null)) ...[
+        ('Pack quantity', l.productDisplay, l.qtyPackCtrl.text),
+        ('Loose quantity', l.productDisplay, l.qtyLooseCtrl.text),
+        ('Rate', l.productDisplay, l.rateCtrl.text),
+        ('Discount %', l.productDisplay, l.discountPctCtrl.text),
+      ],
+      for (final c in _charges) (c.amountOrPercent == 'PERCENT' ? 'Percent' : 'Amount', c.chargeName, c.valueCtrl.text),
+    ]);
+    if (badNumber != null) { _showSnack(badNumber, color: AppColors.negative); return false; }
+    final badDiscount = _lines.where((l) => l.productId != null && l.discountPct > 100).firstOrNull;
+    if (badDiscount != null) {
+      _showSnack('Discount for ${badDiscount.productDisplay} cannot be more than 100%.', color: AppColors.negative);
+      return false;
+    }
     if (_supplierId == null) { _showSnack('Select a supplier.'); return false; }
     if (_poCurrencyId == null) { _showSnack('Select a currency.'); return false; }
     if (_locationId == null) { _showSnack('Select a location.'); return false; }
@@ -789,25 +849,24 @@ class _PurchaseOrderEntryScreenState extends ConsumerState<PurchaseOrderEntryScr
         'description': t.descCtrl.text,
       }).toList();
 
+      final repository = _ds;
       if (session.offlineMode) {
-        final localId = generateLocalId();
-        await ref.read(syncEngineProvider).enqueue(
+        // queueDraft re-uses the pending entry when a LOCAL draft is saved
+        // again, instead of queueing a second copy. The header sends '' for
+        // a new order, so the pending id is passed as the number when known.
+        final localId = await ref.read(syncEngineProvider).queueDraft(
           documentType: 'PURCHASE_ORDER',
-          documentId:   localId,
+          numberField:  'order_no',
           endpoint:     '/rpc/fn_save_purchase_order',
-          payload:      {'p_header': header, 'p_lines': lines, 'p_charges': charges,
+          payload:      {'p_header': {...header, 'order_no': _orderNo}, 'p_lines': lines, 'p_charges': charges,
               'p_payment_terms': paymentTerms, 'p_user_id': session.userId},
-        );
-        // Cache locally so the PO is readable in the entry screen while still offline.
-        await _ds.cacheOrderLocally(
-          effectiveOrderNo: localId,
-          header: header,
-          lines:  lines,
-          charges: charges,
-          paymentTerms: paymentTerms,
+          // Cache locally so the PO is readable in the entry screen while still offline.
+          cache: (id) => repository.cacheOrderLocally(
+            effectiveOrderNo: id, header: header, lines: lines, charges: charges, paymentTerms: paymentTerms,
+          ),
         );
         if (mounted) {
-          setState(() { _orderNo = localId; _saving = false; });
+          setState(() { _orderNo = localId; _saving = false; _dirty = false; });
           _showSnack('Saved offline — will sync when online.', color: AppColors.secondary);
           return true;
         }
@@ -818,7 +877,7 @@ class _PurchaseOrderEntryScreenState extends ConsumerState<PurchaseOrderEntryScr
         unawaited(_ds.cacheOrderLocally(
             effectiveOrderNo: orderNo, header: header, lines: lines, charges: charges, paymentTerms: paymentTerms));
         if (mounted) {
-          setState(() { _orderNo = orderNo; _saving = false; });
+          setState(() { _orderNo = orderNo; _saving = false; _dirty = false; });
           _showSnack('Draft saved — $orderNo', color: AppColors.positive);
           return true;
         }
@@ -839,7 +898,9 @@ class _PurchaseOrderEntryScreenState extends ConsumerState<PurchaseOrderEntryScr
   bool get _canCopy => _orderNo != null && canCopy;
 
   Future<void> _applyCopy() async {
+    if (_busy) return;
     setState(() {
+      _dirty = true;
       _orderNo   = null;           // becomes a new unsaved draft
       _orderDate = DateTime.now(); // default to today
       _status    = 'DRAFT';
@@ -882,8 +943,7 @@ class _PurchaseOrderEntryScreenState extends ConsumerState<PurchaseOrderEntryScr
   // UUID->name resolution already done on this screen (buyer, etc.).
   String? _resolveUserName(String? userId) {
     if (userId == null) return null;
-    final match = _users.firstWhere((u) => u['id'] == userId, orElse: () => const {});
-    return match['full_name'] as String?;
+    return _users.where((u) => u['id'] == userId).firstOrNull?['full_name'] as String?;
   }
 
   Map<String, dynamic> _buildPrintDocument(Map<String, dynamic> company) {
@@ -969,13 +1029,20 @@ class _PurchaseOrderEntryScreenState extends ConsumerState<PurchaseOrderEntryScr
   }
 
   Future<void> _approveOrder() async {
+    if (_busy || _orderNo == null || !canApprove || _status != 'DRAFT') return;
+    if (ref.read(sessionProvider)?.offlineMode ?? false) return;
     final validationError = _validateForApprove();
     if (validationError != null) {
       _showSnack(validationError, color: AppColors.negative);
       return;
     }
 
-    final confirmed = await showDialog<bool>(
+    // Plain if/else: the dialog's context is never used after an await.
+    final bool? confirmed;
+    if (Responsive.isMobile(context)) {
+      confirmed = await _confirmApproval();
+    } else {
+      confirmed = await showDialog<bool>(
       context: context,
       builder: (_) => AlertDialog(
         title: const Text('Approve Purchase Order'),
@@ -990,12 +1057,15 @@ class _PurchaseOrderEntryScreenState extends ConsumerState<PurchaseOrderEntryScr
         ],
       ),
     );
-    if (confirmed != true) return;
-
-    if (_orderNo == null) {
-      final saved = await _saveDraft();
-      if (!saved) return;
     }
+    if (confirmed != true || !mounted || _busy) return;
+
+    // Approval posts the SAVED order, so what is on screen is saved first —
+    // approving used to send the older server copy when edits were unsaved.
+    // A user who may approve but not edit approves the saved order; their
+    // fields are locked, so there is nothing unsaved.
+    if (_editable && !await _saveDraft()) return;
+    if (!mounted) return;
 
     final session = ref.read(sessionProvider)!;
     setState(() { _approving = true; _actionError = null; });
@@ -1006,6 +1076,8 @@ class _PurchaseOrderEntryScreenState extends ConsumerState<PurchaseOrderEntryScr
       if (mounted) {
         setState(() { _status = 'APPROVED'; _approving = false; });
         _showSnack('$_orderNo approved.', color: AppColors.positive);
+        // Reload so the screen shows what the server holds now.
+        await _loadExisting(_orderNo!, _fmtDate(_orderDate));
       }
     } catch (e, st) {
       AppLogger.error('PurchaseOrderApprove', e, st);
@@ -1025,7 +1097,23 @@ class _PurchaseOrderEntryScreenState extends ConsumerState<PurchaseOrderEntryScr
 
   void _showSnack(String msg, {Color? color}) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg), backgroundColor: color));
+    final phone = Responsive.isMobile(context);
+    // Validation messages come without a colour, so anything that is not a
+    // success or info colour is a problem on the phone.
+    if (phone && color != AppColors.positive && color != AppColors.secondary) {
+      unawaited(_problem(msg));
+      return;
+    }
+    final messenger = ScaffoldMessenger.of(context);
+    if (phone) messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(SnackBar(
+      content: Text(msg),
+      backgroundColor: phone ? pine : color,
+      behavior: phone ? SnackBarBehavior.floating : null,
+      margin: phone ? const EdgeInsets.fromLTRB(
+        DocumentUi.edge, DocumentUi.sm, DocumentUi.edge, DocumentUi.reviewHeight,
+      ) : null,
+    ));
   }
 
   Future<void> _pickDate(DateTime? current, ValueChanged<DateTime> onPicked) async {
@@ -1046,7 +1134,8 @@ class _PurchaseOrderEntryScreenState extends ConsumerState<PurchaseOrderEntryScr
 
     final canSave      = _status == 'DRAFT' && (_orderNo == null ? canAdd : canEdit);
     final showApprove  = _status == 'DRAFT' && !isOffline && canApprove && _orderNo != null;
-    final locked       = _status != 'DRAFT';
+    // Without edit rights nothing can be saved, so nothing may be changed.
+    final locked       = _status != 'DRAFT' || !canSave;
 
     // Title/subtitle/status-badge/actions now live in the shared TopBar via
     // ScreenHeaderMixin on desktop — see CLAUDE.md's "Screen header"
@@ -1054,17 +1143,15 @@ class _PurchaseOrderEntryScreenState extends ConsumerState<PurchaseOrderEntryScr
     // spare AppBar width there — user-confirmed, same reasoning as the
     // company-name fix).
     refreshScreenHeader();
+    // AppShell already owns the mobile offline banner.
+    if (isMobile) {
+      return _OrderPhone(page: this, edit: !locked, save: canSave, approve: showApprove);
+    }
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (isOffline) const OfflineBanner(),
-
-        if (isMobile && (canSave || showApprove))
-          Padding(
-            padding: const EdgeInsets.fromLTRB(24, 16, 24, 8),
-            child: _buildActionButtons(canSave: canSave, canApprove: showApprove),
-          ),
 
         Expanded(
           child: _loading
@@ -1392,8 +1479,6 @@ class _PurchaseOrderEntryScreenState extends ConsumerState<PurchaseOrderEntryScr
         const SizedBox(height: 8),
         if (_lines.isEmpty)
           const Padding(padding: EdgeInsets.all(16), child: Text('No line items yet.'))
-        else if (isMobile)
-          ...lineWidgets
         else
           SakalScrollableTable(
             header: _buildLinesHeader(showBarcode, showLooseQty),
@@ -1615,45 +1700,6 @@ class _PurchaseOrderEntryScreenState extends ConsumerState<PurchaseOrderEntryScr
       ]),
     ]);
 
-    if (isMobile) {
-      // 2-column grid instead of a loose Wrap — same reasoning/approach as
-      // grn_entry_screen.dart's own mobile line-card fix.
-      final secondaryFields = <Widget>[
-        if (showBarcode) barcodeField,
-        uomField,
-        convFactorField,
-        qtyPackField,
-        if (showLooseQty) qtyLooseField,
-        rateField,
-        discField,
-        taxGroupField,
-        departmentField,
-        consumptionAreaField,
-        finalAmountField,
-        landedField,
-      ];
-      final pairedRows = <Widget>[];
-      for (var i = 0; i < secondaryFields.length; i += 2) {
-        pairedRows.add(SakalFieldRow(
-          isMobile: true,
-          children: secondaryFields.sublist(i, (i + 2).clamp(0, secondaryFields.length)),
-        ));
-        if (i + 2 < secondaryFields.length) pairedRows.add(const SizedBox(height: 8));
-      }
-      return SakalLineItemCard(
-        title: '${idx + 1}. ${row.productDisplay.isEmpty ? 'New Line' : row.productDisplay}',
-        onDelete: locked ? null : () => _removeLine(row),
-        fields: const [],
-        body: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          productField,
-          const SizedBox(height: 8),
-          ...pairedRows,
-          const SizedBox(height: 8),
-          descBody,
-        ]),
-      );
-    }
-
     // Desktop — a continuous row under _buildLinesHeader's dark bar, same
     // left-to-right column order/widths as that header so the two stay
     // pixel-aligned (see the "Line-items grid" mandatory pattern in CLAUDE.md).
@@ -1790,42 +1836,16 @@ class _PurchaseOrderEntryScreenState extends ConsumerState<PurchaseOrderEntryScr
 
   // ── Action buttons ────────────────────────────────────────────────────────
 
-  Widget _buildCopyButton() => Tooltip(
-    message: 'Copy to new Purchase Order',
-    child: IconButton(
-      icon: const Icon(Icons.copy_outlined),
-      color: AppColors.primary,
-      onPressed: _applyCopy,
-    ),
-  );
-
   Widget _buildPrintButton() => Tooltip(
     message: _printing ? 'Preparing PDF…' : 'Print / Save as PDF',
     child: IconButton(
       icon: _printing
           ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
           : const Icon(Icons.print_outlined),
-      color: AppColors.primary,
-      onPressed: _printing ? null : _printPO,
+      color: Responsive.isMobile(context) ? green : AppColors.primary,
+      onPressed: _printing || _busy ? null : _printPO,
     ),
   );
-
-  Widget _buildActionButtons({required bool canSave, required bool canApprove}) => Row(children: [
-    if (canSave) FilledButton(
-      onPressed: _saving ? null : () => _saveDraft(),
-      child: _saving
-          ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-          : const Text('Save Draft'),
-    ),
-    if (canSave && canApprove) const SizedBox(width: 12),
-    if (canApprove) FilledButton(
-      onPressed: _approving ? null : _approveOrder,
-      style: FilledButton.styleFrom(backgroundColor: AppColors.secondary),
-      child: _approving
-          ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-          : const Text('Approve'),
-    ),
-  ]);
 
   // ── Generic search field (Autocomplete wrapper) ──────────────────────────
 

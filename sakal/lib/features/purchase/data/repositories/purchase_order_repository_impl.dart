@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../../../../core/utils/product_lookup.dart';
 import '../../../../core/database/datasources/generic_lookup_local_ds.dart';
 import '../../../../core/database/datasources/tax_group_members_local_ds.dart';
 import '../../../../core/database/datasources/tax_rates_local_ds.dart';
@@ -183,20 +184,27 @@ class PurchaseOrderRepositoryImpl implements PurchaseOrderRepository {
     required String clientId,
     required String companyId,
     String? search,
+    ProductLookup? lookup,
   }) async {
+    // Prefer the full synced catalog offline (same as GRN); the picker's own
+    // small cache is the fallback on a device that never synced products.
+    if (_isOffline && _local != null && await _local.hasCatalog(clientId, companyId)) {
+      return _local.getProductsForPicker(clientId: clientId, companyId: companyId, search: search, lookup: lookup);
+    }
     if (_isOffline && _lookupLocal != null) {
       final all = await _lookupLocal.getLookups(cacheKey: 'PO_PRODUCT_PICKER', clientId: clientId, companyId: companyId);
+      if (lookup != null) return lookup.matches(all, search ?? '');
       if (search == null || search.isEmpty) return all;
       final s = search.toLowerCase();
       return all.where((p) =>
           (p['product_code'] as String? ?? '').toLowerCase().contains(s) ||
           (p['product_name'] as String? ?? '').toLowerCase().contains(s)).toList();
     }
-    final rows = await _remote.getProductsForPicker(clientId: clientId, companyId: companyId, search: search);
+    final rows = await _remote.getProductsForPicker(clientId: clientId, companyId: companyId, search: search, lookup: lookup);
     // Only cache the unfiltered page — caching every search term's result
     // separately isn't worth it, and this still gives offline sessions the
     // most commonly needed (unfiltered) picker list.
-    if (_lookupLocal != null && (search == null || search.isEmpty)) {
+    if (lookup == null && _lookupLocal != null && (search == null || search.isEmpty)) {
       unawaited(_lookupLocal.upsertLookups(
         cacheKey: 'PO_PRODUCT_PICKER', rows: rows, idOf: (r) => r['id'] as String,
         clientId: clientId, companyId: companyId,

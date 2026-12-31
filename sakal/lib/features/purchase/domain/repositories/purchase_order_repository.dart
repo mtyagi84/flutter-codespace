@@ -1,3 +1,4 @@
+import '../../../../core/utils/product_lookup.dart';
 import '../../data/models/po_charge_line_model.dart';
 import '../../data/models/po_payment_term_model.dart';
 import '../../data/models/purchase_order_line_model.dart';
@@ -81,6 +82,7 @@ abstract class PurchaseOrderRepository {
     required String clientId,
     required String companyId,
     String? search,
+    ProductLookup? lookup,
   });
 
   Future<Map<String, dynamic>?> getProductByBarcode({

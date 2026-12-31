@@ -307,6 +307,7 @@ final appRouter = GoRouter(
         final path = state.topRoute?.path ?? state.uri.path;
         final directory = path == RouteNames.dashboard || path == RouteNames.module || path == RouteNames.group;
         final document = path == RouteNames.salesInvoices || path == RouteNames.salesInvoiceEntry ||
+            path == RouteNames.purchaseOrders || path == RouteNames.purchaseOrderEntry ||
             path == RouteNames.goodsReceipt || path == RouteNames.grnEntry ||
             path == RouteNames.salesOrders || path == RouteNames.salesOrderEntry ||
             path == RouteNames.salesDeliveries || path == RouteNames.salesDeliveryEntry ||

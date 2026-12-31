@@ -9,12 +9,17 @@ import '../../../../core/theme/theme_presets.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
 import '../../../../core/sync/sync_engine.dart';
+import '../../../../core/utils/app_number_format.dart';
+import '../../../../core/widgets/mobile_document_list.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
 import '../../../../core/widgets/offline_banner.dart';
 import '../../../../core/widgets/pending_sync_badge.dart';
 import '../../../../core/widgets/sakal_adaptive_list.dart';
 import '../../../../core/widgets/sakal_field_card.dart';
 import '../../data/models/purchase_order_model.dart';
 import '../providers/purchase_order_providers.dart';
+
+part 'purchase_order_list_phone.dart';
 
 class PurchaseOrderListScreen extends ConsumerStatefulWidget {
   const PurchaseOrderListScreen({super.key});
@@ -29,8 +34,10 @@ class _PurchaseOrderListScreenState extends ConsumerState<PurchaseOrderListScree
 
   @override
   ScreenHeaderInfo buildScreenHeader() => ScreenHeaderInfo(
-        title: 'Purchase Orders',
-        actions: canAdd
+        title: Responsive.isMobile(context) ? 'Purchase orders' : 'Purchase Orders',
+        subtitle: Responsive.isMobile(context) ? ref.read(sessionProvider)?.companyName : null,
+        mobileBackgroundColor: pine,
+        actions: canAdd && !Responsive.isMobile(context)
             ? [
                 Padding(
                   padding: const EdgeInsets.only(right: 8),
@@ -73,7 +80,15 @@ class _PurchaseOrderListScreenState extends ConsumerState<PurchaseOrderListScree
     super.dispose();
   }
 
+  int _loadVersion = 0;
+
+  @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
+  }
+
   Future<void> _load() async {
+    final version = ++_loadVersion;
     final session = ref.read(sessionProvider)!;
     setState(() { _loading = true; _error = null; });
     try {
@@ -85,7 +100,7 @@ class _PurchaseOrderListScreenState extends ConsumerState<PurchaseOrderListScree
         ),
         ref.read(syncEngineProvider).pendingDocumentIds('PURCHASE_ORDER'),
       ]);
-      if (mounted) {
+      if (mounted && version == _loadVersion) {
         setState(() {
           _orders     = results[0] as List<PurchaseOrderModel>;
           _pendingIds = results[1] as Set<String>;
@@ -93,7 +108,7 @@ class _PurchaseOrderListScreenState extends ConsumerState<PurchaseOrderListScree
         });
       }
     } catch (e) {
-      if (mounted) setState(() { _loading = false; _error = 'Could not load purchase orders: $e'; });
+      if (mounted && version == _loadVersion) setState(() { _loading = false; _error = 'Could not load purchase orders: $e'; });
     }
   }
 
@@ -140,6 +155,12 @@ class _PurchaseOrderListScreenState extends ConsumerState<PurchaseOrderListScree
     // Approve requires being online.
     final rows = _filtered;
     final isMobile = Responsive.isMobile(context);
+
+    if (isMobile) {
+      refreshScreenHeader();
+      // AppShell already owns the mobile offline banner.
+      return _OrderList(page: this, rows: rows, format: session?.numberFormat ?? 'INTERNATIONAL');
+    }
 
     final statusField = SakalFieldCard(
       label: 'Status', editable: true,
