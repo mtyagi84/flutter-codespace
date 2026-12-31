@@ -14,20 +14,24 @@ import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/theme_presets.dart';
 import '../../../../core/utils/app_logger.dart';
 import '../../../../core/utils/app_number_format.dart';
-import '../../../../core/utils/local_id.dart';
+import '../../../../core/utils/deferred_row_disposal.dart';
+import '../../../../core/utils/quantity_text.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
+import '../../../../core/widgets/mobile_document_picker.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
 import '../../../../core/widgets/offline_banner.dart';
 import '../../../../core/widgets/pending_sync_badge.dart';
 import '../../../../core/widgets/sakal_autocomplete.dart';
 import '../../../../core/widgets/sakal_field_card.dart';
 import '../../../../core/widgets/sakal_field_row.dart';
 import '../../../../core/widgets/sakal_header_action_button.dart';
-import '../../../../core/widgets/sakal_line_item_card.dart';
 import '../../../../core/widgets/sakal_scrollable_table.dart';
 import '../../../../core/widgets/sakal_table_header_bar.dart';
 import '../../domain/repositories/purchase_return_repository.dart';
 import '../providers/purchase_return_providers.dart';
+
+part 'purchase_return_phone.dart';
 
 /// One batch this GRN line originally received — the user allocates however
 /// much of the line's return qty comes from this specific batch. Balance is
@@ -39,11 +43,13 @@ class _ReturnBatchCandidate {
   final String? manufacturingDate;
   final double receivedQty;
   num availableBalance = 0;
+  // False until the live balance is fetched: an unknown balance is not zero.
+  bool balanceKnown = false;
   final TextEditingController qtyCtrl = TextEditingController(text: '0');
 
   _ReturnBatchCandidate({required this.batchNo, this.expiryDate, this.manufacturingDate, required this.receivedQty});
 
-  double get allocatedQty => double.tryParse(qtyCtrl.text) ?? 0;
+  double get allocatedQty => QuantityText.value(qtyCtrl.text);
   void dispose() => qtyCtrl.dispose();
 }
 
@@ -58,7 +64,7 @@ class _ReturnSerialCandidate {
   _ReturnSerialCandidate({required this.serialNo, this.status = 'IN_STOCK'});
 }
 
-class _ReturnLineRow {
+class _ReturnLineRow implements DisposableRow {
   final String sourceGrnNo;
   final String sourceGrnDate;
   final int    sourceGrnLineSerial;
@@ -108,14 +114,15 @@ class _ReturnLineRow {
   bool get isBatchTracked  => trackingType == 'BATCH' || trackingType == 'BATCH_WITH_EXPIRY';
   bool get isSerialTracked => trackingType == 'SERIAL';
 
-  double get qtyPack  => double.tryParse(qtyPackCtrl.text) ?? 0;
-  double get qtyLoose => double.tryParse(qtyLooseCtrl.text) ?? 0;
+  double get qtyPack  => QuantityText.value(qtyPackCtrl.text);
+  double get qtyLoose => QuantityText.value(qtyLooseCtrl.text);
   double get returnQty => qtyPack * uomConversionFactor + qtyLoose;
   double get grossAmount => returnQty * rate;
   double get suggestedTaxAmount => grnQty > 0 ? grnTaxAmount * (returnQty / grnQty) : 0;
   double get batchQtySum => batchCandidates.fold(0.0, (s, b) => s + b.allocatedQty);
   int    get selectedSerialCount => serialCandidates.where((s) => s.selected).length;
 
+  @override
   void dispose() {
     qtyPackCtrl.dispose();
     qtyLooseCtrl.dispose();
@@ -123,7 +130,7 @@ class _ReturnLineRow {
   }
 }
 
-class _ReturnChargeRow {
+class _ReturnChargeRow implements DisposableRow {
   final String sourceGrnNo;
   final String sourceGrnDate;
   final String chargeId;
@@ -148,8 +155,9 @@ class _ReturnChargeRow {
     required double initialAmount,
   }) : amountCtrl = TextEditingController(text: initialAmount.toStringAsFixed(2));
 
-  double get amount => double.tryParse(amountCtrl.text) ?? 0;
+  double get amount => QuantityText.value(amountCtrl.text);
 
+  @override
   void dispose() => amountCtrl.dispose();
 }
 
@@ -163,7 +171,8 @@ class PurchaseReturnEntryScreen extends ConsumerStatefulWidget {
 }
 
 class _PurchaseReturnEntryScreenState extends ConsumerState<PurchaseReturnEntryScreen>
-    with ScreenPermissionMixin<PurchaseReturnEntryScreen>, ScreenHeaderMixin<PurchaseReturnEntryScreen> {
+    with ScreenPermissionMixin<PurchaseReturnEntryScreen>, ScreenHeaderMixin<PurchaseReturnEntryScreen>,
+        DeferredRowDisposal<PurchaseReturnEntryScreen> {
   // Entry screen is not itself a menu item — Menu -> List -> Entry pattern.
   @override String get screenName => RouteNames.purchaseReturns;
 
@@ -173,6 +182,16 @@ class _PurchaseReturnEntryScreenState extends ConsumerState<PurchaseReturnEntryS
     final canSaveNow     = _status == 'DRAFT' && (_isNew ? canAdd : canEdit);
     final canApproveNow  = !isOffline && _status == 'DRAFT' && canApprove && !_isNew;
     final showDesktopActions = !Responsive.isMobile(context);
+    if (!showDesktopActions) {
+      return ScreenHeaderInfo(
+        title: _returnNo ?? 'New purchase return',
+        subtitle: _status == 'DRAFT' ? 'Purchase return · Draft' : 'Purchase return',
+        badgeText: _status == 'APPROVED' ? 'Approved' : null,
+        badgeColor: _status == 'APPROVED' ? AppColors.positive : null,
+        mobileBackgroundColor: pine,
+        actions: const [],
+      );
+    }
     return ScreenHeaderInfo(
       title: _returnNo != null ? 'Purchase Return · $_returnNo' : 'New Purchase Return',
       subtitle: _status != 'APPROVED' ? (_returnNo != null ? 'Draft' : 'Unsaved draft') : null,
@@ -181,12 +200,17 @@ class _PurchaseReturnEntryScreenState extends ConsumerState<PurchaseReturnEntryS
       trailingBadge: _returnNo != null ? PendingSyncBadge(documentType: 'PURCHASE_RETURN', documentId: _returnNo!) : null,
       actions: showDesktopActions
           ? [
-              if (canSaveNow) SakalHeaderActionButton(label: 'Save Draft', icon: Icons.save_outlined, kind: SakalActionKind.save, loading: _saving, onPressed: _saving ? null : () => _saveDraft()),
-              if (canApproveNow) SakalHeaderActionButton(label: 'Approve', icon: Icons.check_circle_outline, kind: SakalActionKind.approve, loading: _approving, onPressed: _approving ? null : _approveReturn),
+              if (canSaveNow) SakalHeaderActionButton(label: 'Save Draft', icon: Icons.save_outlined, kind: SakalActionKind.save, loading: _saving, onPressed: _busy ? null : () => _saveDraft()),
+              if (canApproveNow) SakalHeaderActionButton(label: 'Approve', icon: Icons.check_circle_outline, kind: SakalActionKind.approve, loading: _approving, onPressed: _busy ? null : _approveReturn),
               if (_returnNo != null) SakalHeaderActionButton(label: 'Print', icon: Icons.print_outlined, kind: SakalActionKind.neutral, loading: _printing, onPressed: _printing ? null : _printReturn),
             ]
-          : (_returnNo != null ? [_buildPrintButton()] : const []),
+          : const [],
     );
+  }
+
+  @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
   }
 
   PurchaseReturnRepository get _ds => ref.read(purchaseReturnRepositoryProvider);
@@ -204,13 +228,13 @@ class _PurchaseReturnEntryScreenState extends ConsumerState<PurchaseReturnEntryS
   String?  _returnCurrencyCode;
   final _rateToBaseCtrl  = TextEditingController(text: '1');
   final _rateToLocalCtrl = TextEditingController(text: '1');
-  double   get _rateToBase  => double.tryParse(_rateToBaseCtrl.text) ?? 1;
-  double   get _rateToLocal => double.tryParse(_rateToLocalCtrl.text) ?? 1;
+  double   get _rateToBase  => QuantityText.parse(_rateToBaseCtrl.text) ?? 1;
+  double   get _rateToLocal => QuantityText.parse(_rateToLocalCtrl.text) ?? 1;
 
   final _taxableAmountCtrl = TextEditingController(text: '0');
   final _taxAmountCtrl     = TextEditingController(text: '0');
-  double get _taxableAmount => double.tryParse(_taxableAmountCtrl.text) ?? 0;
-  double get _taxAmount     => double.tryParse(_taxAmountCtrl.text) ?? 0;
+  double get _taxableAmount => QuantityText.value(_taxableAmountCtrl.text);
+  double get _taxAmount     => QuantityText.value(_taxAmountCtrl.text);
   String? _reason;
   List<String> _reasons = [];
   final _remarksCtrl = TextEditingController();
@@ -245,6 +269,16 @@ class _PurchaseReturnEntryScreenState extends ConsumerState<PurchaseReturnEntryS
 
   bool get _isNew => _returnNo == null;
 
+  // Phone state. _dirty: something changed since the last load or save.
+  bool _dirty = false;
+  bool _alertOpen = false;
+  // A GRN's lines are being fetched after a tick; other ticks wait.
+  bool _ticking = false;
+  int  _loadVersion = 0;
+  void _updatePhone(VoidCallback update) => setState(update);
+  bool get _busy => _saving || _approving || _loadingGrns || _ticking;
+  bool get _editable => _status == 'DRAFT' && (_isNew ? canAdd : canEdit);
+
   @override
   void initState() {
     super.initState();
@@ -260,10 +294,12 @@ class _PurchaseReturnEntryScreenState extends ConsumerState<PurchaseReturnEntryS
     _remarksCtrl.dispose();
     for (final l in _lines) { l.dispose(); }
     for (final c in _charges) { c.dispose(); }
+    disposeDeferredRows();
     super.dispose();
   }
 
   Future<void> _init() async {
+    final version = ++_loadVersion;
     final session = ref.read(sessionProvider)!;
     setState(() { _loading = true; _error = null; });
     try {
@@ -289,7 +325,12 @@ class _PurchaseReturnEntryScreenState extends ConsumerState<PurchaseReturnEntryS
           clientId: session.clientId, companyId: session.companyId,
           returnNo: effectiveReturnNo, returnDate: widget.editReturnDate ?? _fmtDate(_returnDate),
         );
-        if (header != null) {
+        if (version != _loadVersion) return;
+        if (header == null) {
+          if (mounted) setState(() { _loading = false; _error = 'This purchase return could not be found. It may have been removed.'; });
+          return;
+        }
+        {
           _returnNo           = header.returnNo;
           _returnDate         = DateTime.parse(header.returnDate);
           _status             = header.status;
@@ -319,12 +360,16 @@ class _PurchaseReturnEntryScreenState extends ConsumerState<PurchaseReturnEntryS
           await _loadExistingLinesAndCharges(session);
         }
       }
-      if (mounted) setState(() => _loading = false);
+      if (!mounted || version != _loadVersion) return;
+      setState(() { _loading = false; _dirty = false; });
       if (_status == 'APPROVED') {
         unawaited(_loadPostedVouchers());
       }
-    } catch (e) {
-      if (mounted) setState(() { _loading = false; _error = 'Could not load: $e'; });
+    } catch (e, st) {
+      AppLogger.error('PurchaseReturnLoad', e, st);
+      if (mounted && version == _loadVersion) {
+        setState(() { _loading = false; _error = ErrorPresenter.format(e, action: 'load this purchase return'); });
+      }
     }
   }
 
@@ -347,8 +392,11 @@ class _PurchaseReturnEntryScreenState extends ConsumerState<PurchaseReturnEntryS
   /// section, already proportional to the returned quantity.
   static double _netUnitRate(Map<String, dynamic> gl) {
     final baseQty = (gl['base_qty'] as num? ?? 0).toDouble();
-    if (baseQty <= 0) return (gl['rate'] as num? ?? 0).toDouble();
-    final finalAmount = (gl['final_amount'] as num? ?? 0).toDouble();
+    final finalNum = gl['final_amount'] as num?;
+    // Without the GRN's own net amount the gross rate is the safe value; a
+    // missing final_amount once worked out as (0 - tax) / qty, a negative rate.
+    if (baseQty <= 0 || finalNum == null) return (gl['rate'] as num? ?? 0).toDouble();
+    final finalAmount = finalNum.toDouble();
     final taxAmount = (gl['tax_amount'] as num? ?? 0).toDouble();
     return (finalAmount - taxAmount) / baseQty;
   }
@@ -363,8 +411,8 @@ class _PurchaseReturnEntryScreenState extends ConsumerState<PurchaseReturnEntryS
     // _init() runs, but _init() is also called a SECOND time after a
     // successful Approve (to pick up the new status), which would
     // silently duplicate every already-loaded line/charge on screen.
-    for (final l in _lines) { l.dispose(); }
-    for (final c in _charges) { c.dispose(); }
+    _lines.forEach(deferRowDisposal);
+    _charges.forEach(deferRowDisposal);
     _lines.clear();
     _charges.clear();
     _selectedGrnKeys.clear();
@@ -478,14 +526,16 @@ class _PurchaseReturnEntryScreenState extends ConsumerState<PurchaseReturnEntryS
   // ── Supplier selection ────────────────────────────────────────────────────
 
   Future<void> _onSupplierSelected(Map<String, dynamic> supplier) async {
+    if (_busy || !_editable) return;
     setState(() {
+      _dirty = true;
       _supplierId      = supplier['id'] as String;
       _supplierDisplay = '[${supplier['account_code']}] ${supplier['account_name']}';
       _selectedGrnKeys.clear();
       _returnCurrencyId   = null;
       _returnCurrencyCode = null;
-      for (final l in _lines) { l.dispose(); }
-      for (final c in _charges) { c.dispose(); }
+      _lines.forEach(deferRowDisposal);
+      _charges.forEach(deferRowDisposal);
       _lines.clear();
       _charges.clear();
       _pendingGrns = [];
@@ -499,7 +549,9 @@ class _PurchaseReturnEntryScreenState extends ConsumerState<PurchaseReturnEntryS
       final fullyReturned = await _ds.getFullyReturnedGrnKeys(
         clientId: session.clientId, companyId: session.companyId,
       );
-      if (mounted) setState(() { _pendingGrns = rows; _fullyReturnedGrnKeys = fullyReturned; _loadingGrns = false; });
+      if (mounted && _supplierId == supplier['id']) {
+        setState(() { _pendingGrns = rows; _fullyReturnedGrnKeys = fullyReturned; _loadingGrns = false; });
+      }
     } catch (e, st) {
       AppLogger.error('PurchaseReturnLoadGrns', e, st);
       if (mounted) { setState(() => _loadingGrns = false); _showSnack(ErrorPresenter.format(e, action: 'load GRNs'), color: AppColors.negative); }
@@ -513,13 +565,17 @@ class _PurchaseReturnEntryScreenState extends ConsumerState<PurchaseReturnEntryS
   // ── GRN checkbox toggle ───────────────────────────────────────────────────
 
   Future<void> _toggleGrn(Map<String, dynamic> grn, bool checked) async {
+    if (_busy || !_editable) return;
     final session = ref.read(sessionProvider)!;
     final grnNo   = grn['grn_no'] as String;
     final grnDate = grn['grn_date'] as String;
     final isBilled = grn['billed_invoice_no'] != null;
 
     if (checked) {
+      if (_selectedGrnKeys.contains(_grnKey(grn))) return;
       setState(() {
+        _dirty = true;
+        _ticking = true;
         _selectedGrnKeys.add(_grnKey(grn));
         if (_returnCurrencyId == null) {
           _returnCurrencyId   = grn['grn_currency_id'] as String?;
@@ -548,8 +604,14 @@ class _PurchaseReturnEntryScreenState extends ConsumerState<PurchaseReturnEntryS
         // fn_approve_purchase_return itself enforces server-side.
         final alreadyReturned = await _ds.getAlreadyReturnedQtyByGrnLine(clientId: session.clientId, companyId: session.companyId, grnNo: grnNo, grnDate: grnDate);
         if (!mounted) return;
+        // Changing the supplier clears the ticks, so a stale answer is dropped.
+        if (!_selectedGrnKeys.contains(_grnKey(grn))) {
+          setState(() => _ticking = false);
+          return;
+        }
         final newLines = <_ReturnLineRow>[];
         setState(() {
+          _ticking = false;
           for (final gl in grnLines) {
             final product = gl['product'] as Map<String, dynamic>?;
             final uom     = gl['uom'] as Map<String, dynamic>?;
@@ -596,13 +658,22 @@ class _PurchaseReturnEntryScreenState extends ConsumerState<PurchaseReturnEntryS
         }
       } catch (e, st) {
         AppLogger.error('PurchaseReturnLoadGrnLines', e, st);
-        if (mounted) _showSnack(ErrorPresenter.format(e, action: 'load GRN lines'), color: AppColors.negative);
+        if (mounted) {
+          // Untick it again: a ticked GRN with no lines would save nothing.
+          setState(() {
+            _ticking = false;
+            _selectedGrnKeys.remove(_grnKey(grn));
+            if (_selectedGrnKeys.isEmpty) { _returnCurrencyId = null; _returnCurrencyCode = null; }
+          });
+          _showSnack(ErrorPresenter.format(e, action: 'load GRN lines'), color: AppColors.negative);
+        }
       }
     } else {
       setState(() {
+        _dirty = true;
         _selectedGrnKeys.remove(_grnKey(grn));
-        _lines.removeWhere((l) { if (l.sourceGrnNo == grnNo && l.sourceGrnDate == grnDate) { l.dispose(); return true; } return false; });
-        _charges.removeWhere((c) { if (c.sourceGrnNo == grnNo && c.sourceGrnDate == grnDate) { c.dispose(); return true; } return false; });
+        _lines.removeWhere((l) { if (l.sourceGrnNo == grnNo && l.sourceGrnDate == grnDate) { deferRowDisposal(l); return true; } return false; });
+        _charges.removeWhere((c) { if (c.sourceGrnNo == grnNo && c.sourceGrnDate == grnDate) { deferRowDisposal(c); return true; } return false; });
         if (_selectedGrnKeys.isEmpty) { _returnCurrencyId = null; _returnCurrencyCode = null; }
       });
       _recomputeTotals();
@@ -610,7 +681,9 @@ class _PurchaseReturnEntryScreenState extends ConsumerState<PurchaseReturnEntryS
   }
 
   void _removeLine(_ReturnLineRow row) {
-    setState(() { _lines.remove(row); row.dispose(); });
+    if (_busy || !_editable) return;
+    setState(() { _lines.remove(row); _dirty = true; });
+    deferRowDisposal(row);
     _recomputeTotals();
   }
 
@@ -648,11 +721,13 @@ class _PurchaseReturnEntryScreenState extends ConsumerState<PurchaseReturnEntryS
             clientId: session.clientId, companyId: session.companyId,
             locationId: _locationId!, productId: row.productId, batchNo: c.batchNo,
           );
+          c.balanceKnown = true;
           final saved = savedByBatch[c.batchNo];
           if (saved != null) c.qtyCtrl.text = saved.toDouble().toStringAsFixed(2);
           candidates.add(c);
         }
-        if (mounted) setState(() { row.batchCandidates = candidates; row.candidatesLoaded = true; });
+        if (!mounted || !_lines.contains(row)) { for (final c in candidates) { c.dispose(); } return; }
+        setState(() { row.batchCandidates = candidates; row.candidatesLoaded = true; });
       } else if (row.isSerialTracked) {
         final rows = await _ds.getGrnLineSerials(
           clientId: session.clientId, companyId: session.companyId,
@@ -696,6 +771,18 @@ class _PurchaseReturnEntryScreenState extends ConsumerState<PurchaseReturnEntryS
     if (row.returnQty <= 0) return null;
     if (row.isBatchTracked) {
       if (row.batchCandidates.isEmpty) return 'No batches found for "${row.productDisplay}" on GRN ${row.sourceGrnNo}.';
+      for (final b in row.batchCandidates) {
+        if (b.allocatedQty > b.receivedQty + 0.0001) {
+          return 'Batch ${b.batchNo} of "${row.productDisplay}" received only ${b.receivedQty.toStringAsFixed(2)} '
+              'on GRN ${row.sourceGrnNo}, but ${b.allocatedQty.toStringAsFixed(2)} is being returned.';
+        }
+      }
+      final short = BatchStock.overAllocated([
+        for (final b in row.batchCandidates)
+          (row.productId, b.batchNo, 'batch ${b.batchNo} of "${row.productDisplay}"', b.allocatedQty,
+              b.balanceKnown ? b.availableBalance : null),
+      ]);
+      if (short != null) return short;
       if ((row.batchQtySum - row.returnQty).abs() > 0.0001) {
         return 'Batch quantities for "${row.productDisplay}" total ${row.batchQtySum.toStringAsFixed(2)} '
             'but the return quantity is ${row.returnQty.toStringAsFixed(2)}.';
@@ -750,6 +837,24 @@ class _PurchaseReturnEntryScreenState extends ConsumerState<PurchaseReturnEntryS
   // ── Save / Approve ────────────────────────────────────────────────────────
 
   Future<bool> _saveDraft() async {
+    if (_busy || !_editable) return false;
+    final badNumber = QuantityText.problem([
+      ('Rate to base', 'this return', _rateToBaseCtrl.text),
+      ('Rate to local', 'this return', _rateToLocalCtrl.text),
+      ('Taxable amount', 'this return', _taxableAmountCtrl.text),
+      ('VAT / tax amount', 'this return', _taxAmountCtrl.text),
+      for (final l in _lines) ...[
+        ('Return quantity', l.productDisplay, l.qtyPackCtrl.text),
+        ('Loose quantity', l.productDisplay, l.qtyLooseCtrl.text),
+        for (final b in l.batchCandidates) ('Batch ${b.batchNo} quantity', l.productDisplay, b.qtyCtrl.text),
+      ],
+      for (final c in _charges) ('Amount', c.chargeName, c.amountCtrl.text),
+    ]);
+    if (badNumber != null) { _showSnack(badNumber, color: AppColors.negative); return false; }
+    if (_rateToBase <= 0 || _rateToLocal <= 0) {
+      _showSnack('Exchange rates must be more than zero.', color: AppColors.negative);
+      return false;
+    }
     if (_supplierId == null) { _showSnack('Select a supplier.', color: AppColors.negative); return false; }
     if (_lines.where((l) => l.returnQty > 0).isEmpty) { _showSnack('Enter a return quantity for at least one line.', color: AppColors.negative); return false; }
 
@@ -842,16 +947,18 @@ class _PurchaseReturnEntryScreenState extends ConsumerState<PurchaseReturnEntryS
       }).toList();
 
       if (session.offlineMode) {
-        final localId = generateLocalId();
-        await ref.read(syncEngineProvider).enqueue(
+        // queueDraft re-uses the pending entry when a LOCAL draft is saved
+        // again; enqueue() queued a second copy on every offline save.
+        final repository = _ds;
+        final localId = await ref.read(syncEngineProvider).queueDraft(
           documentType: 'PURCHASE_RETURN',
-          documentId:   localId,
+          numberField:  'return_no',
           endpoint:     '/rpc/fn_save_purchase_return',
           payload:      {'p_header': header, 'p_lines': lines, 'p_batches': batches, 'p_serials': serials, 'p_charges': charges, 'p_user_id': session.userId},
+          cache: (id) => repository.cacheReturnLocally(effectiveReturnNo: id, header: header, lines: lines, batches: batches, serials: serials, charges: charges),
         );
-        await _ds.cacheReturnLocally(effectiveReturnNo: localId, header: header, lines: lines, batches: batches, serials: serials, charges: charges);
         if (mounted) {
-          setState(() { _returnNo = localId; _saving = false; });
+          setState(() { _returnNo = localId; _saving = false; _dirty = false; });
           _showSnack('Saved offline — will sync when online.', color: AppColors.secondary);
           return true;
         }
@@ -859,61 +966,77 @@ class _PurchaseReturnEntryScreenState extends ConsumerState<PurchaseReturnEntryS
         final returnNo = await _ds.save(header: header, lines: lines, batches: batches, serials: serials, charges: charges, userId: session.userId);
         unawaited(_ds.cacheReturnLocally(effectiveReturnNo: returnNo, header: header, lines: lines, batches: batches, serials: serials, charges: charges));
         if (mounted) {
-          setState(() { _returnNo = returnNo; _saving = false; });
+          setState(() { _returnNo = returnNo; _saving = false; _dirty = false; });
           _showSnack('Purchase Return $returnNo saved.', color: AppColors.positive);
         }
       }
       return true;
     } catch (e, st) {
       AppLogger.error('PurchaseReturnSave', e, st);
-      setState(() { _saving = false; _actionError = ErrorPresenter.format(e, action: 'save this purchase return'); });
+      if (mounted) setState(() { _saving = false; _actionError = ErrorPresenter.format(e, action: 'save this purchase return'); });
       return false;
     }
   }
 
   Future<void> _approveReturn() async {
-    if (_returnNo == null) {
-      final saved = await _saveDraft();
-      if (!saved) return;
-    }
-    if (!mounted) return;
+    if (_busy || _returnNo == null || !canApprove || _status != 'DRAFT') return;
+    if (ref.read(sessionProvider)?.offlineMode ?? false) return;
+    final phone = Responsive.isMobile(context);
 
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (_) => AlertDialog(
-        title: const Text('Approve Purchase Return'),
-        content: const Text('Once approved, stock will be reduced and the Accrual/Supplier/VAT reversal will be posted '
-            'to Finance. This return can no longer be edited. Continue?'),
-        actions: [
-          TextButton(onPressed: () => Navigator.of(context, rootNavigator: true).pop(false), child: const Text('Cancel')),
-          FilledButton(
-            onPressed: () => Navigator.of(context, rootNavigator: true).pop(true),
-            style: FilledButton.styleFrom(backgroundColor: AppColors.secondary),
-            child: const Text('Approve'),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true) return;
-    if (!mounted) return;
-
-    var reopenPo = false;
-    if (_lines.any((l) => l.hasSourcePo)) {
-      final reopen = await showDialog<bool>(
+    // Plain if/else: the dialog's context is never used after an await.
+    final bool? confirmed;
+    if (phone) {
+      confirmed = await _confirmApproval();
+    } else {
+      confirmed = await showDialog<bool>(
         context: context,
         builder: (_) => AlertDialog(
-          title: const Text('Reopen Purchase Order?'),
-          content: const Text('One or more returned lines came from a Purchase Order. Reopen it so it becomes eligible '
-              'for further GRNs again? (Received quantity is adjusted either way — this only affects whether the PO\'s '
-              'own status re-opens.)'),
+          title: const Text('Approve Purchase Return'),
+          content: const Text('Once approved, stock will be reduced and the Accrual/Supplier/VAT reversal will be posted '
+              'to Finance. This return can no longer be edited. Continue?'),
           actions: [
-            TextButton(onPressed: () => Navigator.of(context, rootNavigator: true).pop(false), child: const Text('No')),
-            FilledButton(onPressed: () => Navigator.of(context, rootNavigator: true).pop(true), child: const Text('Yes, Reopen')),
+            TextButton(onPressed: () => Navigator.of(context, rootNavigator: true).pop(false), child: const Text('Cancel')),
+            FilledButton(
+              onPressed: () => Navigator.of(context, rootNavigator: true).pop(true),
+              style: FilledButton.styleFrom(backgroundColor: AppColors.secondary),
+              child: const Text('Approve'),
+            ),
           ],
         ),
       );
+    }
+    if (confirmed != true || !mounted || _busy) return;
+
+    var reopenPo = false;
+    if (_lines.any((l) => l.hasSourcePo && l.returnQty > 0)) {
+      final bool? reopen;
+      if (phone) {
+        reopen = await _askReopenPo();
+      } else {
+        reopen = await showDialog<bool>(
+          context: context,
+          builder: (_) => AlertDialog(
+            title: const Text('Reopen Purchase Order?'),
+            content: const Text('One or more returned lines came from a Purchase Order. Reopen it so it becomes eligible '
+                'for further GRNs again? (Received quantity is adjusted either way — this only affects whether the PO\'s '
+                'own status re-opens.)'),
+            actions: [
+              TextButton(onPressed: () => Navigator.of(context, rootNavigator: true).pop(false), child: const Text('No')),
+              FilledButton(onPressed: () => Navigator.of(context, rootNavigator: true).pop(true), child: const Text('Yes, Reopen')),
+            ],
+          ),
+        );
+      }
+      if (!mounted) return;
       reopenPo = reopen ?? false;
     }
+
+    // Approval posts the SAVED return, so what is on screen is saved first —
+    // approving used to send the older server copy when edits were unsaved.
+    // A user who may approve but not edit approves the saved return; their
+    // fields are locked, so there is nothing unsaved.
+    if (_editable && !await _saveDraft()) return;
+    if (!mounted) return;
 
     final session = ref.read(sessionProvider)!;
     setState(() { _approving = true; _actionError = null; });
@@ -924,29 +1047,17 @@ class _PurchaseReturnEntryScreenState extends ConsumerState<PurchaseReturnEntryS
         reopenPo: reopenPo, approvedBy: session.userId,
       );
       if (mounted) {
-        // Set directly rather than relying entirely on _init()'s own
-        // re-fetch to flip it — _init() swallows its own errors into
-        // _error (never rethrown), so if that reload fails for any reason
-        // (or a subtler bug in it silently no-ops), _status would
-        // otherwise stay stuck on 'DRAFT' despite a successful approve,
-        // leaving Save Draft/Approve visible on an already-approved
-        // return. This was flagged as a known risk in this exact spot
-        // (see the comment on the finally block below) but never actually
-        // guarded against until now.
-        setState(() => _status = 'APPROVED');
+        // Set directly: _init() reports its own load errors in _error, so
+        // the status must not depend on that reload succeeding.
+        setState(() { _status = 'APPROVED'; _approving = false; });
         _showSnack('Purchase Return $_returnNo approved.', color: AppColors.positive);
         await _init();
       }
     } catch (e, st) {
       AppLogger.error('PurchaseReturnApprove', e, st);
-      setState(() { _actionError = ErrorPresenter.format(e, action: 'approve this purchase return'); });
+      if (mounted) setState(() { _actionError = ErrorPresenter.format(e, action: 'approve this purchase return'); });
     } finally {
-      // Always reset, regardless of what happened above — previously this
-      // only reset inside the catch blocks, so a successful approve()
-      // followed by _init() failing internally (it swallows its own errors
-      // into _error) left the button spinning forever with no way out,
-      // since _status also never got refreshed off 'DRAFT' in that case.
-      if (mounted) setState(() => _approving = false);
+      if (mounted && _approving) setState(() => _approving = false);
     }
   }
 
@@ -1021,8 +1132,8 @@ class _PurchaseReturnEntryScreenState extends ConsumerState<PurchaseReturnEntryS
       icon: _printing
           ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
           : const Icon(Icons.print_outlined),
-      color: AppColors.primary,
-      onPressed: _printing ? null : _printReturn,
+      color: Responsive.isMobile(context) ? green : AppColors.primary,
+      onPressed: _printing || _busy ? null : _printReturn,
     ),
   );
 
@@ -1038,7 +1149,21 @@ class _PurchaseReturnEntryScreenState extends ConsumerState<PurchaseReturnEntryS
 
   void _showSnack(String msg, {Color? color}) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg), backgroundColor: color));
+    final phone = Responsive.isMobile(context);
+    if (phone && color != AppColors.positive && color != AppColors.secondary) {
+      unawaited(_problem(msg));
+      return;
+    }
+    final messenger = ScaffoldMessenger.of(context);
+    if (phone) messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(SnackBar(
+      content: Text(msg),
+      backgroundColor: phone ? pine : color,
+      behavior: phone ? SnackBarBehavior.floating : null,
+      margin: phone ? const EdgeInsets.fromLTRB(
+        DocumentUi.edge, DocumentUi.sm, DocumentUi.edge, DocumentUi.reviewHeight,
+      ) : null,
+    ));
   }
 
   Future<void> _pickDate(DateTime? current, ValueChanged<DateTime> onPicked) async {
@@ -1058,24 +1183,23 @@ class _PurchaseReturnEntryScreenState extends ConsumerState<PurchaseReturnEntryS
 
     final canSave     = _status == 'DRAFT' && (_isNew ? canAdd : canEdit);
     final showApprove = !isOffline && _status == 'DRAFT' && canApprove && !_isNew;
-    final locked      = _status != 'DRAFT';
+    final locked      = _status != 'DRAFT' || !canSave;
 
     // Title/subtitle/status-badge/Print now live in the shared TopBar via
     // ScreenHeaderMixin — see CLAUDE.md's "Screen header" pattern. Save/
     // Approve stay here as a slim body row (same reasoning as GRN Entry's
     // own migration).
     refreshScreenHeader();
+    // AppShell already owns the mobile offline banner.
+    if (isMobile) {
+      return _ReturnPhone(page: this, edit: !locked, save: canSave, approve: showApprove,
+          offline: isOffline, loose: showLooseQty);
+    }
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (isOffline) const OfflineBanner(),
-
-        if (isMobile && (canSave || showApprove))
-          Padding(
-            padding: const EdgeInsets.fromLTRB(24, 16, 24, 8),
-            child: _buildActionButtons(canSave: canSave, canApprove: showApprove),
-          ),
 
         Expanded(
           child: _loading
@@ -1129,23 +1253,6 @@ class _PurchaseReturnEntryScreenState extends ConsumerState<PurchaseReturnEntryS
     ]),
   );
 
-  Widget _buildActionButtons({required bool canSave, required bool canApprove}) => Row(children: [
-    if (canSave) FilledButton(
-      onPressed: _saving ? null : _saveDraft,
-      child: _saving
-          ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-          : const Text('Save Draft'),
-    ),
-    if (canSave && canApprove) const SizedBox(width: 12),
-    if (canApprove) FilledButton(
-      onPressed: _approving ? null : _approveReturn,
-      style: FilledButton.styleFrom(backgroundColor: AppColors.secondary),
-      child: _approving
-          ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-          : const Text('Approve'),
-    ),
-  ]);
-
   Widget _errorBanner(String msg, {VoidCallback? onRetry}) => Container(
     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
     decoration: BoxDecoration(
@@ -1196,7 +1303,7 @@ class _PurchaseReturnEntryScreenState extends ConsumerState<PurchaseReturnEntryS
     final returnDateField = SakalFieldCard(
       label: 'Return Date', required: true, editable: !locked,
       child: InkWell(
-        onTap: dateLocked ? null : () => _pickDate(_returnDate, (d) => setState(() => _returnDate = d)),
+        onTap: dateLocked ? null : () => _pickDate(_returnDate, (d) => setState(() { _returnDate = d; _dirty = true; })),
         child: Row(children: [
           Expanded(child: Text(_displayDate(_returnDate), style: style)),
           Icon(Icons.calendar_today_outlined, size: 15, color: locked ? AppColors.textDisabled : AppColors.primary),
@@ -1223,13 +1330,13 @@ class _PurchaseReturnEntryScreenState extends ConsumerState<PurchaseReturnEntryS
             initialValue: (_reason != null && _reason!.isNotEmpty) ? _reason : null,
             items: reasonOptions.map((r) => DropdownMenuItem(value: r,
                 child: Text(r, overflow: TextOverflow.ellipsis, style: style))).toList(),
-            onChanged: locked ? null : (v) => setState(() => _reason = v),
+            onChanged: locked ? null : (v) => setState(() { _reason = v; _dirty = true; }),
           ),
         );
         return SakalFieldRow(isMobile: isMobile, children: [currencyField, reasonField]);
       },
       loading: () => const SizedBox(height: 56, child: Center(child: CircularProgressIndicator(strokeWidth: 2))),
-      error: (e, _) => Text('Could not load currencies: $e'),
+      error: (e, _) => const Text('Could not load currencies. Check your connection and reopen the return.'),
     );
 
     return Card(
@@ -1343,8 +1450,6 @@ class _PurchaseReturnEntryScreenState extends ConsumerState<PurchaseReturnEntryS
           if (_lines.isEmpty)
             const Padding(padding: EdgeInsets.symmetric(vertical: 8), child: Text('No lines yet — pick a GRN above.',
                 style: TextStyle(fontSize: 12, color: AppColors.textSecondary)))
-          else if (isMobile)
-            ...lineWidgets
           else
             SakalScrollableTable(
               header: _buildLinesHeader(showLooseQty),
@@ -1390,7 +1495,7 @@ class _PurchaseReturnEntryScreenState extends ConsumerState<PurchaseReturnEntryS
         controller: row.qtyPackCtrl, enabled: !locked,
         keyboardType: const TextInputType.numberWithOptions(decimal: true),
         decoration: bare, style: style,
-        onChanged: (_) => _recomputeTotals(),
+        onChanged: (_) { _dirty = true; _recomputeTotals(); },
       ),
     );
     final qtyLooseField = SakalFieldCard(
@@ -1400,7 +1505,7 @@ class _PurchaseReturnEntryScreenState extends ConsumerState<PurchaseReturnEntryS
         controller: row.qtyLooseCtrl, enabled: !locked,
         keyboardType: const TextInputType.numberWithOptions(decimal: true),
         decoration: bare, style: style,
-        onChanged: (_) => _recomputeTotals(),
+        onChanged: (_) { _dirty = true; _recomputeTotals(); },
       ),
     );
     final rateField = SakalFieldCard.readOnly(label: 'Rate', value: AppNumberFormat.amount(row.rate, numberFormat), numeric: true, showLabel: isMobile);
@@ -1416,38 +1521,6 @@ class _PurchaseReturnEntryScreenState extends ConsumerState<PurchaseReturnEntryS
     );
 
     final batchSerialEditor = (row.isBatchTracked || row.isSerialTracked) ? _buildBatchSerialEditor(row, locked, isMobile) : null;
-
-    if (isMobile) {
-      // 2-column grid instead of a loose Wrap — same reasoning/approach as
-      // grn_entry_screen.dart's own mobile line-card fix.
-      final secondaryFields = <Widget>[
-        unitField,
-        qtyPackField,
-        if (showLooseQty) qtyLooseField,
-        rateField,
-        amountField,
-      ];
-      final pairedRows = <Widget>[];
-      for (var i = 0; i < secondaryFields.length; i += 2) {
-        pairedRows.add(SakalFieldRow(
-          isMobile: true,
-          children: secondaryFields.sublist(i, (i + 2).clamp(0, secondaryFields.length)),
-        ));
-        if (i + 2 < secondaryFields.length) pairedRows.add(const SizedBox(height: 8));
-      }
-      return SakalLineItemCard(
-        title: row.productDisplay.isEmpty ? 'Line' : row.productDisplay,
-        subtitle: 'GRN ${row.sourceGrnNo} · Received ${row.grnQty.toStringAsFixed(2)}${row.uomLabel != null ? ' ${row.uomLabel}' : ''}',
-        onDelete: locked ? null : () => _removeLine(row),
-        fields: const [],
-        body: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          ...pairedRows,
-          const SizedBox(height: 8),
-          taxInfoText,
-          if (batchSerialEditor != null) batchSerialEditor,
-        ]),
-      );
-    }
 
     // Desktop — a continuous row under _buildLinesHeader's dark bar, same
     // left-to-right column order/widths as that header so the two stay
@@ -1505,7 +1578,7 @@ class _PurchaseReturnEntryScreenState extends ConsumerState<PurchaseReturnEntryS
               controller: b.qtyCtrl, enabled: !locked, keyboardType: const TextInputType.numberWithOptions(decimal: true),
               decoration: SakalFieldCard.bareDecoration,
               style: fieldTextStyle,
-              onChanged: (_) => setState(() {}),
+              onChanged: (_) => setState(() => _dirty = true),
             ),
           )).toList();
       if (isMobile || fields.length <= 4) {
@@ -1546,7 +1619,7 @@ class _PurchaseReturnEntryScreenState extends ConsumerState<PurchaseReturnEntryS
           Wrap(spacing: 8, runSpacing: 8, children: row.serialCandidates.map((s) => FilterChip(
                 label: Text(s.serialNo, style: const TextStyle(fontSize: 12)),
                 selected: s.selected,
-                onSelected: (locked || s.status != 'IN_STOCK') ? null : (v) => setState(() => s.selected = v),
+                onSelected: (locked || s.status != 'IN_STOCK') ? null : (v) => setState(() { s.selected = v; _dirty = true; }),
                 tooltip: s.status != 'IN_STOCK' ? 'Not currently in stock — already sold, transferred, or returned' : null,
               )).toList()),
       ]),
@@ -1581,6 +1654,7 @@ class _PurchaseReturnEntryScreenState extends ConsumerState<PurchaseReturnEntryS
                   controller: row.amountCtrl, enabled: !locked,
                   keyboardType: const TextInputType.numberWithOptions(decimal: true),
                   decoration: bare, style: style,
+                  onChanged: (_) => _dirty = true,
                 ),
               ),
             ]),
@@ -1604,7 +1678,7 @@ class _PurchaseReturnEntryScreenState extends ConsumerState<PurchaseReturnEntryS
         controller: _taxableAmountCtrl, enabled: !locked,
         keyboardType: const TextInputType.numberWithOptions(decimal: true),
         decoration: bare, style: style,
-        onChanged: (_) => setState(() {}),
+        onChanged: (_) => setState(() => _dirty = true),
       ),
     );
     final taxField = SakalFieldCard(
@@ -1613,7 +1687,7 @@ class _PurchaseReturnEntryScreenState extends ConsumerState<PurchaseReturnEntryS
         controller: _taxAmountCtrl, enabled: !locked,
         keyboardType: const TextInputType.numberWithOptions(decimal: true),
         decoration: bare, style: style,
-        onChanged: (_) => setState(() {}),
+        onChanged: (_) => setState(() => _dirty = true),
       ),
     );
     final totalField = SakalFieldCard.readOnly(
@@ -1622,7 +1696,8 @@ class _PurchaseReturnEntryScreenState extends ConsumerState<PurchaseReturnEntryS
     );
     final remarksField = SakalFieldCard(
       label: 'Remarks', editable: !locked, height: 72,
-      child: TextFormField(controller: _remarksCtrl, enabled: !locked, maxLines: 2, decoration: bare, style: style),
+      child: TextFormField(controller: _remarksCtrl, enabled: !locked, maxLines: 2, decoration: bare, style: style,
+          onChanged: (_) => _dirty = true),
     );
 
     return Card(

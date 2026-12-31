@@ -1,20 +1,27 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import '../../../../core/errors/error_presenter.dart';
 import '../../../../core/layout/screen_header.dart';
 import '../../../../core/providers/session_provider.dart';
 import '../../../../core/router/route_names.dart';
 import '../../../../core/sync/sync_engine.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/theme_presets.dart';
+import '../../../../core/utils/app_logger.dart';
+import '../../../../core/utils/app_number_format.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
+import '../../../../core/widgets/mobile_document_list.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
 import '../../../../core/widgets/offline_banner.dart';
 import '../../../../core/widgets/pending_sync_badge.dart';
 import '../../../../core/widgets/sakal_adaptive_list.dart';
 import '../../../../core/widgets/sakal_field_card.dart';
 import '../../data/models/purchase_return_model.dart';
 import '../providers/purchase_return_providers.dart';
+
+part 'purchase_return_list_phone.dart';
 
 class PurchaseReturnListScreen extends ConsumerStatefulWidget {
   const PurchaseReturnListScreen({super.key});
@@ -29,8 +36,10 @@ class _PurchaseReturnListScreenState extends ConsumerState<PurchaseReturnListScr
 
   @override
   ScreenHeaderInfo buildScreenHeader() => ScreenHeaderInfo(
-        title: 'Purchase Return',
-        actions: canAdd
+        title: Responsive.isMobile(context) ? 'Purchase returns' : 'Purchase Return',
+        subtitle: Responsive.isMobile(context) ? ref.read(sessionProvider)?.companyName : null,
+        mobileBackgroundColor: pine,
+        actions: canAdd && !Responsive.isMobile(context)
             ? [
                 Padding(
                   padding: const EdgeInsets.only(right: 8),
@@ -70,7 +79,15 @@ class _PurchaseReturnListScreenState extends ConsumerState<PurchaseReturnListScr
     super.dispose();
   }
 
+  int _loadVersion = 0;
+
+  @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
+  }
+
   Future<void> _load() async {
+    final version = ++_loadVersion;
     final session = ref.read(sessionProvider)!;
     setState(() { _loading = true; _error = null; });
     try {
@@ -82,15 +99,18 @@ class _PurchaseReturnListScreenState extends ConsumerState<PurchaseReturnListScr
         ),
         ref.read(syncEngineProvider).pendingDocumentIds('PURCHASE_RETURN'),
       ]);
-      if (mounted) {
+      if (mounted && version == _loadVersion) {
         setState(() {
           _returns    = results[0] as List<PurchaseReturnModel>;
           _pendingIds = results[1] as Set<String>;
           _loading    = false;
         });
       }
-    } catch (e) {
-      if (mounted) setState(() { _loading = false; _error = 'Could not load purchase returns: $e'; });
+    } catch (e, st) {
+      AppLogger.error('PurchaseReturnList', e, st);
+      if (mounted && version == _loadVersion) {
+        setState(() { _loading = false; _error = ErrorPresenter.format(e, action: 'load purchase returns'); });
+      }
     }
   }
 
@@ -131,6 +151,13 @@ class _PurchaseReturnListScreenState extends ConsumerState<PurchaseReturnListScr
     final isOffline = session?.offlineMode ?? false;
     final rows = _filtered;
     final isMobile = Responsive.isMobile(context);
+
+    if (isMobile) {
+      refreshScreenHeader();
+      // AppShell already owns the mobile offline banner.
+      return _ReturnList(page: this, rows: rows, format: session?.numberFormat ?? 'INTERNATIONAL',
+          offline: isOffline);
+    }
 
     final statusField = SakalFieldCard(
       label: 'Status', editable: true,

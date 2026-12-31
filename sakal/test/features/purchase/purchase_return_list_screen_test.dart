@@ -130,10 +130,8 @@ void main() {
 
     await pumpApp(tester, const PurchaseReturnListScreen(), overrides: overrides(), session: testSession());
     await tester.pumpAndSettle();
-
-    // This screen predates the ErrorPresenter rollout and still interpolates
-    // the raw exception directly (`'Could not load purchase returns: $e'`) —
-    // this test asserts the CURRENT behavior, not the ideal one.
-    expect(find.text('Could not load purchase returns: Exception: connection refused'), findsOneWidget);
+    // Shown through ErrorPresenter — never the raw exception text.
+    expect(find.text('Unable to load purchase returns. Please try again.'), findsOneWidget);
+    expect(find.textContaining('Exception'), findsNothing);
   });
 }

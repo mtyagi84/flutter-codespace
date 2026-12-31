@@ -228,6 +228,8 @@ void main() {
               'uom_conversion_factor': 1,
               'base_qty': 10, // GRN's original received qty
               'rate': 25,
+              // Net of discount, incl. tax: (290 - 40) / 10 = 25 per unit.
+              'final_amount': 290,
               'tax_group_id': 'taxgrp-001',
               'tax_amount': 40, // GRN's own estimated (deferred) tax
               'barcode': null,
