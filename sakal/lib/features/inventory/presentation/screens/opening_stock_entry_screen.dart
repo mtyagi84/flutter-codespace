@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:typed_data';
 
-import 'package:dio/dio.dart';
 import 'package:excel/excel.dart' as xls;
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
@@ -9,7 +8,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/errors/error_presenter.dart';
 import '../../../../core/layout/screen_header.dart';
-import '../../../../core/network/dio_client.dart';
 import '../../../../core/printing/print_engine.dart';
 import '../../../../core/printing/print_template_provider.dart';
 import '../../../../core/providers/master_cache_providers.dart';
@@ -20,18 +18,24 @@ import '../../../../core/sync/sync_engine.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/theme_presets.dart';
 import '../../../../core/utils/app_logger.dart';
-import '../../../../core/utils/local_id.dart';
+import '../../../../core/utils/app_number_format.dart';
+import '../../../../core/utils/deferred_row_disposal.dart';
+import '../../../../core/utils/product_lookup.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
+import '../../../../core/widgets/mobile_document_picker.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
+import '../../../../core/widgets/mobile_product_picker.dart';
 import '../../../../core/widgets/offline_banner.dart';
 import '../../../../core/widgets/pending_sync_badge.dart';
 import '../../../../core/widgets/sakal_autocomplete.dart';
 import '../../../../core/widgets/sakal_field_card.dart';
 import '../../../../core/widgets/sakal_field_row.dart';
 import '../../../../core/widgets/sakal_header_action_button.dart';
-import '../../../../core/widgets/sakal_line_item_card.dart';
 import '../../domain/repositories/opening_stock_repository.dart';
 import '../providers/opening_stock_providers.dart';
+
+part 'opening_stock_phone.dart';
 
 /// One physical lot/unit — the module's own deliberate divergence from
 /// every other module's "line + child batch/serial table" shape. Batch,
@@ -42,7 +46,7 @@ import '../providers/opening_stock_providers.dart';
 /// screen — see docs/screens/plan_merge_opening_stock_screens.md. This one
 /// screen now covers manual/scan entry AND bulk-upload-from-Product-Master
 /// AND an optional GL-posting path, instead of two near-duplicate screens.
-class _OpeningLineRow {
+class _OpeningLineRow implements DisposableRow {
   String? productId;
   String  productDisplay = '';
   String  trackingType = 'NONE';
@@ -79,6 +83,7 @@ class _OpeningLineRow {
   /// server-side, at Approve.
   bool get alreadyEstablished => (currentStock ?? 0) != 0 || (currentCost ?? 0) != 0;
 
+  @override
   void dispose() {
     for (final c in [qtyPackCtrl, qtyLooseCtrl, batchNoCtrl, serialNoCtrl, unitCostCtrl, unitCostSpecificCtrl, remarksCtrl]) {
       c.dispose();
@@ -100,7 +105,8 @@ class OpeningStockEntryScreen extends ConsumerStatefulWidget {
 }
 
 class _OpeningStockEntryScreenState extends ConsumerState<OpeningStockEntryScreen>
-    with ScreenPermissionMixin<OpeningStockEntryScreen>, ScreenHeaderMixin<OpeningStockEntryScreen> {
+    with ScreenPermissionMixin<OpeningStockEntryScreen>, ScreenHeaderMixin<OpeningStockEntryScreen>,
+        DeferredRowDisposal<OpeningStockEntryScreen> {
   @override String get screenName => RouteNames.openingStock;
 
   @override
@@ -111,8 +117,13 @@ class _OpeningStockEntryScreenState extends ConsumerState<OpeningStockEntryScree
     final canApproveNow = !isOffline && _status == 'DRAFT' && canApprove && !_isNew;
     final showDesktopActions = !Responsive.isMobile(context);
     return ScreenHeaderInfo(
-      title: _openingNo != null ? 'Opening Stock · $_openingNo' : 'New Opening Stock',
-      subtitle: locked ? null : (_openingNo != null ? 'Draft' : 'Unsaved draft'),
+      title: showDesktopActions
+          ? (_openingNo != null ? 'Opening Stock · $_openingNo' : 'New Opening Stock')
+          : (_openingNo ?? 'New opening stock'),
+      subtitle: !showDesktopActions && !_isNew
+          ? (_status == 'DRAFT' ? 'Opening stock · Draft' : 'Opening stock')
+          : locked ? null : (_openingNo != null ? 'Draft' : 'Unsaved draft'),
+      mobileBackgroundColor: pine,
       badgeText: locked ? _status : null,
       badgeColor: locked ? AppColors.positive : null,
       trailingBadge: _openingNo != null ? PendingSyncBadge(documentType: 'OPENING_STOCK', documentId: _openingNo!) : null,
@@ -122,8 +133,13 @@ class _OpeningStockEntryScreenState extends ConsumerState<OpeningStockEntryScree
               if (canApproveNow) SakalHeaderActionButton(label: 'Approve', icon: Icons.check_circle_outline, kind: SakalActionKind.approve, loading: _approving, onPressed: _approving ? null : _approveOpeningStock),
               if (_openingNo != null) SakalHeaderActionButton(label: 'Print', icon: Icons.print_outlined, kind: SakalActionKind.neutral, loading: _printing, onPressed: _printing ? null : _printOpeningStock),
             ]
-          : (_openingNo != null ? [_buildPrintButton()] : const []),
+          : const [],
     );
+  }
+
+  @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
   }
 
   OpeningStockRepository get _ds => ref.read(openingStockRepositoryProvider);
@@ -165,6 +181,14 @@ class _OpeningStockEntryScreenState extends ConsumerState<OpeningStockEntryScree
 
   bool get _isNew => _openingNo == null;
 
+  bool _selecting = false;
+  bool _alertOpen = false;
+  bool _dirty = false;
+  int _checkVersion = 0;
+  void _updatePhone(VoidCallback update) => setState(update);
+  bool get _busy => _saving || _approving || _selecting || _uploadingExcel;
+  bool get _editable => _status == 'DRAFT' && (_isNew ? canAdd : canEdit);
+
   @override
   void initState() {
     super.initState();
@@ -178,6 +202,7 @@ class _OpeningStockEntryScreenState extends ConsumerState<OpeningStockEntryScree
     _remarksCtrl.dispose();
     _scanCtrl.dispose();
     for (final l in _lines) { l.dispose(); }
+    disposeDeferredRows();
     _vController.dispose();
     _hHeaderController.dispose();
     _hBodyController.dispose();
@@ -186,9 +211,12 @@ class _OpeningStockEntryScreenState extends ConsumerState<OpeningStockEntryScree
 
   Future<void> _init() async {
     final session = ref.read(sessionProvider)!;
+    // Re-running after Approve must reload an entry created in this session.
+    final existing = widget.editOpeningNo ?? _openingNo;
+    final existingDate = widget.editOpeningDate ?? (_openingNo != null ? _fmtDate(_openingDate) : null);
     setState(() { _loading = true; _error = null; });
     try {
-      _locationId = session.locationId;
+      if (existing == null) _locationId = session.locationId;
       _locations = onlyAccessibleLocations(
           await _ds.getLocations(clientId: session.clientId, companyId: session.companyId),
           await ref.read(accessibleLocationsProvider.future));
@@ -199,17 +227,11 @@ class _OpeningStockEntryScreenState extends ConsumerState<OpeningStockEntryScree
       // (that method caps at 500 rows for autocomplete use, too low for a
       // full-catalog export).
       try {
-        final productsRes = await DioClient.instance.get('/rim_products', queryParameters: {
-          'client_id': 'eq.${session.clientId}', 'company_id': 'eq.${session.companyId}',
-          'is_deleted': 'eq.false', 'is_active': 'eq.true',
-          'select': 'id,product_code,product_name,base_uom_id,tracking_type,'
-              'uom:rim_common_masters!base_uom_id(description)',
-          'order': 'product_code.asc', 'limit': '20000',
-        });
-        _allProducts = List<Map<String, dynamic>>.from(productsRes.data as List);
-      } catch (_) {
+        _allProducts = await _ds.getAllProducts(clientId: session.clientId, companyId: session.companyId);
+      } catch (e, st) {
         // Non-fatal — only the Template/Upload actions need this; manual
         // add/scan entry still works via getProductsForPicker.
+        AppLogger.error('OpeningStockLoadProducts', e, st);
       }
 
       // Financial year start — only needed if/when the user turns on GL
@@ -226,11 +248,16 @@ class _OpeningStockEntryScreenState extends ConsumerState<OpeningStockEntryScree
         // advisory only — see _postGl checkbox's own disabled state
       }
 
-      if (widget.editOpeningNo != null) {
+      if (!mounted) return;
+      if (existing != null) {
         final header = await _ds.getHeader(
           clientId: session.clientId, companyId: session.companyId,
-          openingNo: widget.editOpeningNo!, openingDate: widget.editOpeningDate,
+          openingNo: existing, openingDate: existingDate,
         );
+        if (!mounted) return;
+        if (header == null && Responsive.isMobile(context)) {
+          throw StateError('This opening stock could not be found.');
+        }
         if (header != null) {
           _openingNo    = header['opening_no'] as String;
           _openingDate  = DateTime.parse(header['opening_date'] as String);
@@ -245,7 +272,8 @@ class _OpeningStockEntryScreenState extends ConsumerState<OpeningStockEntryScree
             clientId: session.clientId, companyId: session.companyId,
             openingNo: _openingNo!, openingDate: _fmtDate(_openingDate),
           );
-          for (final l in _lines) { l.dispose(); }
+          if (!mounted) return;
+          for (final l in _lines) { deferRowDisposal(l); }
           _lines.clear();
           for (final sl in savedLines) {
             final product = sl['product'] as Map<String, dynamic>?;
@@ -257,7 +285,7 @@ class _OpeningStockEntryScreenState extends ConsumerState<OpeningStockEntryScree
               ..uomId = sl['uom_id'] as String?
               ..uomLabel = uom?['description'] as String?
               ..uomConversionFactor = (sl['uom_conversion_factor'] as num? ?? 1).toDouble()
-              ..matchedBarcode = sl['barcode'] as String?
+              ..matchedBarcode = (sl['barcode'] as String?)?.isEmpty == true ? null : sl['barcode'] as String?
               ..expiryDate = (sl['expiry_date'] as String?)?.isNotEmpty == true ? DateTime.tryParse(sl['expiry_date'] as String) : null
               ..manufacturingDate = (sl['manufacturing_date'] as String?)?.isNotEmpty == true ? DateTime.tryParse(sl['manufacturing_date'] as String) : null;
             row.qtyPackCtrl.text = ((sl['pack_qty'] as num?) ?? 0).toString();
@@ -274,14 +302,18 @@ class _OpeningStockEntryScreenState extends ConsumerState<OpeningStockEntryScree
         }
       }
 
-      if (mounted) setState(() => _loading = false);
-    } catch (e) {
-      if (mounted) setState(() { _loading = false; _error = 'Could not load: $e'; });
+      if (mounted) setState(() { _loading = false; _dirty = false; });
+    } catch (e, st) {
+      AppLogger.error('OpeningStockLoad', e, st);
+      if (mounted) setState(() { _loading = false; _error = ErrorPresenter.format(e, action: 'load this opening stock'); });
     }
   }
 
   void _addLine() => setState(() => _lines.add(_OpeningLineRow()));
-  void _removeLine(_OpeningLineRow row) => setState(() { _lines.remove(row); row.dispose(); });
+  void _removeLine(_OpeningLineRow row) {
+    setState(() => _lines.remove(row));
+    deferRowDisposal(row);
+  }
 
   // ── Batched "already established" advisory check ────────────────────────
   // Replaces the old per-row live query (one call per line added) with a
@@ -290,18 +322,16 @@ class _OpeningStockEntryScreenState extends ConsumerState<OpeningStockEntryScree
   Future<void> _refreshAllAlreadyEstablished() async {
     final ids = _lines.map((l) => l.productId).whereType<String>().toSet();
     if (_locationId == null || ids.isEmpty) return;
+    final version = ++_checkVersion;
+    final location = _locationId!;
     setState(() => _checkingExisting = true);
     try {
       final session = ref.read(sessionProvider)!;
-      final res = await DioClient.instance.get('/rim_product_location', queryParameters: {
-        'client_id': 'eq.${session.clientId}', 'company_id': 'eq.${session.companyId}',
-        'location_id': 'eq.$_locationId', 'product_id': 'in.(${ids.join(',')})',
-        'select': 'product_id,current_stock,cost_price',
-      });
-      final byProduct = {
-        for (final r in (res.data as List)) (r as Map<String, dynamic>)['product_id'] as String: r,
-      };
-      if (!mounted) return;
+      final byProduct = await _ds.getStockAndCostByProduct(
+        clientId: session.clientId, companyId: session.companyId, locationId: location, productIds: ids,
+      );
+      // A newer check (another location or more lines) wins.
+      if (!mounted || version != _checkVersion) return;
       setState(() {
         for (final l in _lines) {
           final m = l.productId == null ? null : byProduct[l.productId];
@@ -312,7 +342,7 @@ class _OpeningStockEntryScreenState extends ConsumerState<OpeningStockEntryScree
     } catch (_) {
       // advisory only
     } finally {
-      if (mounted) setState(() => _checkingExisting = false);
+      if (mounted && version == _checkVersion) setState(() => _checkingExisting = false);
     }
   }
 
@@ -324,6 +354,8 @@ class _OpeningStockEntryScreenState extends ConsumerState<OpeningStockEntryScree
       final uom = product['uom'] as Map<String, dynamic>?;
       row.uomLabel = uom?['description'] as String?;
       row.trackingType = product['tracking_type'] as String? ?? 'NONE';
+      row.currentStock = null;
+      row.currentCost = null;
     });
     unawaited(_refreshAllAlreadyEstablished());
   }
@@ -581,6 +613,7 @@ class _OpeningStockEntryScreenState extends ConsumerState<OpeningStockEntryScree
   // ── Save / Approve ───────────────────────────────────────────────────────
 
   Future<bool> _saveDraft() async {
+    if (_busy || !_editable) return false;
     if (_locationId == null) { _showSnack('Select a Store/Location.', color: AppColors.negative); return false; }
     final validLines = _lines.where((l) => l.productId != null && l.baseQty > 0).toList();
     if (validLines.isEmpty) { _showSnack('Add at least one line with a product and quantity.', color: AppColors.negative); return false; }
@@ -588,6 +621,14 @@ class _OpeningStockEntryScreenState extends ConsumerState<OpeningStockEntryScree
       if (l.unitCost <= 0) { _showSnack('Enter a unit cost for "${l.productDisplay}".', color: AppColors.negative); return false; }
       if (l.isBatchTracked && l.batchNoCtrl.text.trim().isEmpty) { _showSnack('Enter a batch number for "${l.productDisplay}".', color: AppColors.negative); return false; }
       if (l.isSerialTracked && l.serialNoCtrl.text.trim().isEmpty) { _showSnack('Enter a serial number for "${l.productDisplay}".', color: AppColors.negative); return false; }
+    }
+    // One serial number is one unit, so it can only appear once.
+    final serials = <String>{};
+    for (final l in validLines.where((l) => l.isSerialTracked)) {
+      if (!serials.add('${l.productId}|${l.serialNoCtrl.text.trim()}')) {
+        _showSnack('Serial number ${l.serialNoCtrl.text.trim()} of "${l.productDisplay}" is entered twice.', color: AppColors.negative);
+        return false;
+      }
     }
 
     setState(() { _saving = true; _actionError = null; });
@@ -620,39 +661,45 @@ class _OpeningStockEntryScreenState extends ConsumerState<OpeningStockEntryScree
         'remarks':                e.value.remarksCtrl.text.trim(),
       }).toList();
 
+      final repository = _ds;
       if (session.offlineMode) {
-        final localId = generateLocalId();
-        await ref.read(syncEngineProvider).enqueue(
+        // queueDraft re-uses the pending entry when a LOCAL draft is saved
+        // again, instead of queueing a second copy.
+        final localId = await ref.read(syncEngineProvider).queueDraft(
           documentType: 'OPENING_STOCK',
-          documentId:   localId,
+          numberField:  'opening_no',
           endpoint:     '/rpc/fn_save_opening_stock',
           payload:      {'p_header': header, 'p_lines': lines, 'p_user_id': session.userId},
+          cache: (id) => repository.cacheOpeningStockLocally(effectiveOpeningNo: id, header: header, lines: lines),
         );
-        await _ds.cacheOpeningStockLocally(effectiveOpeningNo: localId, header: header, lines: lines);
         if (mounted) {
-          setState(() { _openingNo = localId; _saving = false; });
+          setState(() { _openingNo = localId; _saving = false; _dirty = false; });
           _showSnack('Saved offline — will sync when online.', color: AppColors.secondary);
           return true;
         }
       } else {
-        final openingNo = await _ds.save(header: header, lines: lines, userId: session.userId);
-        unawaited(_ds.cacheOpeningStockLocally(effectiveOpeningNo: openingNo, header: header, lines: lines));
+        final openingNo = await repository.save(header: header, lines: lines, userId: session.userId);
+        unawaited(repository.cacheOpeningStockLocally(effectiveOpeningNo: openingNo, header: header, lines: lines));
         if (mounted) {
-          setState(() { _openingNo = openingNo; _saving = false; });
+          setState(() { _openingNo = openingNo; _saving = false; _dirty = false; });
           _showSnack('Opening Stock $openingNo saved.', color: AppColors.positive);
         }
       }
       return true;
-    } on DioException catch (e) {
-      setState(() { _saving = false; _actionError = e.response?.data?['message'] ?? _serverError(e); });
-      return false;
-    } catch (e) {
-      setState(() { _saving = false; _actionError = 'Unexpected error: $e'; });
+    } catch (e, st) {
+      AppLogger.error('OpeningStockSave', e, st);
+      if (mounted) setState(() { _saving = false; _actionError = ErrorPresenter.format(e, action: 'save this opening stock'); });
       return false;
     }
   }
 
   Future<void> _approveOpeningStock() async {
+    final phone = Responsive.isMobile(context);
+    if (_busy) return;
+    if (phone && (_isNew || !canApprove || _status != 'DRAFT' ||
+        (ref.read(sessionProvider)?.offlineMode ?? false))) {
+      return;
+    }
     if (_openingNo == null) {
       final saved = await _saveDraft();
       if (!saved) return;
@@ -663,7 +710,7 @@ class _OpeningStockEntryScreenState extends ConsumerState<OpeningStockEntryScree
       return;
     }
 
-    final confirmed = await showDialog<bool>(
+    final confirmed = phone ? await _confirmApproval() : await showDialog<bool>(
       context: context,
       builder: (_) => AlertDialog(
         title: const Text('Approve Opening Stock'),
@@ -683,7 +730,7 @@ class _OpeningStockEntryScreenState extends ConsumerState<OpeningStockEntryScree
         ],
       ),
     );
-    if (confirmed != true) return;
+    if (confirmed != true || !mounted || _busy) return;
 
     final session = ref.read(sessionProvider)!;
     setState(() { _approving = true; _actionError = null; });
@@ -697,19 +744,12 @@ class _OpeningStockEntryScreenState extends ConsumerState<OpeningStockEntryScree
         _showSnack('Opening Stock $_openingNo approved.', color: AppColors.positive);
         await _init();
       }
-    } on DioException catch (e) {
-      setState(() { _actionError = e.response?.data?['message'] ?? _serverError(e); });
-    } catch (e) {
-      setState(() { _actionError = 'Unexpected error: $e'; });
+    } catch (e, st) {
+      AppLogger.error('OpeningStockApprove', e, st);
+      if (mounted) setState(() { _actionError = ErrorPresenter.format(e, action: 'approve this opening stock'); });
     } finally {
       if (mounted) setState(() => _approving = false);
     }
-  }
-
-  String _serverError(DioException e) {
-    final data = e.response?.data;
-    if (data is Map && data['message'] is String) return data['message'] as String;
-    return e.message ?? e.toString();
   }
 
   String _locationLabel(String? id) {
@@ -723,8 +763,7 @@ class _OpeningStockEntryScreenState extends ConsumerState<OpeningStockEntryScree
   // already done on this screen.
   String? _resolveUserName(String? userId) {
     if (userId == null) return null;
-    final match = _users.firstWhere((u) => u['id'] == userId, orElse: () => const {});
-    return match['full_name'] as String?;
+    return _users.where((u) => u['id'] == userId).firstOrNull?['full_name'] as String?;
   }
 
   Map<String, dynamic> _buildPrintDocument(Map<String, dynamic> company) => {
@@ -779,8 +818,8 @@ class _OpeningStockEntryScreenState extends ConsumerState<OpeningStockEntryScree
       icon: _printing
           ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
           : const Icon(Icons.print_outlined),
-      color: AppColors.primary,
-      onPressed: _printing ? null : _printOpeningStock,
+      color: Responsive.isMobile(context) ? green : AppColors.primary,
+      onPressed: _printing || _busy ? null : _printOpeningStock,
     ),
   );
 
@@ -794,7 +833,21 @@ class _OpeningStockEntryScreenState extends ConsumerState<OpeningStockEntryScree
 
   void _showSnack(String msg, {Color? color}) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg), backgroundColor: color));
+    final phone = Responsive.isMobile(context);
+    if (color == AppColors.negative && phone) {
+      unawaited(_problem(msg));
+      return;
+    }
+    final messenger = ScaffoldMessenger.of(context);
+    if (phone) messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(SnackBar(
+      content: Text(msg),
+      backgroundColor: phone ? pine : color,
+      behavior: phone ? SnackBarBehavior.floating : null,
+      margin: phone ? const EdgeInsets.fromLTRB(
+        DocumentUi.edge, DocumentUi.sm, DocumentUi.edge, DocumentUi.reviewHeight,
+      ) : null,
+    ));
   }
 
   Future<void> _pickDate(DateTime? current, ValueChanged<DateTime> onPicked) async {
@@ -820,16 +873,15 @@ class _OpeningStockEntryScreenState extends ConsumerState<OpeningStockEntryScree
     // ScreenHeaderMixin — see CLAUDE.md's "Screen header" pattern. Save/
     // Approve stay here as a slim body row.
     refreshScreenHeader();
+    // AppShell already owns the mobile offline banner.
+    if (isMobile) {
+      return _OpeningPhone(page: this, save: canSave, approve: showApprove, loose: showLooseQty, scan: showScan);
+    }
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (isOffline) const OfflineBanner(),
-        if (isMobile && (canSave || showApprove))
-          Padding(
-            padding: const EdgeInsets.fromLTRB(24, 16, 24, 8),
-            child: _buildActionButtons(canSave: canSave, canApprove: showApprove),
-          ),
         Expanded(
           child: _loading
               ? const Center(child: CircularProgressIndicator())
@@ -856,19 +908,6 @@ class _OpeningStockEntryScreenState extends ConsumerState<OpeningStockEntryScree
       ],
     );
   }
-
-  Widget _buildActionButtons({required bool canSave, required bool canApprove}) => Row(children: [
-    if (canSave) FilledButton(
-      onPressed: _saving ? null : _saveDraft,
-      child: _saving ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)) : const Text('Save Draft'),
-    ),
-    if (canSave && canApprove) const SizedBox(width: 12),
-    if (canApprove) FilledButton(
-      onPressed: _approving ? null : _approveOpeningStock,
-      style: FilledButton.styleFrom(backgroundColor: AppColors.secondary),
-      child: _approving ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)) : const Text('Approve'),
-    ),
-  ]);
 
   Widget _errorBanner(String msg, {VoidCallback? onRetry}) => Container(
     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
@@ -1000,13 +1039,7 @@ class _OpeningStockEntryScreenState extends ConsumerState<OpeningStockEntryScree
                     child: Text('No lines yet — add a product, scan a barcode, or upload an Excel file.',
                         style: TextStyle(fontSize: 12, color: AppColors.textSecondary)),
                   )
-                : isMobile
-                    ? ListView.separated(
-                        itemCount: _lines.length,
-                        separatorBuilder: (_, __) => const SizedBox(height: 8),
-                        itemBuilder: (_, i) => _buildMobileCard(_lines[i], i, locked, showLooseQty),
-                      )
-                    : _buildDesktopGrid(locked, showLooseQty, showBatchColumns, showSerialColumn),
+                : _buildDesktopGrid(locked, showLooseQty, showBatchColumns, showSerialColumn),
           ),
         ]),
       ),
@@ -1209,56 +1242,5 @@ class _OpeningStockEntryScreenState extends ConsumerState<OpeningStockEntryScree
       ),
     ];
     return Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: cells);
-  }
-
-  Widget _buildMobileCard(_OpeningLineRow row, int idx, bool locked, bool showLooseQty) {
-    final fields = <Widget>[
-      SizedBox(
-        width: double.infinity,
-        child: SakalAutocomplete<Map<String, dynamic>>(
-          key: ValueKey('${row.hashCode}-${row.productDisplay}'),
-          initialValue: TextEditingValue(text: row.productDisplay),
-          displayStringForOption: (p) => '[${p['product_code']}] ${p['product_name']}',
-          optionsBuilder: (v) async {
-            if (locked) return const [];
-            final session = ref.read(sessionProvider)!;
-            return _ds.getProductsForPicker(clientId: session.clientId, companyId: session.companyId, search: v.text);
-          },
-          onSelected: (p) => _onProductSelected(row, p),
-          enabled: !locked,
-          decoration: const InputDecoration(labelText: 'Product'),
-        ),
-      ),
-      if (row.isBatchTracked) TextFormField(controller: row.batchNoCtrl, enabled: !locked, decoration: const InputDecoration(labelText: 'Batch No')),
-      if (row.isBatchTracked) InkWell(
-        onTap: locked ? null : () async {
-          final d = await showDatePicker(context: context, initialDate: row.expiryDate ?? DateTime.now(), firstDate: DateTime(2020), lastDate: DateTime(2100));
-          if (d != null) setState(() => row.expiryDate = d);
-        },
-        child: InputDecorator(decoration: const InputDecoration(labelText: 'Expiry Date'), child: Text(row.expiryDate != null ? _displayDate(row.expiryDate) : '—')),
-      ),
-      if (row.isSerialTracked) TextFormField(controller: row.serialNoCtrl, enabled: !locked, decoration: const InputDecoration(labelText: 'Serial No')),
-      TextFormField(controller: row.qtyPackCtrl, enabled: !locked, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: InputDecoration(labelText: showLooseQty ? 'Qty Pack' : 'Quantity')),
-      if (showLooseQty) TextFormField(controller: row.qtyLooseCtrl, enabled: !locked, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(labelText: 'Qty Loose')),
-      TextFormField(controller: row.unitCostCtrl, enabled: !locked, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(labelText: 'Unit Cost')),
-      TextFormField(controller: row.unitCostSpecificCtrl, enabled: !locked, keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: const InputDecoration(labelText: 'Cost (Product Currency)')),
-      TextFormField(controller: row.remarksCtrl, enabled: !locked, decoration: const InputDecoration(labelText: 'Remarks')),
-    ];
-    return SakalLineItemCard(
-      title: '${idx + 1}. ${row.productDisplay.isEmpty ? 'New Line' : row.productDisplay}',
-      onDelete: locked ? null : () => _removeLine(row),
-      fields: const [],
-      body: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (row.alreadyEstablished)
-            const Padding(
-              padding: EdgeInsets.only(bottom: 6),
-              child: Text('Already has stock/cost at this location — Approve will be blocked.', style: TextStyle(fontSize: 11, color: AppColors.negative, fontWeight: FontWeight.w600)),
-            ),
-          for (final f in fields) ...[f, const SizedBox(height: 8)],
-        ],
-      ),
-    );
   }
 }

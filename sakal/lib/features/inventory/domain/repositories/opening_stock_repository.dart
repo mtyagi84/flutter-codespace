@@ -1,3 +1,4 @@
+import '../../../../core/utils/product_lookup.dart';
 import '../../data/models/opening_stock_model.dart';
 
 abstract class OpeningStockRepository {
@@ -33,6 +34,14 @@ abstract class OpeningStockRepository {
     required String clientId,
     required String companyId,
     String? search,
+    ProductLookup? lookup,
+  });
+
+  /// Every active product — the Excel template and upload matching need
+  /// the full catalogue, not the picker's 500-row page.
+  Future<List<Map<String, dynamic>>> getAllProducts({
+    required String clientId,
+    required String companyId,
   });
 
   /// Resolves a scanned code to a product. Tries barcode first
@@ -57,6 +66,15 @@ abstract class OpeningStockRepository {
 
   /// id+full_name lookup — resolves created_by/approved_by UUIDs into
   /// display names for the printed document's signature block.
+  /// Current stock and cost per product at a location — the "already
+  /// established" warning for every line at once.
+  Future<Map<String, Map<String, dynamic>>> getStockAndCostByProduct({
+    required String clientId,
+    required String companyId,
+    required String locationId,
+    required Set<String> productIds,
+  });
+
   Future<List<Map<String, dynamic>>> getUsers({
     required String clientId,
     required String companyId,

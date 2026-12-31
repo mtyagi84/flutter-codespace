@@ -9,12 +9,16 @@ import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/theme_presets.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
+import '../../../../core/widgets/mobile_document_list.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
 import '../../../../core/widgets/offline_banner.dart';
 import '../../../../core/widgets/pending_sync_badge.dart';
 import '../../../../core/widgets/sakal_adaptive_list.dart';
 import '../../../../core/widgets/sakal_field_card.dart';
 import '../../data/models/opening_stock_model.dart';
 import '../providers/opening_stock_providers.dart';
+
+part 'opening_stock_list_phone.dart';
 
 class OpeningStockListScreen extends ConsumerStatefulWidget {
   const OpeningStockListScreen({super.key});
@@ -29,8 +33,10 @@ class _OpeningStockListScreenState extends ConsumerState<OpeningStockListScreen>
 
   @override
   ScreenHeaderInfo buildScreenHeader() => ScreenHeaderInfo(
-        title: 'Opening Stock',
-        actions: canAdd
+        title: Responsive.isMobile(context) ? 'Opening stock' : 'Opening Stock',
+        subtitle: Responsive.isMobile(context) ? ref.read(sessionProvider)?.companyName : null,
+        mobileBackgroundColor: pine,
+        actions: canAdd && !Responsive.isMobile(context)
             ? [
                 Padding(
                   padding: const EdgeInsets.only(right: 8),
@@ -67,7 +73,15 @@ class _OpeningStockListScreenState extends ConsumerState<OpeningStockListScreen>
     super.dispose();
   }
 
+  int _loadVersion = 0;
+
+  @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
+  }
+
   Future<void> _load() async {
+    final version = ++_loadVersion;
     final session = ref.read(sessionProvider)!;
     setState(() { _loading = true; _error = null; });
     try {
@@ -77,7 +91,7 @@ class _OpeningStockListScreenState extends ConsumerState<OpeningStockListScreen>
         ),
         ref.read(syncEngineProvider).pendingDocumentIds('OPENING_STOCK'),
       ]);
-      if (mounted) {
+      if (mounted && version == _loadVersion) {
         setState(() {
           _rows       = results[0] as List<OpeningStockHeader>;
           _pendingIds = results[1] as Set<String>;
@@ -85,7 +99,7 @@ class _OpeningStockListScreenState extends ConsumerState<OpeningStockListScreen>
         });
       }
     } catch (e) {
-      if (mounted) setState(() { _loading = false; _error = 'Could not load opening stock entries: $e'; });
+      if (mounted && version == _loadVersion) setState(() { _loading = false; _error = 'Could not load opening stock entries: $e'; });
     }
   }
 
@@ -117,6 +131,15 @@ class _OpeningStockListScreenState extends ConsumerState<OpeningStockListScreen>
     final isOffline = session?.offlineMode ?? false;
     final rows = _filtered;
     final isMobile = Responsive.isMobile(context);
+
+    if (isMobile) {
+      refreshScreenHeader();
+      final visible = _searchText.isEmpty ? _rows : _rows.where((r) =>
+        [r.openingNo, r.locationName]
+            .any((s) => s.toLowerCase().contains(_searchText))).toList();
+      // AppShell already owns the mobile offline banner.
+      return _OpeningList(page: this, rows: visible);
+    }
 
     final statusField = SakalFieldCard(
       label: 'Status', editable: true,

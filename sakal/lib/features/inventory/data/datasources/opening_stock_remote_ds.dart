@@ -1,3 +1,5 @@
+import '../../../../core/network/product_lookup_remote.dart';
+import '../../../../core/utils/product_lookup.dart';
 import 'package:dio/dio.dart';
 import '../../../../core/network/dio_client.dart';
 import '../models/opening_stock_model.dart';
@@ -94,21 +96,37 @@ class OpeningStockRemoteDs {
     required String clientId,
     required String companyId,
     String? search,
+    ProductLookup? lookup,
   }) async {
     final params = <String, dynamic>{
       'client_id':  'eq.$clientId',
       'company_id': 'eq.$companyId',
       'is_deleted': 'eq.false',
       'is_active':  'eq.true',
-      'select':     'id,product_code,product_name,base_uom_id,tracking_type,'
+      'select':     'id,product_code,product_name,base_uom_id,tracking_type,barcode,part_number,'
           'uom:rim_common_masters!base_uom_id(description)',
       'order':      'product_code.asc',
       'limit':      '500',
     };
+    if (lookup != null) return lookupProducts(_dio, params, lookup, search);
     if (search != null && search.isNotEmpty) {
       params['or'] = '(product_code.ilike.*$search*,product_name.ilike.*$search*)';
     }
     final res = await _dio.get('/rim_products', queryParameters: params);
+    return List<Map<String, dynamic>>.from(res.data as List);
+  }
+
+  Future<List<Map<String, dynamic>>> getAllProducts({
+    required String clientId,
+    required String companyId,
+  }) async {
+    final res = await _dio.get('/rim_products', queryParameters: {
+      'client_id': 'eq.$clientId', 'company_id': 'eq.$companyId',
+      'is_deleted': 'eq.false', 'is_active': 'eq.true',
+      'select': 'id,product_code,product_name,base_uom_id,tracking_type,'
+          'uom:rim_common_masters!base_uom_id(description)',
+      'order': 'product_code.asc', 'limit': '20000',
+    });
     return List<Map<String, dynamic>>.from(res.data as List);
   }
 
@@ -169,6 +187,29 @@ class OpeningStockRemoteDs {
     });
     final list = res.data as List;
     return list.isNotEmpty ? list.first as Map<String, dynamic> : null;
+  }
+
+  Future<Map<String, Map<String, dynamic>>> getStockAndCostByProduct({
+    required String clientId,
+    required String companyId,
+    required String locationId,
+    required Set<String> productIds,
+  }) async {
+    final ids = productIds.toList();
+    final result = <String, Map<String, dynamic>>{};
+    // Batches keep the URL short after a large Excel upload.
+    for (var i = 0; i < ids.length; i += 200) {
+      final batch = ids.sublist(i, (i + 200).clamp(0, ids.length));
+      final res = await _dio.get('/rim_product_location', queryParameters: {
+        'client_id': 'eq.$clientId', 'company_id': 'eq.$companyId',
+        'location_id': 'eq.$locationId', 'product_id': 'in.(${batch.join(',')})',
+        'select': 'product_id,current_stock,cost_price',
+      });
+      for (final r in (res.data as List).cast<Map<String, dynamic>>()) {
+        result[r['product_id'] as String] = r;
+      }
+    }
+    return result;
   }
 
   Future<List<Map<String, dynamic>>> getUsers({

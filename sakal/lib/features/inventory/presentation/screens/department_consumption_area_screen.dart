@@ -9,11 +9,15 @@ import '../../../../core/theme/app_colors.dart';
 import '../../../../core/utils/app_logger.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
+import '../../../../core/widgets/mobile_document_picker.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
 import '../../../../core/widgets/offline_banner.dart';
 import '../../../../core/widgets/sakal_header_action_button.dart';
 import '../../../../core/widgets/sakal_autocomplete.dart';
 import '../../domain/repositories/department_consumption_area_repository.dart';
 import '../providers/department_consumption_area_providers.dart';
+
+part 'department_consumption_area_phone.dart';
 
 class _LinkRow {
   String? id; // null = not yet saved
@@ -41,10 +45,13 @@ class _DepartmentConsumptionAreaScreenState extends ConsumerState<DepartmentCons
     final session = ref.read(sessionProvider);
     final isOffline = session?.offlineMode ?? false;
     final canEdit = !isOffline && canAdd;
+    final phone = Responsive.isMobile(context);
     return ScreenHeaderInfo(
-      title: 'Consumption Area Setup',
+      title: phone ? 'Consumption areas' : 'Consumption Area Setup',
+      subtitle: phone ? session?.companyName : null,
+      mobileBackgroundColor: pine,
       helpText: 'Link each Consumption Area to one Department and one expense account',
-      actions: (canEdit && !_loading)
+      actions: (canEdit && !_loading && !phone)
           ? [
               SakalHeaderActionButton(
                 label: 'Save', icon: Icons.save_outlined, kind: SakalActionKind.save,
@@ -67,6 +74,15 @@ class _DepartmentConsumptionAreaScreenState extends ConsumerState<DepartmentCons
   bool _loadingRows = false;
   bool _saving = false;
   String? _error;
+  bool _dirty = false;
+  int _rowsVersion = 0;
+  int _departmentReset = 0; // remounts the desktop dropdown after a cancelled switch
+  void _updateArea(VoidCallback update) => setState(update);
+
+  @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
+  }
 
   @override
   void initState() {
@@ -90,20 +106,23 @@ class _DepartmentConsumptionAreaScreenState extends ConsumerState<DepartmentCons
         _loading = false;
       });
       if (_selectedDepartmentId != null) await _loadRows();
-    } catch (e) {
-      if (mounted) setState(() { _loading = false; _error = 'Could not load: $e'; });
+    } catch (e, st) {
+      AppLogger.error('DepartmentConsumptionAreaLoad', e, st);
+      if (mounted) setState(() { _loading = false; _error = ErrorPresenter.format(e, action: 'load consumption areas'); });
     }
   }
 
   Future<void> _loadRows() async {
     if (_selectedDepartmentId == null) return;
     final session = ref.read(sessionProvider)!;
-    setState(() { _loadingRows = true; _rows.clear(); });
+    final version = ++_rowsVersion;
+    setState(() { _loadingRows = true; _rows.clear(); _dirty = false; });
     try {
       final rows = await _ds.getLinksForDepartment(
         clientId: session.clientId, companyId: session.companyId, departmentId: _selectedDepartmentId!,
       );
-      if (!mounted) return;
+      // A quicker switch to another department wins.
+      if (!mounted || version != _rowsVersion) return;
       setState(() {
         _rows.addAll(rows.map((r) {
           final account = r['account'] as Map<String, dynamic>?;
@@ -118,21 +137,41 @@ class _DepartmentConsumptionAreaScreenState extends ConsumerState<DepartmentCons
       });
     } catch (e, st) {
       AppLogger.error('DepartmentConsumptionAreaLoadLinks', e, st);
-      if (mounted) { setState(() => _loadingRows = false); _showSnack(ErrorPresenter.format(e, action: 'load consumption area links'), color: AppColors.negative); }
+      if (mounted && version == _rowsVersion) { setState(() => _loadingRows = false); _showSnack(ErrorPresenter.format(e, action: 'load consumption area links'), color: AppColors.negative); }
     }
   }
 
-  void _onDepartmentChanged(String? id) {
-    if (id == null || id == _selectedDepartmentId) return;
+  /// Switching department reloads its rows, so unsaved changes are
+  /// confirmed first instead of being dropped without a word.
+  Future<void> _onDepartmentChanged(String? id) async {
+    if (id == null || id == _selectedDepartmentId || _saving) return;
+    if (_dirty) {
+      final discard = await showDialog<bool>(
+        context: context,
+        builder: (c) => AlertDialog(
+          title: const Text('Discard unsaved changes?'),
+          content: const Text('The changes to this department have not been saved.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(c, rootNavigator: true).pop(false), child: const Text('Keep editing')),
+            FilledButton(onPressed: () => Navigator.of(c, rootNavigator: true).pop(true), child: const Text('Discard')),
+          ],
+        ),
+      );
+      if (discard != true || !mounted) {
+        if (mounted) setState(() => _departmentReset++); // puts the dropdown back on the current department
+        return;
+      }
+    }
     setState(() => _selectedDepartmentId = id);
-    _loadRows();
+    await _loadRows();
   }
 
-  void _addRow() => setState(() => _rows.add(_LinkRow()));
+  void _addRow() => setState(() { _rows.add(_LinkRow()); _dirty = true; });
 
   Future<void> _removeRow(_LinkRow row) async {
+    if (_saving) return;
     if (row.id == null) {
-      setState(() => _rows.remove(row));
+      setState(() { _rows.remove(row); _dirty = true; });
       return;
     }
     final session = ref.read(sessionProvider)!;
@@ -146,14 +185,30 @@ class _DepartmentConsumptionAreaScreenState extends ConsumerState<DepartmentCons
         return;
       }
     }
-    setState(() => row.deleted = true);
+    setState(() { row.deleted = true; _dirty = true; });
   }
 
-  List<Map<String, dynamic>> _areaOptionsFor(_LinkRow row) => _consumptionAreas
-      .where((a) => !_linkedAreaIds.contains(a['id']) || a['id'] == row.consumptionAreaId)
-      .toList();
+  /// Areas not linked anywhere yet, and not already chosen on another row of
+  /// this department — an area belongs to one department only.
+  List<Map<String, dynamic>> _areaOptionsFor(_LinkRow row) {
+    final takenHere = {
+      for (final r in _rows)
+        if (r != row && !r.deleted && r.consumptionAreaId != null) r.consumptionAreaId,
+    };
+    return _consumptionAreas
+        .where((a) => (!_linkedAreaIds.contains(a['id']) || a['id'] == row.consumptionAreaId) &&
+            !takenHere.contains(a['id']))
+        .toList();
+  }
+
+  String _areaLabel(String? id) =>
+      _consumptionAreas.where((a) => a['id'] == id).firstOrNull?['description'] as String? ?? '';
+
+  String _departmentLabel(String? id) =>
+      _departments.where((d) => d['id'] == id).firstOrNull?['description'] as String? ?? '';
 
   Future<void> _saveAll() async {
+    if (_saving || (ref.read(sessionProvider)?.offlineMode ?? false)) return;
     final session = ref.read(sessionProvider)!;
     for (final row in _rows) {
       if (row.deleted) continue;
@@ -184,17 +239,46 @@ class _DepartmentConsumptionAreaScreenState extends ConsumerState<DepartmentCons
         _showSnack('Consumption areas saved.', color: AppColors.positive);
         setState(() => _saving = false);
       }
+      await _reloadAfterSave(session);
+    } catch (e, st) {
+      AppLogger.error('DepartmentConsumptionAreaSave', e, st);
+      if (!mounted) return;
+      setState(() => _saving = false);
+      _showSnack(ErrorPresenter.format(e, action: 'save the consumption areas'), color: AppColors.negative);
+      // Some rows may already be saved; show what the server now holds.
+      await _reloadAfterSave(session);
+    }
+  }
+
+  Future<void> _reloadAfterSave(UserSession session) async {
+    try {
       final linked = await _ds.getAllLinkedAreaIds(clientId: session.clientId, companyId: session.companyId);
       if (mounted) setState(() => _linkedAreaIds = linked);
       await _loadRows();
-    } catch (e) {
-      if (mounted) setState(() { _saving = false; _error = 'Save failed: $e'; });
+    } catch (e, st) {
+      AppLogger.error('DepartmentConsumptionAreaReload', e, st);
     }
   }
 
   void _showSnack(String msg, {Color? color}) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg), backgroundColor: color));
+    final phone = Responsive.isMobile(context);
+    if (color == AppColors.negative && phone) {
+      showDialog<bool>(
+          context: context,
+          builder: (_) => DocumentProblemDialog(title: 'Check consumption areas', message: msg));
+      return;
+    }
+    final messenger = ScaffoldMessenger.of(context);
+    if (phone) messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(SnackBar(
+      content: Text(msg),
+      backgroundColor: phone ? pine : color,
+      behavior: phone ? SnackBarBehavior.floating : null,
+      margin: phone ? const EdgeInsets.fromLTRB(
+        DocumentUi.edge, DocumentUi.sm, DocumentUi.edge, DocumentUi.reviewHeight,
+      ) : null,
+    ));
   }
 
   @override
@@ -208,6 +292,8 @@ class _DepartmentConsumptionAreaScreenState extends ConsumerState<DepartmentCons
     // ScreenHeaderMixin (see CLAUDE.md's "Screen header" pattern) — not
     // rendered here as body content.
     refreshScreenHeader();
+    // AppShell already owns the mobile offline banner.
+    if (isMobile) return _AreaPhone(page: this, edit: canEdit, offline: isOffline);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -246,6 +332,7 @@ class _DepartmentConsumptionAreaScreenState extends ConsumerState<DepartmentCons
                               isExpanded: true,
                               isDense: true,
                               itemHeight: null,
+                              key: ValueKey('department-$_selectedDepartmentId-$_departmentReset'),
                               initialValue: _selectedDepartmentId,
                               items: _departments.map((d) => DropdownMenuItem(
                                   value: d['id'] as String,
@@ -300,7 +387,7 @@ class _DepartmentConsumptionAreaScreenState extends ConsumerState<DepartmentCons
                 items: _areaOptionsFor(row).map((a) => DropdownMenuItem(
                     value: a['id'] as String,
                     child: Text(a['description'] as String, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 13)))).toList(),
-                onChanged: (!canEdit || row.id != null) ? null : (v) => setState(() => row.consumptionAreaId = v),
+                onChanged: (!canEdit || row.id != null) ? null : (v) => setState(() { row.consumptionAreaId = v; _dirty = true; }),
               ),
             ),
             SizedBox(
@@ -318,6 +405,7 @@ class _DepartmentConsumptionAreaScreenState extends ConsumerState<DepartmentCons
                         (a['account_name'] as String? ?? '').toLowerCase().contains(q));
                   },
                   onSelected: (a) => setState(() {
+                    _dirty = true;
                     row.accountId = a['id'] as String;
                     row.accountDisplay = '[${a['account_code']}] ${a['account_name']}';
                   }),
@@ -335,7 +423,8 @@ class _DepartmentConsumptionAreaScreenState extends ConsumerState<DepartmentCons
                   },
                 ),
                 loading: () => const SizedBox(height: 48, child: Center(child: CircularProgressIndicator(strokeWidth: 2))),
-                error: (e, _) => Text('Could not load accounts: $e'),
+                error: (e, _) => Text(ErrorPresenter.format(e, action: 'load accounts'),
+                    style: const TextStyle(fontSize: 12, color: AppColors.negative)),
               ),
             ),
             if (canEdit) IconButton(

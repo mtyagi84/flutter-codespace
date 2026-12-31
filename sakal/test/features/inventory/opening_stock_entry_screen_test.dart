@@ -42,6 +42,7 @@ void main() {
   setUpAll(() {
     registerFallbackValue(_FakeStringDynamicMap());
     registerFallbackValue(_FakeStringDynamicMapList());
+    registerFallbackValue(<String>{});
   });
 
   setUp(() {
@@ -60,6 +61,16 @@ void main() {
     // forever. Invisible on the "New (blank)" tests (null is the correct
     // value there too) but broke every "resume flow" assertion that the
     // header title actually update.
+    when(() => mockRepo.getAllProducts(
+          clientId: any(named: 'clientId'),
+          companyId: any(named: 'companyId'),
+        )).thenAnswer((_) async => []);
+    when(() => mockRepo.getStockAndCostByProduct(
+          clientId: any(named: 'clientId'),
+          companyId: any(named: 'companyId'),
+          locationId: any(named: 'locationId'),
+          productIds: any(named: 'productIds'),
+        )).thenAnswer((_) async => {});
     when(() => mockRepo.getUsers(
           clientId: any(named: 'clientId'),
           companyId: any(named: 'companyId'),
@@ -72,6 +83,7 @@ void main() {
           {'id': 'loc-002', 'location_name': 'Branch Store'},
         ]),
         openingStockRepositoryProvider.overrideWithValue(mockRepo),
+        financialYearsProvider.overrideWith((ref) async => []),
         syncEngineProvider.overrideWithValue(SyncEngine(null)),
       ];
 

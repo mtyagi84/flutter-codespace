@@ -1,4 +1,5 @@
 import 'dart:async';
+import '../../../../core/utils/product_lookup.dart';
 import '../../domain/repositories/opening_stock_repository.dart';
 import '../datasources/opening_stock_remote_ds.dart';
 import '../datasources/opening_stock_local_ds.dart';
@@ -60,14 +61,27 @@ class OpeningStockRepositoryImpl implements OpeningStockRepository {
   Future<List<Map<String, dynamic>>> getLocations({
     required String clientId,
     required String companyId,
-  }) => _remote.getLocations(clientId: clientId, companyId: companyId);
+  }) => _isOffline && _local != null
+      ? _local.getLocations(clientId: clientId, companyId: companyId)
+      : _remote.getLocations(clientId: clientId, companyId: companyId);
 
   @override
   Future<List<Map<String, dynamic>>> getProductsForPicker({
     required String clientId,
     required String companyId,
     String? search,
-  }) => _remote.getProductsForPicker(clientId: clientId, companyId: companyId, search: search);
+    ProductLookup? lookup,
+  }) => _isOffline && _local != null
+      ? _local.getProductsForPicker(clientId: clientId, companyId: companyId, search: search, lookup: lookup)
+      : _remote.getProductsForPicker(clientId: clientId, companyId: companyId, search: search, lookup: lookup);
+
+  @override
+  Future<List<Map<String, dynamic>>> getAllProducts({
+    required String clientId,
+    required String companyId,
+  }) => _isOffline && _local != null
+      ? _local.getAllProducts(clientId: clientId, companyId: companyId)
+      : _remote.getAllProducts(clientId: clientId, companyId: companyId);
 
   @override
   Future<Map<String, dynamic>?> getProductByCode({
@@ -86,10 +100,25 @@ class OpeningStockRepositoryImpl implements OpeningStockRepository {
   }) => _remote.getCurrentStockAndCost(clientId: clientId, companyId: companyId, locationId: locationId, productId: productId);
 
   @override
+  Future<Map<String, Map<String, dynamic>>> getStockAndCostByProduct({
+    required String clientId,
+    required String companyId,
+    required String locationId,
+    required Set<String> productIds,
+  }) async {
+    // Advisory only, and live stock is not kept on the device.
+    if (_isOffline) return {};
+    return _remote.getStockAndCostByProduct(
+        clientId: clientId, companyId: companyId, locationId: locationId, productIds: productIds);
+  }
+
+  @override
   Future<List<Map<String, dynamic>>> getUsers({
     required String clientId,
     required String companyId,
-  }) => _remote.getUsers(clientId: clientId, companyId: companyId);
+  }) => _isOffline && _local != null
+      ? _local.getUsers(clientId: clientId, companyId: companyId)
+      : _remote.getUsers(clientId: clientId, companyId: companyId);
 
   @override
   Future<String> save({

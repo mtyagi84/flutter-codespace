@@ -1,10 +1,64 @@
 import 'package:drift/drift.dart' show Value, OrderingTerm;
 import '../../../../core/database/app_database.dart';
+import '../../../../core/database/datasources/generic_lookup_local_ds.dart';
+import '../../../../core/database/datasources/product_picker_local_ds.dart';
+import '../../../../core/utils/product_lookup.dart';
+import '../../../master/data/datasources/products_local_ds.dart';
 import '../models/opening_stock_model.dart';
 
 class OpeningStockLocalDs {
   final AppDatabase _db;
   OpeningStockLocalDs(this._db);
+
+  // ── Offline reads, filled by the master-data sync ─────────────────────────
+
+  Future<List<Map<String, dynamic>>> getLocations({required String clientId, required String companyId}) =>
+      GenericLookupLocalDs(_db).getLookups(cacheKey: 'LOCATIONS', clientId: clientId, companyId: companyId);
+
+  Future<List<Map<String, dynamic>>> getUsers({required String clientId, required String companyId}) =>
+      GenericLookupLocalDs(_db).getLookups(cacheKey: 'USERS', clientId: clientId, companyId: companyId);
+
+  Future<List<Map<String, dynamic>>> getProductsForPicker({
+    required String clientId,
+    required String companyId,
+    String? search,
+    ProductLookup? lookup,
+  }) async {
+    if (lookup != null) {
+      return ProductPickerLocalDs(_db).search(
+        clientId: clientId, companyId: companyId, search: search, lookup: lookup, purchase: false,
+      );
+    }
+    final all = await getAllProducts(clientId: clientId, companyId: companyId);
+    final q = (search ?? '').toLowerCase();
+    return all.where((p) => q.isEmpty ||
+        (p['product_code'] as String).toLowerCase().contains(q) ||
+        (p['product_name'] as String).toLowerCase().contains(q)).take(500).toList();
+  }
+
+  Future<List<Map<String, dynamic>>> getAllProducts({required String clientId, required String companyId}) async {
+    final lookups = GenericLookupLocalDs(_db);
+    final products = await ProductsLocalDs(_db).getProducts(
+      clientId: clientId, companyId: companyId, isActive: true, limit: 1000000,
+    );
+    final units = <String, String?>{};
+    return [
+      for (final p in products)
+        {
+          'id': p.id,
+          'product_code': p.productCode,
+          'product_name': p.productName,
+          'base_uom_id': p.baseUomId,
+          'tracking_type': p.trackingType,
+          'uom': {
+            'description': p.baseUomId == null || p.baseUomId!.isEmpty
+                ? null
+                : units[p.baseUomId!] ??= (await lookups.getLookupById(
+                        cacheKey: 'COMMON_MASTERS_UNIT', id: p.baseUomId!))?['description'] as String?,
+          },
+        },
+    ];
+  }
 
   // ── Read ──────────────────────────────────────────────────────────────────
 
