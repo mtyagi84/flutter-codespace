@@ -1,0 +1,45 @@
+name: Build Android APK
+
+# Manual-only, like ci.yml, so it never spends Actions minutes on a push.
+# Run it from the Actions tab (Build Android APK -> Run workflow), then
+# download the APK from the run's Artifacts section.
+on:
+  workflow_dispatch:
+
+jobs:
+  apk:
+    name: Build release APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: sakal
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # Same Flutter version as the Codespace image (.devcontainer).
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.44.0'
+          channel: stable
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      # Release build signed with the debug key (android/app/build.gradle.kts):
+      # installable by hand on test phones, not publishable to the Play Store.
+      - name: Build APK
+        run: flutter build apk --release
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: litelink-erp-${{ github.sha }}
+          path: sakal/build/app/outputs/flutter-apk/app-release.apk
+          retention-days: 14
