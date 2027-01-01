@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -14,6 +16,12 @@ import '../../../../core/widgets/offline_banner.dart';
 import '../../../../core/widgets/sakal_header_action_button.dart';
 import '../../data/models/exchange_rate_model.dart';
 import '../providers/exchange_rate_providers.dart';
+import '../../../../core/utils/deferred_row_disposal.dart';
+import '../../../../core/widgets/mobile_document_picker.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
+import '../widgets/finance_touch.dart';
+
+part 'exchange_rate_touch.dart';
 
 MenuFeature? _findFeature(List<MenuModule> modules, String screenPath) {
   for (final mod in modules) {
@@ -28,7 +36,7 @@ MenuFeature? _findFeature(List<MenuModule> modules, String screenPath) {
 
 // ── Rate row ──────────────────────────────────────────────────────────────────
 
-class _RateRow {
+class _RateRow implements DisposableRow {
   final String currencyCode;
   final String currencyName;
   final TextEditingController buyingCtrl;
@@ -45,6 +53,7 @@ class _RateRow {
         sellingCtrl  = TextEditingController(text: selling),
         exchangeCtrl = TextEditingController(text: exchange);
 
+  @override
   void dispose() {
     buyingCtrl.dispose();
     sellingCtrl.dispose();
@@ -53,6 +62,8 @@ class _RateRow {
 
   // Independently user-entered (migration 179) — no longer derived from
   // buying/selling. All three fields are mandatory.
+  bool get isBlank => [buyingCtrl, sellingCtrl, exchangeCtrl].every((c) => c.text.trim().isEmpty);
+
   bool get isValid =>
       (double.tryParse(buyingCtrl.text) ?? 0) > 0 &&
       (double.tryParse(sellingCtrl.text) ?? 0) > 0 &&
@@ -69,9 +80,70 @@ class ExchangeRateScreen extends ConsumerStatefulWidget {
 }
 
 class _ExchangeRateScreenState extends ConsumerState<ExchangeRateScreen>
-    with ScreenHeaderMixin<ExchangeRateScreen> {
+    with ScreenHeaderMixin<ExchangeRateScreen>, DeferredRowDisposal<ExchangeRateScreen> {
+  @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
+  }
+
+  // Load sequencing, the form as last saved (copying to other locations
+  // copies the SAVED rates) and the phone's footer notice.
+  int _loadVersion = 0;
+  List<String> _savedInput = const [];
+  String? _notice;
+  Timer? _noticeTimer;
+
+  List<String> _inputValues() =>
+      [for (final r in _rows) ...[r.buyingCtrl.text, r.sellingCtrl.text, r.exchangeCtrl.text]];
+
+  void _edit(VoidCallback update) => setState(update);
+
+  /// A partly filled currency would otherwise be skipped without a word.
+  String? _rowsProblem() {
+    final partial = _rows.where((r) => !r.isBlank && !r.isValid).map((r) => r.currencyCode).toList();
+    if (partial.isNotEmpty) {
+      return 'Enter a Buying, Selling and Exchange rate above zero for ${partial.join(', ')}, or clear them.';
+    }
+    if (!_rows.any((r) => r.isValid)) return 'Enter a Buying, Selling, and Exchange rate for at least one currency.';
+    return null;
+  }
+
+  void _notify(String msg, {bool problem = false}) {
+    if (!mounted) return;
+    if (Responsive.isMobile(context)) {
+      if (problem) {
+        showDialog<void>(context: context, builder: (_) => DocumentProblemDialog(title: 'Check rates', message: msg));
+        return;
+      }
+      _noticeTimer?.cancel();
+      setState(() => _notice = msg);
+      _noticeTimer = Timer(const Duration(seconds: 4), () {
+        if (mounted) setState(() => _notice = null);
+      });
+      return;
+    }
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(msg), backgroundColor: problem ? AppColors.negative : AppColors.positive));
+  }
+
+  Future<void> _reviewTouch() async {
+    if (_saving || _loading) return;
+    FocusScope.of(context).unfocus();
+    final problem = _rowsProblem();
+    final ok = await drawer<bool>(context, 'Review rates',
+        (_) => _RatesReview(_TouchRates(this, canSave: true, offline: false), problem: problem));
+    if (ok == true && mounted && problem == null) await _save();
+  }
+
   @override
   ScreenHeaderInfo buildScreenHeader() {
+    if (Responsive.isMobile(context)) {
+      return ScreenHeaderInfo(
+        title: 'Exchange rates',
+        subtitle: _baseCurrency.isEmpty ? 'Set the base currency first' : 'Base currency $_baseCurrency',
+        mobileBackgroundColor: pine,
+      );
+    }
     // ref.read, not ref.watch — this method runs inside a deferred
     // microtask (see refreshScreenHeader's own doc comment), not the live
     // widget build phase, so ref.watch would be invalid here. Matches
@@ -126,7 +198,9 @@ class _ExchangeRateScreenState extends ConsumerState<ExchangeRateScreen>
 
   @override
   void dispose() {
+    _noticeTimer?.cancel();
     for (final r in _rows) { r.dispose(); }
+    disposeDeferredRows();
     super.dispose();
   }
 
@@ -148,8 +222,9 @@ class _ExchangeRateScreenState extends ConsumerState<ExchangeRateScreen>
       });
 
       await _loadRates();
-    } catch (_) {
-      if (mounted) setState(() { _loading = false; _error = 'Could not load setup data.'; });
+    } catch (e, st) {
+      AppLogger.error('ExchangeRateInit', e, st);
+      if (mounted) setState(() { _loading = false; _error = ErrorPresenter.format(e, action: 'load the setup data'); });
     }
   }
 
@@ -161,6 +236,7 @@ class _ExchangeRateScreenState extends ConsumerState<ExchangeRateScreen>
       return;
     }
     final session = ref.read(sessionProvider)!;
+    final version = ++_loadVersion;
     setState(() { _loading = true; _error = null; });
     try {
       final currencies = await ref.read(currenciesProvider.future);
@@ -171,11 +247,13 @@ class _ExchangeRateScreenState extends ConsumerState<ExchangeRateScreen>
         rateDate:   _fmt(_rateDate),
       );
 
+      if (!mounted || version != _loadVersion) return;
       final rateMap = <String, ExchangeRateModel>{};
       for (final r in rates) { rateMap[r.toCurrency] = r; }
       _hadExistingRatesForDate = rateMap.isNotEmpty;
 
-      for (final r in _rows) { r.dispose(); }
+      // The old fields may still be attached until the next frame.
+      for (final r in _rows) { deferRowDisposal(r); }
 
       final rows = <_RateRow>[];
       for (final c in currencies) {
@@ -191,9 +269,12 @@ class _ExchangeRateScreenState extends ConsumerState<ExchangeRateScreen>
         ));
       }
 
-      if (mounted) setState(() { _rows = rows; _loading = false; });
-    } catch (e) {
-      if (mounted) setState(() { _loading = false; _error = 'Could not load rates: $e'; });
+      setState(() { _rows = rows; _loading = false; _savedInput = _inputValues(); });
+    } catch (e, st) {
+      AppLogger.error('ExchangeRateLoad', e, st);
+      if (mounted && version == _loadVersion) {
+        setState(() { _loading = false; _error = ErrorPresenter.format(e, action: 'load the rates'); });
+      }
     }
   }
 
@@ -214,9 +295,7 @@ class _ExchangeRateScreenState extends ConsumerState<ExchangeRateScreen>
       if (!mounted) return;
       if (all.isEmpty) {
         setState(() => _loading = false);
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('No previous rates found for this location.')),
-        );
+        _notify('No previous rates found for this location.');
         return;
       }
 
@@ -235,8 +314,9 @@ class _ExchangeRateScreenState extends ConsumerState<ExchangeRateScreen>
         }
       }
       setState(() => _loading = false);
-    } catch (_) {
-      if (mounted) setState(() { _loading = false; _error = 'Could not load previous rates.'; });
+    } catch (e, st) {
+      AppLogger.error('ExchangeRatePrevious', e, st);
+      if (mounted) setState(() { _loading = false; _error = ErrorPresenter.format(e, action: 'load the previous rates'); });
     }
   }
 
@@ -246,13 +326,12 @@ class _ExchangeRateScreenState extends ConsumerState<ExchangeRateScreen>
     if (_locationId == null) return;
     final session = ref.read(sessionProvider)!;
 
-    final validRows = _rows.where((r) => r.isValid).toList();
-    if (validRows.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Enter a Buying, Selling, and Exchange rate for at least one currency.')),
-      );
+    final problem = _rowsProblem();
+    if (problem != null) {
+      _notify(problem, problem: true);
       return;
     }
+    final validRows = _rows.where((r) => r.isValid).toList();
 
     setState(() { _saving = true; _saveError = null; });
     try {
@@ -275,20 +354,19 @@ class _ExchangeRateScreenState extends ConsumerState<ExchangeRateScreen>
       await ref.read(exchangeRateRepositoryProvider).saveRates(payload);
 
       if (mounted) {
-        setState(() { _saving = false; _hadExistingRatesForDate = true; });
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-          content: Text('Exchange rates saved.'),
-          backgroundColor: AppColors.positive,
-        ));
+        setState(() { _saving = false; _hadExistingRatesForDate = true; _savedInput = _inputValues(); });
+        _notify('Exchange rates saved.');
         if (wasFirstEverForDate && _locations.length > 1 && _canCopyToLocations) {
           await _openCopyDialog(afterFirstSave: true);
         }
       }
-    } catch (e) {
+    } catch (e, st) {
+      AppLogger.error('ExchangeRateSave', e, st);
       if (mounted) { setState(() {
         _saving    = false;
-        _saveError = 'Save failed: $e';
+        _saveError = ErrorPresenter.format(e, action: 'save the rates');
       }); }
+      if (mounted && Responsive.isMobile(context)) _notify(_saveError!, problem: true);
     }
   }
 
@@ -299,6 +377,10 @@ class _ExchangeRateScreenState extends ConsumerState<ExchangeRateScreen>
   /// rates a location already has are kept unless the user unticks that option.
   Future<void> _openCopyDialog({required bool afterFirstSave}) async {
     if (_locationId == null) return;
+    if (!afterFirstSave && !listEquals(_savedInput, _inputValues())) {
+      _notify('Save the rates first. Copying uses the saved rates for this date.', problem: true);
+      return;
+    }
     final session = ref.read(sessionProvider)!;
     final rateDate = _fmt(_rateDate);
     final List<ExchangeRateModel> existing;
@@ -353,11 +435,8 @@ class _ExchangeRateScreenState extends ConsumerState<ExchangeRateScreen>
       final written = result['written'] ?? 0;
       final skipped = result['skipped'] ?? 0;
       final locations = result['locations'] ?? 0;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content: Text('Copied to $locations location${locations == 1 ? '' : 's'}: $written rate${written == 1 ? '' : 's'} written'
-            '${skipped > 0 ? ', $skipped kept as they were' : ''}.'),
-        backgroundColor: AppColors.positive,
-      ));
+      _notify('Copied to $locations location${locations == 1 ? '' : 's'}: $written rate${written == 1 ? '' : 's'} written'
+          '${skipped > 0 ? ', $skipped kept as they were' : ''}.');
     } catch (e, st) {
       AppLogger.error('ExchangeRateCopy', e, st);
       if (mounted) {
@@ -436,6 +515,8 @@ class _ExchangeRateScreenState extends ConsumerState<ExchangeRateScreen>
     // ScreenHeaderMixin (see CLAUDE.md's "Screen header" pattern) — not
     // rendered here as body content.
     refreshScreenHeader();
+
+    if (isMobile) return _TouchRates(this, canSave: canCopy, offline: isOffline);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,

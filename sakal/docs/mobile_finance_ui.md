@@ -49,20 +49,34 @@ Payment and Receipt is the reference implementation. Both routes live in [app_ro
 
 ## Finance screen inventory and proposed adaptations
 
-All paths in this table are under [Finance screens](../lib/features/finance/presentation/screens/). The first row is implemented. The later rows describe the next developer's work. These are interface proposals, with existing workflows as constraints.
+All paths in this table are under [Finance screens](../lib/features/finance/presentation/screens/). Every row is implemented as of 1 January 2027. Each phone layout sits in a `*_touch.dart` part file next to its screen; the setup screens keep theirs inline. The right column records what the phone does.
 
-| Source files | Existing behavior to preserve | Suggested mobile treatment |
+| Source files | Existing behavior to preserve | Mobile treatment |
 | --- | --- | --- |
 | `finance_voucher_list_screen.dart`, `finance_voucher_entry_screen.dart` | Four voucher types, two settlement modes, scoped accounts, draft, post, print and copy | Reference flow above. |
-| `journal_voucher_list_screen.dart`, `journal_voucher_entry_screen.dart` | Paged search, debit and credit lines, settlement bill picker, rates, balance checks, copy, reverse and approve | Start here. Reuse the list and form. Put a debit or credit selector on each account line and keep the difference visible through review. |
-| `contra_voucher_list_screen.dart`, `contra_voucher_entry_screen.dart` | Source and destination, swap, actual and system rates, charges and differences, reversal | Two labeled account panels. Show the amounts together on review and explain differences before approval. |
-| `expense_voucher_list_screen.dart`, `expense_voucher_entry_screen.dart` | Paged search, supplier bill reference, expense lines, tax preview, currency and approval | Supplier and bill first. Show tax on the relevant line and subtotal, tax and payable in review. |
-| `cash_transfer_list_screen.dart`, `cash_transfer_entry_screen.dart` | Paged search, sending and receiving locations, account, rates, draft and approval | Keep both locations visible. Label the outgoing amount and currency. |
-| `cash_transfer_receipt_list_screen.dart`, `cash_transfer_receipt_entry_screen.dart` | Paged search, selected transfer, receiving account and approval | Choose the eligible transfer first. Keep source values tied to that transfer. |
-| `bank_statement_list_screen.dart`, `bank_statement_entry_screen.dart` | File import, template download, manual lines, review requirement, save and approve | Show import progress, unreviewed rows and a jump to the next exception. Preserve the approval guard. |
-| `bank_reconciliation_matching_screen.dart` | Statement and book selections, automatic and manual matches, quick entry | Two views with persistent selection and a shared difference footer. Test both sides before confirming a match. |
-| `bank_accounts_screen.dart`, `bank_statement_format_screen.dart` | Lists, edit dialogs and active status | Reuse search and cards with short edit sheets. Keep enable and disable separate from saving details. |
-| `exchange_rate_screen.dart` | Effective date, rate rows, prior rates and copy to other locations | Pair currency and rate. Confirm the date and destination locations separately. |
+| `journal_voucher_list_screen.dart`, `journal_voucher_entry_screen.dart` | Paged search, debit and credit lines, settlement bill picker, rates, balance checks, copy, reverse and approve | Debit or Credit selector per line, running difference in the footer, review with save, approve, print, copy and reverse. Paged register with a date sheet and load more. |
+| `contra_voucher_list_screen.dart`, `contra_voucher_entry_screen.dart` | Source and destination, swap, actual and system rates, charges and differences, reversal | From and To panels with swap, system and actual rates, the difference booked to an account, both amounts in review. |
+| `expense_voucher_list_screen.dart`, `expense_voucher_entry_screen.dart` | Paged search, supplier bill reference, expense lines, tax preview, currency and approval | Supplier and bill first, tax group and tax preview per line, expenses, tax, withheld and net payable in the totals and review. |
+| `cash_transfer_list_screen.dart`, `cash_transfer_entry_screen.dart` | Paged search, sending and receiving locations, account, rates, draft and approval | Both locations first, the route in the footer, the amount sent with its currency. Register tabs: Draft, In transit, Received. |
+| `cash_transfer_receipt_list_screen.dart`, `cash_transfer_receipt_entry_screen.dart` | Paged search, selected transfer, receiving account and approval | Choose the transfer awaiting receipt first; its values are read-only. Receiving accounts are filtered to the transfer currency. Online only. |
+| `bank_statement_list_screen.dart`, `bank_statement_entry_screen.dart` | File import, template download, manual lines, review requirement, save and approve | Compact line cards with an edit sheet, upload and template actions, an unreviewed-lines banner with Next. Approval stays blocked until PDF lines are reviewed. |
+| `bank_reconciliation_matching_screen.dart` | Statement and book selections, automatic and manual matches, quick entry | Book and Bank views with persistent ticks, both totals and the difference in the footer, review before Confirm match, Book this as an edit sheet. |
+| `bank_accounts_screen.dart`, `bank_statement_format_screen.dart` | Lists, edit dialogs and active status | Searchable lists with status tabs and edit sheets (`showFinanceEditor`). Activate and deactivate are separate, confirmed actions. |
+| `exchange_rate_screen.dart` | Effective date, rate rows, prior rates and copy to other locations | One card per currency with its direction (1 base = ? currency), review before save, copy to locations only after saving. |
+
+## Fixes made during the rollout (1 January 2027)
+
+These apply to desktop as well as phones.
+
+- Offline re-saves of Payment/Receipt, Journal, Contra and Expense drafts replace the pending draft (`SyncEngine.queueDraft`) instead of queueing a duplicate under a new local id.
+- A changed saved draft must be saved before Approve, because approval posts the server copy. Approve-only users can approve an unchanged saved draft.
+- `PagedListController` ignores a slower, older first page.
+- Bank statements: Save & Approve needs approve permission; a line with no date or an unreadable amount is rejected; parse errors no longer show raw text.
+- Bank reconciliation: matching needs add or edit rights; stale loads for another bank account are ignored.
+- Bank Accounts, Statement Formats and reconciliation Book this: the editor owns its controllers, validates in place and closes only after a successful save.
+- Exchange rates: a partly filled currency blocks the save; copying to other locations needs the edits saved first.
+
+**Open question for the backend:** a Journal line marked "Settle against an existing bill" stores the chosen bill's `trans_no` as `inv_bill_no`, and `fn_post_finance_voucher` only records bill settlements for vouchers that are not on account, while a Journal is always saved on account. Check whether these settlements ever reduce the bill's balance.
 
 ## QA handoff
 
