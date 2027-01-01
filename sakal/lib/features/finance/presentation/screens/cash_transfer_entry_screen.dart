@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -22,6 +24,12 @@ import '../../../../core/widgets/sakal_reciprocal_rate_field.dart';
 import '../../domain/repositories/cash_transfer_repository.dart';
 import '../providers/cash_transfer_providers.dart';
 import '../widgets/finance_account_picker.dart';
+import '../widgets/finance_touch.dart';
+import '../../../../core/widgets/mobile_document_picker.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
+import '../../../../core/widgets/pending_sync_badge.dart';
+
+part 'cash_transfer_touch.dart';
 
 /// Cash Transfer — a location sends cash/bank money to another location
 /// (typically a shop to Head Office at day close). Approve posts
@@ -81,12 +89,31 @@ class _CashTransferEntryScreenState extends ConsumerState<CashTransferEntryScree
 
   bool get _isNew => _transferNo == null;
   bool get _locked => _status != 'DRAFT';
+
+  // Phone-only state. _savedInput is the form as last saved: a changed
+  // draft must be saved before Approve, which posts the server copy.
+  bool _resolving = false;
+  String? _notice;
+  Timer? _noticeTimer;
+  List<Object?>? _savedInput;
   double get _amount => double.tryParse(_amountCtrl.text) ?? 0;
   double get _baseRate => double.tryParse(_baseRateCtrl.text) ?? 1;
   double get _localRate => double.tryParse(_localRateCtrl.text) ?? 1;
 
   @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
+  }
+
+  @override
   ScreenHeaderInfo buildScreenHeader() {
+    if (Responsive.isMobile(context)) {
+      return ScreenHeaderInfo(
+        title: _transferNo == null ? 'New cash transfer' : 'Cash transfer',
+        subtitle: _transferNo == null ? 'Unsaved draft' : '${_status == 'DRAFT' ? 'Draft' : _statusLabel} · $_transferNo',
+        mobileBackgroundColor: pine,
+      );
+    }
     final desktop = !Responsive.isMobile(context);
     final canSaveNow = !_locked && (_isNew ? canAdd : canEdit);
     final showApproveNow = !_locked && canApprove && !_isNew;
@@ -124,6 +151,7 @@ class _CashTransferEntryScreenState extends ConsumerState<CashTransferEntryScree
 
   @override
   void dispose() {
+    _noticeTimer?.cancel();
     _amountCtrl.dispose();
     _baseRateCtrl.dispose();
     _localRateCtrl.dispose();
@@ -151,7 +179,7 @@ class _CashTransferEntryScreenState extends ConsumerState<CashTransferEntryScree
         final h = await _ds.getTransfer(clientId: session.clientId, companyId: session.companyId, transferNo: transferNo);
         if (h != null) _applyHeader(h);
       }
-      if (mounted) setState(() => _loading = false);
+      if (mounted) setState(() { _loading = false; _savedInput = _inputValues(); });
     } catch (e, st) {
       AppLogger.error('CashTransferLoad', e, st);
       if (mounted) setState(() { _loading = false; _error = ErrorPresenter.format(e, action: 'load this cash transfer'); });
@@ -300,7 +328,7 @@ class _CashTransferEntryScreenState extends ConsumerState<CashTransferEntryScree
         }
         await _ds.cacheTransferLocally(effectiveTransferNo: localId, header: {...header, ...displayExtras});
         if (mounted) {
-          setState(() { _transferNo = localId; _saving = false; });
+          setState(() { _transferNo = localId; _saving = false; _savedInput = _inputValues(); });
           _snack('Saved offline as $localId — it will sync when you are back online.', AppColors.secondary);
         }
         return true;
@@ -308,13 +336,14 @@ class _CashTransferEntryScreenState extends ConsumerState<CashTransferEntryScree
       final saved = await _ds.saveTransfer(header: header, userId: session.userId);
       await _ds.cacheTransferLocally(effectiveTransferNo: saved, header: {...header, ...displayExtras});
       if (mounted) {
-        setState(() { _transferNo = saved; _saving = false; });
+        setState(() { _transferNo = saved; _saving = false; _savedInput = _inputValues(); });
         _snack('Cash Transfer $saved saved.', AppColors.positive);
       }
       return true;
     } catch (e, st) {
       AppLogger.error('CashTransferSave', e, st);
       if (mounted) setState(() { _saving = false; _actionError = ErrorPresenter.format(e, action: 'save this cash transfer'); });
+      if (mounted && Responsive.isMobile(context)) _snack(_actionError!, AppColors.negative);
       return false;
     }
   }
@@ -334,6 +363,7 @@ class _CashTransferEntryScreenState extends ConsumerState<CashTransferEntryScree
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
+        scrollable: Responsive.isMobile(context),
         title: const Text('Approve Cash Transfer'),
         content: Text('This takes ${AppNumberFormat.amount(_amount, 'INTERNATIONAL')} $_currencyCode out of $_accountDisplay '
             'and shows it as in transit until ${_locationName(_toLocationId)} receives it. Continue?'),
@@ -355,6 +385,7 @@ class _CashTransferEntryScreenState extends ConsumerState<CashTransferEntryScree
     } catch (e, st) {
       AppLogger.error('CashTransferApprove', e, st);
       if (mounted) setState(() => _actionError = ErrorPresenter.format(e, action: 'approve this cash transfer'));
+      if (mounted && Responsive.isMobile(context)) _snack(_actionError!, AppColors.negative);
     } finally {
       if (mounted) setState(() => _approving = false);
     }
@@ -429,7 +460,114 @@ class _CashTransferEntryScreenState extends ConsumerState<CashTransferEntryScree
 
   void _snack(String msg, Color color) {
     if (!mounted) return;
+    if (Responsive.isMobile(context)) {
+      if (color == AppColors.negative) {
+        showDialog<void>(context: context, builder: (_) => DocumentProblemDialog(title: 'Check transfer', message: msg));
+        return;
+      }
+      // A snackbar would cover the pinned Review button.
+      _noticeTimer?.cancel();
+      setState(() => _notice = msg);
+      _noticeTimer = Timer(const Duration(seconds: 4), () {
+        if (mounted) setState(() => _notice = null);
+      });
+      return;
+    }
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg), backgroundColor: color));
+  }
+
+  // ── Phone form ─────────────────────────────────────────────────────────
+
+  List<Object?> _inputValues() => [
+    _transferDate, _fromLocationId, _toLocationId, _accountId, _currencyId, _amountCtrl.text,
+    _baseRateCtrl.text, _localRateCtrl.text, _referenceCtrl.text, _remarksCtrl.text,
+  ];
+
+  void _edit(VoidCallback update) => setState(update);
+
+  Future<void> _whileResolving(Future<void> Function() work) async {
+    if (_resolving) return;
+    setState(() => _resolving = true);
+    try {
+      await work();
+    } catch (e, st) {
+      AppLogger.error('CashTransferTouch', e, st);
+      if (mounted) _snack(ErrorPresenter.format(e, action: 'update this transfer'), AppColors.negative);
+    } finally {
+      if (mounted) setState(() => _resolving = false);
+    }
+  }
+
+  Future<void> _pickLocation(BuildContext context, {required bool from}) async {
+    final rows = from
+        ? _myLocations
+        : _allLocations.where((l) => l['id'] != _fromLocationId).toList();
+    final chosen = await DocumentPicker<Map<String, dynamic>>(
+            rows: rows,
+            title: from ? 'Sending location' : 'Receiving location',
+            label: (l) => l['location_name'] as String? ?? '')
+        .pick(context);
+    if (!mounted || chosen == null) return;
+    final id = chosen['id'] as String;
+    if (from) {
+      setState(() {
+        _fromLocationId = id;
+        if (_toLocationId == id) _toLocationId = null;
+      });
+      await _whileResolving(_refreshRates);
+    } else {
+      setState(() => _toLocationId = id);
+    }
+  }
+
+  Future<void> _pickAccount(BuildContext context) async {
+    final chosen = await DocumentPicker<Map<String, dynamic>>(
+            rows: _cashBankAccounts,
+            title: 'Paid from',
+            label: FinanceAccountPicker.displayString,
+            detail: (a) => [a['account_nature'] as String? ?? '', _accountCcy(a)].where((s) => s.isNotEmpty).join(' · '))
+        .pick(context);
+    if (!mounted || chosen == null || chosen['id'] == _accountId) return;
+    await _whileResolving(() => _onAccountSelected(chosen));
+  }
+
+  Future<void> _pickCurrency(BuildContext context) async {
+    final chosen = await DocumentPicker<Map<String, dynamic>>(
+            rows: _currencies,
+            title: 'Currency',
+            label: (c) => c['currency_id'] as String? ?? '',
+            detail: (c) => c['currency_name'] as String? ?? '')
+        .pick(context);
+    if (!mounted || chosen == null || chosen['id'] == _currencyId) return;
+    await _whileResolving(() => _onCurrencySelected(chosen));
+  }
+
+  Future<void> _reviewTouch(_TouchTransfer view) async {
+    if (_saving || _approving || _printing || _resolving) return;
+    FocusScope.of(context).unfocus();
+    for (final c in [_amountCtrl, _baseRateCtrl, _localRateCtrl]) {
+      final text = c.text.trim();
+      if (text.isNotEmpty && (double.tryParse(text) == null || double.parse(text) < 0)) {
+        _snack('Check the amount and exchange rates.', AppColors.negative);
+        return;
+      }
+    }
+    final online = ref.read(sessionProvider)?.offlineMode == false;
+    final changed = !_locked && _transferNo != null && !listEquals(_savedInput, _inputValues());
+    final action = await drawer<_TransferAction>(context, 'Review transfer',
+        (_) => _TransferReview(view, changed: changed, online: online));
+    if (action == null || !mounted || _saving || _approving || _printing) return;
+    final canSaveNow = !_locked && (_isNew ? canAdd : canEdit);
+    switch (action) {
+      case _TransferAction.save:
+        if (canSaveNow) await _saveDraft();
+      case _TransferAction.approve:
+        if (!canApprove || _locked || ref.read(sessionProvider)?.offlineMode != false) return;
+        if (_isNew ? !canAdd : !listEquals(_savedInput, _inputValues())) return;
+        await _approve();
+      case _TransferAction.print:
+        if (_transferNo != null) await _print();
+    }
   }
 
   // ── Build ─────────────────────────────────────────────────────────────────
@@ -438,27 +576,19 @@ class _CashTransferEntryScreenState extends ConsumerState<CashTransferEntryScree
   Widget build(BuildContext context) {
     final isMobile = Responsive.isMobile(context);
     final canSave = !_locked && (_isNew ? canAdd : canEdit);
-    final showApprove = !_locked && canApprove && !_isNew;
     refreshScreenHeader();
+
+    if (isMobile) {
+      if (_loading) return const DocumentLoading();
+      if (_error != null) return DocumentLoadProblem(_error!, _init);
+      return _TouchTransfer(this,
+          format: ref.read(sessionProvider)?.numberFormat ?? 'INTERNATIONAL',
+          canSave: canSave, canApprove: canApprove);
+    }
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (isMobile && (canSave || showApprove))
-          Padding(
-            padding: const EdgeInsets.fromLTRB(24, 16, 24, 8),
-            child: Wrap(spacing: 8, runSpacing: 8, children: [
-              if (canSave)
-                FilledButton.icon(
-                  onPressed: _saving ? null : () => _saveDraft(),
-                  icon: const Icon(Icons.save_outlined), label: const Text('Save Draft')),
-              if (showApprove)
-                FilledButton.icon(
-                  onPressed: _approving ? null : _approve,
-                  style: FilledButton.styleFrom(backgroundColor: AppColors.positive),
-                  icon: const Icon(Icons.check_circle_outline), label: const Text('Approve')),
-            ]),
-          ),
         Expanded(
           child: _loading
               ? const Center(child: CircularProgressIndicator())

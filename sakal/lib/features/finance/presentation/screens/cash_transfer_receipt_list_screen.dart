@@ -15,6 +15,8 @@ import '../../../../core/utils/screen_permission_mixin.dart';
 import '../../../../core/widgets/sakal_adaptive_list.dart';
 import '../../../../core/widgets/sakal_field_card.dart';
 import '../../data/models/cash_transfer_model.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
+import '../widgets/finance_touch.dart';
 import '../providers/cash_transfer_providers.dart';
 
 class CashTransferReceiptListScreen extends ConsumerStatefulWidget {
@@ -30,9 +32,15 @@ class _CashTransferReceiptListScreenState extends ConsumerState<CashTransferRece
   String get screenName => RouteNames.cashTransferReceiptList;
 
   @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
+  }
+
+  @override
   ScreenHeaderInfo buildScreenHeader() => ScreenHeaderInfo(
         title: 'Cash Transfer Receipt',
-        actions: canAdd
+        mobileBackgroundColor: pine,
+        actions: canAdd && !Responsive.isMobile(context)
             ? [
                 Padding(
                   padding: const EdgeInsets.only(right: 8),
@@ -49,6 +57,7 @@ class _CashTransferReceiptListScreenState extends ConsumerState<CashTransferRece
   final _searchCtrl = TextEditingController();
   String _searchText = '';
   Timer? _searchDebounce;
+  bool _moreFailed = false;
 
   @override
   void initState() {
@@ -102,12 +111,15 @@ class _CashTransferReceiptListScreenState extends ConsumerState<CashTransferRece
   }
 
   Future<void> _loadMore() async {
+    setState(() => _moreFailed = false);
     try {
       await _controller.loadMore();
       if (mounted) setState(() {});
     } catch (e, st) {
       AppLogger.error('CashTransferReceiptListLoadMore', e, st);
-      if (mounted) {
+      if (mounted && Responsive.isMobile(context)) {
+        setState(() => _moreFailed = true);
+      } else if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
             content: Text(ErrorPresenter.format(e, action: 'load more receipts')), backgroundColor: AppColors.negative));
       }
@@ -144,9 +156,55 @@ class _CashTransferReceiptListScreenState extends ConsumerState<CashTransferRece
 
   String _amount(TransferReceiptHeader r) => '${r.currencyCode} ${AppNumberFormat.amount(r.amount, 'INTERNATIONAL')}';
 
+  Widget _buildRegister() {
+    final rows = _controller.items;
+    return FinanceRegister<TransferReceiptHeader>(
+      search: _searchCtrl,
+      rows: rows,
+      hint: 'Receipt or transfer number',
+      newLabel: 'New receipt',
+      empty: 'No matching transfer receipts',
+      statuses: const {null: 'All', 'DRAFT': 'Draft', 'APPROVED': 'Approved'},
+      summary: '${rows.length}${_controller.hasMore ? '+' : ''} loaded',
+      status: _filterStatus,
+      onStatus: (s) {
+        setState(() => _filterStatus = s);
+        _load();
+      },
+      reset: () {
+        _searchCtrl.clear();
+        _searchDebounce?.cancel();
+        setState(() {
+          _searchText = '';
+          _filterStatus = null;
+        });
+        _load();
+      },
+      loading: _loading,
+      error: _error,
+      refresh: _load,
+      create: canAdd ? _openNew : null,
+      footer: FinanceLoadMore(hasMore: _controller.hasMore, loading: _controller.isLoadingMore,
+          failed: _moreFailed, load: _loadMore),
+      item: (r) => FinanceVoucherCard(
+          title: r.receiptNo,
+          subtitle: '${r.fromLocationName} → ${r.toLocationName}',
+          date: _displayDate(r.receiptDate),
+          status: r.status,
+          icon: Icons.move_to_inbox_outlined,
+          details: r.sourceTransferNo.isEmpty ? '' : 'Transfer ${r.sourceTransferNo}',
+          amount: '${r.currencyCode} ${AppNumberFormat.amount(r.amount, ref.read(sessionProvider)?.numberFormat ?? 'INTERNATIONAL')}'.trim(),
+          open: () => _openEdit(r)),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final isMobile = Responsive.isMobile(context);
+    if (isMobile) {
+      refreshScreenHeader();
+      return _buildRegister();
+    }
     final statusField = SakalFieldCard(
       label: 'Status', editable: true,
       child: DropdownButtonFormField<String?>(

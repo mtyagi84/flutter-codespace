@@ -49,6 +49,15 @@ class TouchQueue extends SyncEngine {
   }
 
   @override
+  Future<bool> replacePending(
+      {required String documentType, required String documentId, required Map<String, dynamic> payload}) async {
+    final i = ids.indexOf(documentId);
+    if (i == -1) return false;
+    payloads[i] = payload;
+    return true;
+  }
+
+  @override
   Future<Set<String>> pendingDocumentIds(String documentType) async => ids.toSet();
 
   @override

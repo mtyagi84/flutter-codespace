@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/errors/error_presenter.dart';
@@ -18,6 +20,11 @@ import '../../../../core/widgets/sakal_header_action_button.dart';
 import '../../domain/repositories/cash_transfer_repository.dart';
 import '../providers/cash_transfer_providers.dart';
 import '../widgets/finance_account_picker.dart';
+import '../widgets/finance_touch.dart';
+import '../../../../core/widgets/mobile_document_picker.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
+
+part 'cash_transfer_receipt_touch.dart';
 
 /// Cash Transfer Receipt — the receiving location confirms money sent with a
 /// Cash Transfer. Amount, currency and both locations always come from the
@@ -66,6 +73,12 @@ class _CashTransferReceiptEntryScreenState extends ConsumerState<CashTransferRec
   bool get _isNew => _receiptNo == null;
   bool get _locked => _status != 'DRAFT';
 
+  // Phone-only state. _savedInput is the form as last saved: a changed
+  // draft must be saved before Approve, which posts the server copy.
+  String? _notice;
+  Timer? _noticeTimer;
+  List<Object?>? _savedInput;
+
   String get _currencyCode => (_transfer?['currency'] as Map<String, dynamic>?)?['currency_id'] as String? ?? '';
   double get _amount => (_transfer?['amount'] as num? ?? 0).toDouble();
   String get _fromName => (_transfer?['from_location'] as Map<String, dynamic>?)?['location_name'] as String? ?? '';
@@ -74,7 +87,19 @@ class _CashTransferReceiptEntryScreenState extends ConsumerState<CashTransferRec
   String get _sourceTransferDate => _transfer?['transfer_date'] as String? ?? _transfer?['source_transfer_date'] as String? ?? '';
 
   @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
+  }
+
+  @override
   ScreenHeaderInfo buildScreenHeader() {
+    if (Responsive.isMobile(context)) {
+      return ScreenHeaderInfo(
+        title: _receiptNo == null ? 'New transfer receipt' : 'Transfer receipt',
+        subtitle: _receiptNo == null ? 'Unsaved draft' : '${_locked ? 'Approved' : 'Draft'} · $_receiptNo',
+        mobileBackgroundColor: pine,
+      );
+    }
     final desktop = !Responsive.isMobile(context);
     final canSaveNow = !_locked && (_isNew ? canAdd : canEdit);
     final showApproveNow = !_locked && canApprove && !_isNew;
@@ -106,6 +131,7 @@ class _CashTransferReceiptEntryScreenState extends ConsumerState<CashTransferRec
 
   @override
   void dispose() {
+    _noticeTimer?.cancel();
     _referenceCtrl.dispose();
     _remarksCtrl.dispose();
     super.dispose();
@@ -130,7 +156,7 @@ class _CashTransferReceiptEntryScreenState extends ConsumerState<CashTransferRec
         final myLocationIds = (await ref.read(accessibleLocationsProvider.future)).map((l) => l['id'] as String).toList();
         _receivable = await _ds.getReceivableTransfers(clientId: session.clientId, companyId: session.companyId, toLocationIds: myLocationIds);
       }
-      if (mounted) setState(() => _loading = false);
+      if (mounted) setState(() { _loading = false; _savedInput = _inputValues(); });
     } catch (e, st) {
       AppLogger.error('CashTransferReceiptLoad', e, st);
       if (mounted) setState(() { _loading = false; _error = ErrorPresenter.format(e, action: 'load this receipt'); });
@@ -205,6 +231,7 @@ class _CashTransferReceiptEntryScreenState extends ConsumerState<CashTransferRec
     } catch (e, st) {
       AppLogger.error('CashTransferReceiptSave', e, st);
       if (mounted) setState(() { _saving = false; _actionError = ErrorPresenter.format(e, action: 'save this receipt'); });
+      if (mounted && Responsive.isMobile(context)) _snack(_actionError!, AppColors.negative);
       return false;
     }
   }
@@ -216,6 +243,7 @@ class _CashTransferReceiptEntryScreenState extends ConsumerState<CashTransferRec
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
+        scrollable: Responsive.isMobile(context),
         title: const Text('Approve Cash Transfer Receipt'),
         content: Text('This confirms ${AppNumberFormat.amount(_amount, 'INTERNATIONAL')} $_currencyCode from $_fromName '
             'arrived in $_accountDisplay, and closes transfer $_sourceTransferNo. Continue?'),
@@ -237,6 +265,7 @@ class _CashTransferReceiptEntryScreenState extends ConsumerState<CashTransferRec
     } catch (e, st) {
       AppLogger.error('CashTransferReceiptApprove', e, st);
       if (mounted) setState(() => _actionError = ErrorPresenter.format(e, action: 'approve this receipt'));
+      if (mounted && Responsive.isMobile(context)) _snack(_actionError!, AppColors.negative);
     } finally {
       if (mounted) setState(() => _approving = false);
     }
@@ -304,7 +333,47 @@ class _CashTransferReceiptEntryScreenState extends ConsumerState<CashTransferRec
 
   void _snack(String msg, Color color) {
     if (!mounted) return;
+    if (Responsive.isMobile(context)) {
+      if (color == AppColors.negative) {
+        showDialog<void>(context: context, builder: (_) => DocumentProblemDialog(title: 'Check receipt', message: msg));
+        return;
+      }
+      // A snackbar would cover the pinned Review button.
+      _noticeTimer?.cancel();
+      setState(() => _notice = msg);
+      _noticeTimer = Timer(const Duration(seconds: 4), () {
+        if (mounted) setState(() => _notice = null);
+      });
+      return;
+    }
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg), backgroundColor: color));
+  }
+
+  // ── Phone form ─────────────────────────────────────────────────────────
+
+  List<Object?> _inputValues() =>
+      [_sourceTransferNo, _receiptDate, _accountId, _referenceCtrl.text, _remarksCtrl.text];
+
+  void _edit(VoidCallback update) => setState(update);
+
+  Future<void> _reviewTouch(_TouchReceipt view) async {
+    if (_saving || _approving || _printing) return;
+    FocusScope.of(context).unfocus();
+    final changed = !_locked && _receiptNo != null && !listEquals(_savedInput, _inputValues());
+    final action = await drawer<_ReceiptAction>(context, 'Review receipt',
+        (_) => _ReceiptReview(view, changed: changed));
+    if (action == null || !mounted || _saving || _approving || _printing) return;
+    final canSaveNow = !_locked && (_isNew ? canAdd : canEdit);
+    switch (action) {
+      case _ReceiptAction.save:
+        if (canSaveNow) await _saveDraft();
+      case _ReceiptAction.approve:
+        if (!canApprove || _locked) return;
+        if (_isNew ? !canAdd : !listEquals(_savedInput, _inputValues())) return;
+        await _approve();
+      case _ReceiptAction.print:
+        if (_receiptNo != null) await _print();
+    }
   }
 
   Future<void> _pickDate() async {
@@ -320,25 +389,19 @@ class _CashTransferReceiptEntryScreenState extends ConsumerState<CashTransferRec
   Widget build(BuildContext context) {
     final isMobile = Responsive.isMobile(context);
     final canSave = !_locked && (_isNew ? canAdd : canEdit);
-    final showApprove = !_locked && canApprove && !_isNew;
     refreshScreenHeader();
+
+    if (isMobile) {
+      if (_loading) return const DocumentLoading();
+      if (_error != null) return DocumentLoadProblem(_error!, _init);
+      return _TouchReceipt(this,
+          format: ref.read(sessionProvider)?.numberFormat ?? 'INTERNATIONAL',
+          canSave: canSave, canApprove: canApprove);
+    }
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (isMobile && (canSave || showApprove))
-          Padding(
-            padding: const EdgeInsets.fromLTRB(24, 16, 24, 8),
-            child: Wrap(spacing: 8, runSpacing: 8, children: [
-              if (canSave)
-                FilledButton.icon(onPressed: _saving ? null : () => _saveDraft(),
-                    icon: const Icon(Icons.save_outlined), label: const Text('Save Draft')),
-              if (showApprove)
-                FilledButton.icon(onPressed: _approving ? null : _approve,
-                    style: FilledButton.styleFrom(backgroundColor: AppColors.positive),
-                    icon: const Icon(Icons.check_circle_outline), label: const Text('Approve')),
-            ]),
-          ),
         Expanded(
           child: _loading
               ? const Center(child: CircularProgressIndicator())
