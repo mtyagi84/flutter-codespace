@@ -2,12 +2,12 @@ name: Build Android APK
 
 # Run it from the Actions tab (Build Android APK -> Run workflow), then
 # download the APK from the run's Artifacts section. It also runs when this
-# workflow file itself changes, never on ordinary pushes.
+# workflow or the Android build files change, never on ordinary pushes.
 on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ['.github/workflows/build-apk.yml']
+    paths: ['.github/workflows/build-apk.yml', 'sakal/android/**']
 
 jobs:
   apk:
@@ -18,9 +18,9 @@ jobs:
       run:
         working-directory: sakal
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
