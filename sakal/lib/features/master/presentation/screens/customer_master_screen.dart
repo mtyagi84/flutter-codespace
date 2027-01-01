@@ -148,6 +148,10 @@ class _CustomerMasterScreenState extends ConsumerState<CustomerMasterScreen>
   // coupled to that single field's state; address_line1/2 can carry city
   // info textually for now, a reasonable v1 simplification.
   List<Map<String, dynamic>> _deliveryLocations = [];
+  // A location editor's controllers outlive its dialog: the closing
+  // animation still rebuilds the fields, so disposing them on return threw
+  // "used after being disposed". They are released with the screen.
+  final _retired = <TextEditingController>[];
   bool _locationsExpanded = false;
 
   // Phone state. _dirty: the open form changed since it was opened.
@@ -177,7 +181,7 @@ class _CustomerMasterScreenState extends ConsumerState<CustomerMasterScreen>
   void dispose() {
     _searchCtrl.dispose();
     for (final c in [_nameCtrl, _contactCtrl, _phoneCtrl, _emailCtrl,
-        _addr1Ctrl, _addr2Ctrl, _taxIdCtrl, _limitCtrl, _daysCtrl]) {
+        _addr1Ctrl, _addr2Ctrl, _taxIdCtrl, _limitCtrl, _daysCtrl, ..._retired]) {
       c.dispose();
     }
     super.dispose();
@@ -636,11 +640,7 @@ class _CustomerMasterScreenState extends ConsumerState<CustomerMasterScreen>
         isDefault: isDefault,
       ), 'save this delivery location');
     }
-    nameCtrl.dispose();
-    addr1Ctrl.dispose();
-    addr2Ctrl.dispose();
-    contactCtrl.dispose();
-    phoneCtrl.dispose();
+    _retired.addAll([nameCtrl, addr1Ctrl, addr2Ctrl, contactCtrl, phoneCtrl]);
   }
 
   Widget _buildDeliveryLocationsSection() {

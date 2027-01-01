@@ -1,15 +1,24 @@
-import 'package:dio/dio.dart';
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../../core/errors/error_presenter.dart';
 import '../../../../core/layout/screen_header.dart';
 import '../../../../core/network/dio_client.dart';
 import '../../../../core/providers/session_provider.dart';
 import '../../../../core/router/route_names.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/theme_presets.dart';
+import '../../../../core/utils/app_logger.dart';
+import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
+import '../../../../core/widgets/mobile_document_list.dart';
+import '../../../../core/widgets/mobile_document_picker.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
 import '../../../../core/widgets/sakal_adaptive_list.dart';
 import '../../../../core/widgets/sakal_field_card.dart';
+
+part 'sales_executive_master_phone.dart';
 
 // No repository/model layer exists for this screen (it calls DioClient
 // directly) — this row type is defined locally rather than introducing a
@@ -68,8 +77,10 @@ class _SalesExecutiveMasterScreenState extends ConsumerState<SalesExecutiveMaste
 
   @override
   ScreenHeaderInfo buildScreenHeader() => ScreenHeaderInfo(
-        title: 'Sales Executives',
-        actions: canAdd
+        title: Responsive.isMobile(context) ? 'Sales executives' : 'Sales Executives',
+        subtitle: Responsive.isMobile(context) ? ref.read(sessionProvider)?.companyName : null,
+        mobileBackgroundColor: pine,
+        actions: canAdd && !Responsive.isMobile(context)
             ? [
                 Padding(
                   padding: const EdgeInsets.only(right: 8),
@@ -89,6 +100,17 @@ class _SalesExecutiveMasterScreenState extends ConsumerState<SalesExecutiveMaste
   String? _error;
   final _searchCtrl = TextEditingController();
   String _searchText = '';
+  // Phone state.
+  String? _statusTab; // null = all, 'ACTIVE', 'INACTIVE'
+  bool _saving = false;
+  bool _alertOpen = false;
+  int _loadVersion = 0;
+  void _updatePhone(VoidCallback update) => setState(update);
+
+  @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
+  }
 
   @override
   void initState() {
@@ -97,13 +119,22 @@ class _SalesExecutiveMasterScreenState extends ConsumerState<SalesExecutiveMaste
     WidgetsBinding.instance.addPostFrameCallback((_) => _load());
   }
 
+  // An editor's controllers outlive its dialog: the closing animation still
+  // rebuilds the fields, so disposing them on return threw "used after
+  // being disposed". They are released with the screen instead.
+  final _retired = <TextEditingController>[];
+
   @override
   void dispose() {
     _searchCtrl.dispose();
+    for (final c in _retired) {
+      c.dispose();
+    }
     super.dispose();
   }
 
   Future<void> _load() async {
+    final version = ++_loadVersion;
     final session = ref.read(sessionProvider)!;
     setState(() { _loading = true; _error = null; });
     try {
@@ -123,7 +154,7 @@ class _SalesExecutiveMasterScreenState extends ConsumerState<SalesExecutiveMaste
           'order':      'full_name.asc',
         }),
       ]);
-      if (mounted) {
+      if (mounted && version == _loadVersion) {
         setState(() {
           _rows    = (results[0].data as List)
               .map((j) => SalesExecutive.fromJson(j as Map<String, dynamic>))
@@ -132,20 +163,30 @@ class _SalesExecutiveMasterScreenState extends ConsumerState<SalesExecutiveMaste
           _loading = false;
         });
       }
-    } on DioException {
-      if (mounted) setState(() { _loading = false; _error = 'Could not load sales executives.'; });
+    } catch (e, st) {
+      AppLogger.error('SalesExecutiveLoad', e, st);
+      if (mounted && version == _loadVersion) {
+        setState(() { _loading = false; _error = ErrorPresenter.format(e, action: 'load sales executives'); });
+      }
     }
   }
 
   List<SalesExecutive> get _filtered {
-    if (_searchText.isEmpty) return _rows;
-    return _rows.where((r) =>
+    final rows = switch (_statusTab) {
+      'ACTIVE' => _rows.where((r) => r.isActive).toList(),
+      'INACTIVE' => _rows.where((r) => !r.isActive).toList(),
+      _ => _rows,
+    };
+    if (_searchText.isEmpty) return rows;
+    return rows.where((r) =>
         r.employeeCode.toLowerCase().contains(_searchText) ||
         r.fullName.toLowerCase().contains(_searchText)).toList();
   }
 
-  Future<void> _save(Map<String, dynamic> payload, {String? id}) async {
+  Future<bool> _save(Map<String, dynamic> payload, {String? id}) async {
+    if (_saving) return false;
     final session = ref.read(sessionProvider)!;
+    setState(() => _saving = true);
     try {
       if (id == null) {
         await DioClient.instance.post('/rim_sales_executives', data: {...payload, 'created_by': session.userId});
@@ -154,9 +195,46 @@ class _SalesExecutiveMasterScreenState extends ConsumerState<SalesExecutiveMaste
             queryParameters: {'id': 'eq.$id'}, data: {...payload, 'updated_by': session.userId});
       }
       await _load();
-    } on DioException catch (e) {
-      _showError(e.response?.data?['message'] ?? 'Save failed.');
+      return true;
+    } catch (e, st) {
+      AppLogger.error('SalesExecutiveSave', e, st);
+      _showError(ErrorPresenter.format(e, action: 'save this sales executive'));
+      return false;
+    } finally {
+      if (mounted) setState(() => _saving = false);
     }
+  }
+
+  /// The first problem with an executive's details, or null.
+  static String? _entryProblem(String code, String name, String email) {
+    if (code.trim().isEmpty) return 'Enter the employee code.';
+    if (name.trim().isEmpty) return 'Enter the full name.';
+    final e = email.trim();
+    if (e.isNotEmpty && !RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(e)) {
+      return 'Email "$e" does not look like an email address.';
+    }
+    return null;
+  }
+
+  /// Users to offer for linking; a linked user who has since been
+  /// deactivated is kept in the list so editing that executive still works.
+  List<Map<String, dynamic>> _linkableUsers(SalesExecutive? existing) {
+    final id = existing?.linkedUserId;
+    if (id == null || _users.any((u) => u['id'] == id)) return _users;
+    return [..._users, {'id': id, 'full_name': '${existing!.linkedUserName ?? 'Linked user'} (inactive)'}];
+  }
+
+  Map<String, dynamic> _payload(String code, String name, String phone, String email, String? linkedUserId) {
+    final session = ref.read(sessionProvider)!;
+    return {
+      'client_id':      session.clientId,
+      'company_id':     session.companyId,
+      'employee_code':  code.trim(),
+      'full_name':      name.trim(),
+      'phone':          phone.trim().isEmpty ? null : phone.trim(),
+      'email':          email.trim().isEmpty ? null : email.trim(),
+      'linked_user_id': linkedUserId,
+    };
   }
 
   Future<void> _toggleActive(SalesExecutive row) async {
@@ -166,13 +244,18 @@ class _SalesExecutiveMasterScreenState extends ConsumerState<SalesExecutiveMaste
           queryParameters: {'id': 'eq.${row.id}'},
           data: {'is_active': !row.isActive, 'updated_by': session.userId});
       await _load();
-    } on DioException catch (e) {
-      _showError(e.response?.data?['message'] ?? 'Update failed.');
+    } catch (e, st) {
+      AppLogger.error('SalesExecutiveToggle', e, st);
+      _showError(ErrorPresenter.format(e, action: 'update this sales executive'));
     }
   }
 
   void _showError(String msg) {
     if (!mounted) return;
+    if (Responsive.isMobile(context)) {
+      unawaited(_problem(msg));
+      return;
+    }
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg), backgroundColor: AppColors.negative));
   }
 
@@ -182,6 +265,8 @@ class _SalesExecutiveMasterScreenState extends ConsumerState<SalesExecutiveMaste
     final phoneCtrl = TextEditingController(text: existing?.phone ?? '');
     final emailCtrl = TextEditingController(text: existing?.email ?? '');
     String? linkedUserId = existing?.linkedUserId;
+    String? problem;
+    final users = _linkableUsers(existing);
 
     final saved = await showDialog<bool>(
       context: context,
@@ -205,36 +290,41 @@ class _SalesExecutiveMasterScreenState extends ConsumerState<SalesExecutiveMaste
                 decoration: const InputDecoration(labelText: 'Link to System User (optional)'),
                 items: [
                   const DropdownMenuItem(value: null, child: Text('— None — not a system user —')),
-                  ..._users.map((u) => DropdownMenuItem(value: u['id'] as String, child: Text(u['full_name'] as String, overflow: TextOverflow.ellipsis))),
+                  ...users.map((u) => DropdownMenuItem(value: u['id'] as String, child: Text(u['full_name'] as String, overflow: TextOverflow.ellipsis))),
                 ],
                 onChanged: (v) => setDialogState(() => linkedUserId = v),
               ),
+              if (problem != null) ...[
+                const SizedBox(height: 10),
+                Text(problem!, style: const TextStyle(fontSize: 12, color: AppColors.negative)),
+              ],
             ]),
           ),
           actions: [
             TextButton(onPressed: () => Navigator.of(dialogContext, rootNavigator: true).pop(false), child: const Text('Cancel')),
-            FilledButton(onPressed: () => Navigator.of(dialogContext, rootNavigator: true).pop(true), child: const Text('Save')),
+            FilledButton(
+              onPressed: () {
+                // A blank code or name used to close the dialog and drop
+                // everything typed; it now stays open and says why.
+                final p = _entryProblem(codeCtrl.text, nameCtrl.text, emailCtrl.text);
+                if (p != null) {
+                  setDialogState(() => problem = p);
+                } else {
+                  Navigator.of(dialogContext, rootNavigator: true).pop(true);
+                }
+              },
+              child: const Text('Save'),
+            ),
           ],
         ),
       ),
     );
 
-    if (saved == true && codeCtrl.text.trim().isNotEmpty && nameCtrl.text.trim().isNotEmpty) {
-      final session = ref.read(sessionProvider)!;
-      await _save({
-        'client_id':      session.clientId,
-        'company_id':     session.companyId,
-        'employee_code':  codeCtrl.text.trim(),
-        'full_name':      nameCtrl.text.trim(),
-        'phone':          phoneCtrl.text.trim().isEmpty ? null : phoneCtrl.text.trim(),
-        'email':          emailCtrl.text.trim().isEmpty ? null : emailCtrl.text.trim(),
-        'linked_user_id': linkedUserId,
-      }, id: existing?.id);
+    if (saved == true) {
+      await _save(_payload(codeCtrl.text, nameCtrl.text, phoneCtrl.text, emailCtrl.text, linkedUserId),
+          id: existing?.id);
     }
-    codeCtrl.dispose();
-    nameCtrl.dispose();
-    phoneCtrl.dispose();
-    emailCtrl.dispose();
+    _retired.addAll([codeCtrl, nameCtrl, phoneCtrl, emailCtrl]);
   }
 
   String _linkedUserLabel(SalesExecutive r) => r.linkedUserName ?? '—';
@@ -245,6 +335,7 @@ class _SalesExecutiveMasterScreenState extends ConsumerState<SalesExecutiveMaste
     // ScreenHeaderMixin — not rendered here as body content.
     refreshScreenHeader();
     final rows = _filtered;
+    if (Responsive.isMobile(context)) return _ExecutiveList(page: this, rows: rows);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,

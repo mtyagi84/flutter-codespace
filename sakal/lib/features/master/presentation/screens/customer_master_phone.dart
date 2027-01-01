@@ -186,9 +186,7 @@ extension _CustomerPhoneActions on _CustomerMasterScreenState {
             'save this delivery location');
       }
     }
-    for (final c in [name, addr1, addr2, person, phone]) {
-      c.dispose();
-    }
+    _retired.addAll([name, addr1, addr2, person, phone]);
   }
 
   String _labelOf(List<Map<String, dynamic>> rows, String? id, String key) =>
