@@ -136,5 +136,19 @@ void main() {
       expect(controller.isLoadingMore, false);
       expect(controller.items, [1, 2]); // unchanged by the failed loadMore
     });
+
+    test('a slower, older first page never overwrites a newer one', () async {
+      final slow = Completer<List<int>>();
+      var call = 0;
+      final controller = PagedListController<int>(
+        fetchPage: ({required limit, required offset}) => ++call == 1 ? slow.future : Future.value([2]),
+      );
+      final first = controller.loadFirstPage();
+      await controller.loadFirstPage();
+      slow.complete([1]);
+      await first;
+      expect(controller.items, [2]);
+      expect(controller.isLoading, false);
+    });
   });
 }

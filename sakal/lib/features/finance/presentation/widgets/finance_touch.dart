@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../../../core/widgets/mobile_document_list.dart';
+import '../../../../core/widgets/pending_sync_badge.dart';
 import '../../../../core/widgets/mobile_document_widgets.dart';
 
 /// Supply the repository's actual result scope, including any paging limits.
@@ -17,22 +18,26 @@ class FinanceRegister<T> extends StatelessWidget {
       required this.refresh,
       required this.status,
       required this.onStatus,
-      required this.onFilters,
+      this.onFilters,
       required this.filtered,
       required this.reset,
       required this.create,
       this.hint = 'Number or remarks',
       this.statuses = const {null: 'All', 'DRAFT': 'Draft', 'POSTED': 'Posted'},
-      this.newLabel = 'New voucher'});
+      this.newLabel = 'New voucher',
+      this.empty = 'No matching vouchers',
+      this.footer});
   final TextEditingController search;
   final List<T> rows;
-  final String summary, hint, newLabel;
+  final String summary, hint, newLabel, empty;
+  final Widget? footer;
   final Widget Function(T) item;
   final bool loading, filtered;
   final String? error, status;
   final Future<void> Function() refresh;
   final ValueChanged<String?> onStatus;
-  final VoidCallback onFilters, reset;
+  final VoidCallback reset;
+  final VoidCallback? onFilters;
   final VoidCallback? create;
   final Map<String?, String> statuses;
 
@@ -60,8 +65,35 @@ class FinanceRegister<T> extends StatelessWidget {
                       refresh: refresh,
                       item: item,
                       clear: filtered || status != null || search.text.isNotEmpty ? reset : null,
-                      empty: 'No matching vouchers',
+                      empty: empty,
+                      footer: footer,
                       emptyIcon: Icons.account_balance_wallet_outlined)));
+}
+
+/// Footer for a paged register: load the next page, or retry a failed one.
+class FinanceLoadMore extends StatelessWidget {
+  const FinanceLoadMore(
+      {super.key, required this.hasMore, required this.loading, required this.load, this.failed = false});
+  final bool hasMore, loading, failed;
+  final VoidCallback load;
+  @override
+  Widget build(BuildContext context) {
+    if (loading) {
+      return const Padding(
+          padding: EdgeInsets.all(DocumentUi.md), child: Center(child: CircularProgressIndicator(color: green)));
+    }
+    if (!hasMore && !failed) return const SizedBox.shrink();
+    return Padding(
+        padding: const EdgeInsets.only(bottom: DocumentUi.lg),
+        child: Column(children: [
+          if (failed) const DocumentText('Could not load more.', color: DocumentUi.warning),
+          TextButton.icon(
+              key: const Key('finance-load-more'),
+              onPressed: load,
+              icon: Icon(failed ? Icons.refresh : Icons.expand_more),
+              label: Text(failed ? 'Try again' : 'Load more')),
+        ]));
+  }
 }
 
 /// One scrolling form, one safe-area total. DocumentBottom yields to the IME.
@@ -238,4 +270,108 @@ class FinanceInput extends StatelessWidget {
       onChanged: onChanged,
     );
   }
+}
+
+/// Date-range sheet body for registers whose query takes a from/to date.
+class FinanceDateFilter extends StatefulWidget {
+  const FinanceDateFilter({super.key, required this.initial, required this.defaults, required this.display});
+  final DateTimeRange initial, defaults;
+  final String Function(DateTime) display;
+  @override
+  State<FinanceDateFilter> createState() => _FinanceDateFilterState();
+}
+
+class _FinanceDateFilterState extends State<FinanceDateFilter> {
+  late DateTime from = widget.initial.start, to = widget.initial.end;
+
+  Future<void> _pick(bool start) async {
+    final date = await showDatePicker(
+        context: context, initialDate: start ? from : to, firstDate: DateTime(2020), lastDate: DateTime(2099));
+    if (!mounted || date == null) return;
+    setState(() => start ? from = date : to = date);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final invalid = DateUtils.dateOnly(from).isAfter(DateUtils.dateOnly(to));
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      FinancePair(
+          FinanceField('From', widget.display(from), tap: () => _pick(true), icon: Icons.calendar_today_outlined),
+          FinanceField('To', widget.display(to), tap: () => _pick(false), icon: Icons.calendar_today_outlined)),
+      if (invalid) const DocumentText('Choose an end date on or after the start date.', color: DocumentUi.warning),
+      space,
+      DocumentAction('Apply dates', invalid ? null : () => Navigator.pop(context, DateTimeRange(start: from, end: to))),
+      TextButton(
+          onPressed: () => setState(() {
+                from = widget.defaults.start;
+                to = widget.defaults.end;
+              }),
+          child: const Text('Reset dates')),
+    ]);
+  }
+}
+
+/// Register card: identifier and status first, optional amount on the right.
+class FinanceVoucherCard extends StatelessWidget {
+  const FinanceVoucherCard(
+      {super.key,
+      required this.title,
+      required this.date,
+      required this.open,
+      this.subtitle,
+      this.posted = false,
+      this.status,
+      this.details = '',
+      this.remarks = '',
+      this.amount,
+      this.pending = false,
+      this.icon = Icons.receipt_long_outlined});
+  final String title, date, details, remarks;
+  final String? subtitle, status, amount;
+  final bool posted, pending;
+  final IconData icon;
+  final VoidCallback open;
+
+  @override
+  Widget build(BuildContext context) {
+    final label = status ?? (posted ? 'Posted' : 'Draft');
+    final done = posted || const {'APPROVED', 'POSTED', 'RECEIVED', 'Posted', 'Approved'}.contains(label);
+    return DocumentPanel(
+        Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            DocumentMark(icon),
+            gap,
+            Expanded(
+                flex: 3,
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  DocumentText(title, bold: true, size: DocumentUi.title),
+                  if (subtitle != null && subtitle!.isNotEmpty)
+                    DocumentText(subtitle!, color: muted, size: DocumentUi.label, lines: 2),
+                ])),
+            gap,
+            Expanded(
+                flex: 2,
+                child: Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+                  DocumentText(date, color: muted, size: DocumentUi.label, align: TextAlign.end),
+                  const SizedBox(height: DocumentUi.xs),
+                  done
+                      ? DocumentBadge(_title(label))
+                      : DocumentBadge(_title(label), bg: DocumentUi.amberBg, fg: DocumentUi.amber),
+                ])),
+          ]),
+          if (amount != null || details.isNotEmpty || remarks.trim().isNotEmpty) ...[
+            const SizedBox(height: DocumentUi.sm),
+            Wrap(alignment: WrapAlignment.spaceBetween, spacing: DocumentUi.md, runSpacing: DocumentUi.xs, children: [
+              if (details.isNotEmpty) DocumentText(details, size: DocumentUi.label),
+              if (remarks.trim().isNotEmpty) DocumentText(remarks.trim(), color: muted, lines: 2, size: DocumentUi.label),
+              if (amount != null) DocumentText(amount!, bold: true, align: TextAlign.end),
+            ]),
+          ],
+          if (pending) const Align(alignment: Alignment.centerRight, child: PendingSyncBadge.static(isPending: true)),
+        ]),
+        tap: open);
+  }
+
+  static String _title(String s) =>
+      s.isEmpty ? s : s[0].toUpperCase() + s.substring(1).toLowerCase().replaceAll('_', ' ');
 }

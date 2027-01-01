@@ -15,6 +15,8 @@ import '../../../../core/utils/screen_permission_mixin.dart';
 import '../../../../core/widgets/pending_sync_badge.dart';
 import '../../../../core/widgets/sakal_adaptive_list.dart';
 import '../../../../core/widgets/sakal_field_card.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
+import '../widgets/finance_touch.dart';
 import '../../data/models/finance_voucher_model.dart';
 import '../providers/finance_voucher_providers.dart';
 
@@ -37,9 +39,15 @@ class _JournalVoucherListScreenState extends ConsumerState<JournalVoucherListScr
   String get screenName => RouteNames.journalEntry;
 
   @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
+  }
+
+  @override
   ScreenHeaderInfo buildScreenHeader() => ScreenHeaderInfo(
         title: 'Journal Voucher',
-        actions: canAdd
+        mobileBackgroundColor: pine,
+        actions: canAdd && !Responsive.isMobile(context)
             ? [
                 Padding(
                   padding: const EdgeInsets.only(right: 8),
@@ -55,8 +63,11 @@ class _JournalVoucherListScreenState extends ConsumerState<JournalVoucherListScr
   bool _loading = true;
   String? _error;
   bool? _filterPosted;
-  final DateTime _fromDate = DateTime.now().subtract(const Duration(days: 90));
-  final DateTime _toDate = DateTime.now();
+  static final DateTime _defaultFrom = DateUtils.dateOnly(DateTime.now().subtract(const Duration(days: 90)));
+  static final DateTime _defaultTo = DateUtils.dateOnly(DateTime.now());
+  DateTime _fromDate = _defaultFrom;
+  DateTime _toDate = _defaultTo;
+  bool _moreFailed = false;
   final _searchCtrl = TextEditingController();
   String _searchText = '';
   Timer? _searchDebounce;
@@ -122,12 +133,15 @@ class _JournalVoucherListScreenState extends ConsumerState<JournalVoucherListScr
   }
 
   Future<void> _loadMore() async {
+    setState(() => _moreFailed = false);
     try {
       await _controller.loadMore();
       if (mounted) setState(() {});
     } catch (e, st) {
       AppLogger.error('JournalVoucherListLoadMore', e, st);
-      if (mounted) {
+      if (mounted && Responsive.isMobile(context)) {
+        setState(() => _moreFailed = true);
+      } else if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(ErrorPresenter.format(e, action: 'load more vouchers')), backgroundColor: AppColors.negative),
         );
@@ -164,10 +178,71 @@ class _JournalVoucherListScreenState extends ConsumerState<JournalVoucherListScr
     );
   }
 
+  Future<void> _showDates() async {
+    final range = await drawer<DateTimeRange>(context, 'Filter vouchers', (_) => FinanceDateFilter(
+        initial: DateTimeRange(start: _fromDate, end: _toDate),
+        defaults: DateTimeRange(start: _defaultFrom, end: _defaultTo),
+        display: (d) => _displayDate(_fmtDate(d))));
+    if (!mounted || range == null) return;
+    setState(() {
+      _fromDate = range.start;
+      _toDate = range.end;
+    });
+    _load();
+  }
+
+  void _resetFilters() {
+    _searchCtrl.clear();
+    _searchDebounce?.cancel();
+    setState(() {
+      _searchText = '';
+      _filterPosted = null;
+      _fromDate = _defaultFrom;
+      _toDate = _defaultTo;
+    });
+    _load();
+  }
+
+  Widget _buildRegister() {
+    final rows = _controller.items;
+    final custom = _fromDate != _defaultFrom || _toDate != _defaultTo;
+    return FinanceRegister<FinanceVoucherHeader>(
+      search: _searchCtrl,
+      rows: rows,
+      hint: 'Voucher number or remarks',
+      newLabel: 'New journal',
+      empty: 'No matching journal vouchers',
+      summary: ['${rows.length}${_controller.hasMore ? '+' : ''} loaded',
+        '${_displayDate(_fmtDate(_fromDate))} – ${_displayDate(_fmtDate(_toDate))}'].join(' · '),
+      status: _filterPosted == null ? null : _filterPosted! ? 'POSTED' : 'DRAFT',
+      onStatus: (s) {
+        setState(() => _filterPosted = s == null ? null : s == 'POSTED');
+        _load();
+      },
+      filtered: custom,
+      onFilters: _showDates,
+      reset: _resetFilters,
+      loading: _loading,
+      error: _error,
+      refresh: _load,
+      create: canAdd ? _openNew : null,
+      footer: FinanceLoadMore(hasMore: _controller.hasMore, loading: _controller.isLoadingMore,
+          failed: _moreFailed, load: _loadMore),
+      item: (v) => FinanceVoucherCard(
+          title: v.transNo, date: _displayDate(v.transDate), posted: v.isPosted,
+          details: v.referenceNo.isEmpty ? '' : 'Ref ${v.referenceNo}', remarks: v.remarks,
+          pending: _pendingIds.contains(v.transNo), open: () => _openEdit(v)),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final rows = _controller.items;
     final isMobile = Responsive.isMobile(context);
+    if (isMobile) {
+      refreshScreenHeader();
+      return _buildRegister();
+    }
 
     final statusField = SakalFieldCard(
       label: 'Status', editable: true,

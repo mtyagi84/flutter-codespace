@@ -25,22 +25,30 @@ class PagedListController<T> {
   /// only, not error presentation. Wrap the call in the screen's own
   /// try/catch (AppLogger.error + ErrorPresenter.format), same as every
   /// other repository call in this app.
+  // A newer loadFirstPage (e.g. a changed search) supersedes any request
+  // still in flight, so a slower, older response can't overwrite it.
+  int _generation = 0;
+
   Future<void> loadFirstPage() async {
+    final generation = ++_generation;
     isLoading = true;
     try {
       final result = await fetchPage(limit: pageSize, offset: 0);
+      if (generation != _generation) return;
       items = result;
       hasMore = result.length == pageSize;
     } finally {
-      isLoading = false;
+      if (generation == _generation) isLoading = false;
     }
   }
 
   Future<void> loadMore() async {
     if (!hasMore || isLoadingMore || isLoading) return;
+    final generation = _generation;
     isLoadingMore = true;
     try {
       final result = await fetchPage(limit: pageSize, offset: items.length);
+      if (generation != _generation) return;
       items = [...items, ...result];
       hasMore = result.length == pageSize;
     } finally {

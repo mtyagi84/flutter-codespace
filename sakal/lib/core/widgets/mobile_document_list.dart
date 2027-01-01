@@ -143,8 +143,11 @@ class DocumentResults<T> extends StatelessWidget {
       required this.refresh,
       required this.item,
       required this.empty,
-      required this.emptyIcon});
+      required this.emptyIcon,
+      this.footer});
   final String empty;
+  /// Shown after the last row, e.g. a paged list's "Load more" control.
+  final Widget? footer;
   final IconData emptyIcon;
   final List<T> rows;
   final String summary;
@@ -159,8 +162,9 @@ class DocumentResults<T> extends StatelessWidget {
           padding: DocumentUi.inset,
           physics: const AlwaysScrollableScrollPhysics(),
           keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-          itemCount: rows.isEmpty ? 2 : rows.length + 1,
+          itemCount: rows.isEmpty ? 2 : rows.length + 1 + (footer == null ? 0 : 1),
           itemBuilder: (c, i) {
+            if (footer != null && rows.isNotEmpty && i == rows.length + 1) return footer!;
             if (i == 0) {
               return Row(children: [
                 Expanded(child: DocumentText(summary, color: muted, size: DocumentUi.label, lines: 2)),
