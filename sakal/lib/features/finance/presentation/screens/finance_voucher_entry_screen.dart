@@ -8,7 +8,6 @@ import '../../../../core/providers/session_provider.dart';
 import '../../../../core/sync/sync_engine.dart';
 import '../../../../core/utils/app_logger.dart';
 import '../../../../core/utils/deferred_row_disposal.dart';
-import '../../../../core/utils/local_id.dart';
 import '../../data/models/finance_voucher_model.dart';
 import '../../../../core/layout/screen_header.dart';
 import '../../../../core/theme/app_colors.dart';
@@ -965,18 +964,16 @@ class _FinanceVoucherEntryScreenState
 
       if (isOffline) {
         // Offline: enqueue for later sync; use a local UUID as document ID.
-        final localId = generateLocalId();
-        await ref.read(syncEngineProvider).enqueue(
+        // A second offline save replaces the pending payload instead of
+        // queueing a duplicate voucher under a new local id.
+        final localId = await ref.read(syncEngineProvider).queueDraft(
           documentType: 'FINANCE_VOUCHER',
-          documentId:   localId,
+          numberField:  'trans_no',
           endpoint:     '/rpc/fn_save_finance_voucher',
           payload:      {'p_header': header, 'p_lines': lines, 'p_user_id': session.userId},
-        );
-        // Cache locally so the voucher is readable in the entry screen while still offline.
-        await ref.read(financeVoucherRepositoryProvider).cacheVoucherLocally(
-          effectiveTransNo: localId,
-          header: header,
-          lines:  lines,
+          // Cache locally so the voucher is readable in the entry screen while still offline.
+          cache: (id) => ref.read(financeVoucherRepositoryProvider).cacheVoucherLocally(
+            effectiveTransNo: id, header: header, lines: lines),
         );
         if (mounted) {
           setState(() { _voucherNo = localId; _saving = false; _savedInput = _inputValues(); });

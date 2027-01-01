@@ -42,6 +42,26 @@ class _Queue extends SyncEngine {
     expect(endpoint, '/rpc/fn_save_finance_voucher');
     payloads.add(payload);
   }
+
+  @override
+  Future<String> queueDraft(
+      {required String documentType,
+      required String numberField,
+      required String endpoint,
+      required Map<String, dynamic> payload,
+      required Future<void> Function(String localId) cache}) async {
+    final number = (payload['p_header'] as Map<String, dynamic>)[numberField] as String?;
+    if (number != null && number.startsWith('LOCAL-')) {
+      // Replaces the pending draft in place, as the real queue does.
+      payloads[payloads.length - 1] = payload;
+      await cache(number);
+      return number;
+    }
+    const id = 'LOCAL-1-abcdef';
+    await enqueue(documentType: documentType, documentId: id, endpoint: endpoint, payload: payload);
+    await cache(id);
+    return id;
+  }
 }
 
 class _Repo extends Fake implements FinanceVoucherRepository {
@@ -330,6 +350,11 @@ void main() {
     expect(repo.queue.payloads.single['p_header']['is_on_account'], true);
     expect(repo.queue.payloads.single['p_lines'][1]['trans_nature'], 'DR');
     expect(repo.queue.payloads.single['p_lines'][1]['trans_amount'], 80);
+    await _enter(t, 'Amount USD', '90');
+    await _tap(t, 'Review');
+    await _tap(t, 'Save draft');
+    expect(repo.queue.payloads, hasLength(1), reason: 'a re-save replaces the pending draft');
+    expect(repo.queue.payloads.single['p_lines'][1]['trans_amount'], 90);
     expect(repo.saves + repo.posts, 0);
   });
 

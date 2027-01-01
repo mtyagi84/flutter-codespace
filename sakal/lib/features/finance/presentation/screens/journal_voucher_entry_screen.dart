@@ -13,7 +13,6 @@ import '../../../../core/theme/theme_presets.dart';
 import '../../../../core/utils/app_logger.dart';
 import '../../../../core/utils/app_number_format.dart';
 import '../../../../core/utils/deferred_row_disposal.dart';
-import '../../../../core/utils/local_id.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
 import '../../../../core/widgets/sakal_field_card.dart';
@@ -562,14 +561,13 @@ class _JournalVoucherEntryScreenState extends ConsumerState<JournalVoucherEntryS
           return buildLine(l, e.key + 1, billNo: billNo, billDate: billDate);
         }).toList();
 
-        final localId = generateLocalId();
-        await ref.read(syncEngineProvider).enqueue(
+        final localId = await ref.read(syncEngineProvider).queueDraft(
           documentType: 'FINANCE_VOUCHER',
-          documentId: localId,
+          numberField: 'trans_no',
           endpoint: '/rpc/fn_save_finance_voucher',
           payload: {'p_header': buildHeader(), 'p_lines': lines, 'p_user_id': session.userId},
+          cache: (id) => _ds.cacheVoucherLocally(effectiveTransNo: id, header: buildHeader(), lines: lines),
         );
-        await _ds.cacheVoucherLocally(effectiveTransNo: localId, header: buildHeader(), lines: lines);
         if (mounted) {
           setState(() {
             _transNo = localId;

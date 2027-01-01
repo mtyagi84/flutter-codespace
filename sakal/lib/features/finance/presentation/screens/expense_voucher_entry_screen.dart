@@ -11,7 +11,6 @@ import '../../../../core/theme/app_colors.dart';
 import '../../../../core/utils/app_logger.dart';
 import '../../../../core/utils/app_number_format.dart';
 import '../../../../core/utils/deferred_row_disposal.dart';
-import '../../../../core/utils/local_id.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
 import '../../../../core/widgets/sakal_field_card.dart';
@@ -490,14 +489,13 @@ class _ExpenseVoucherEntryScreenState extends ConsumerState<ExpenseVoucherEntryS
           }).toList();
 
       if (session.offlineMode) {
-        final localId = generateLocalId();
-        await ref.read(syncEngineProvider).enqueue(
+        final localId = await ref.read(syncEngineProvider).queueDraft(
           documentType: 'EXPENSE_VOUCHER',
-          documentId: localId,
+          numberField: 'trans_no',
           endpoint: '/rpc/fn_save_expense_voucher',
           payload: {'p_header': header, 'p_lines': lines, 'p_user_id': session.userId},
+          cache: (id) => _ds.cacheVoucherLocally(effectiveTransNo: id, header: header, lines: lines),
         );
-        await _ds.cacheVoucherLocally(effectiveTransNo: localId, header: header, lines: lines);
         if (mounted) {
           setState(() {
             _transNo = localId;
