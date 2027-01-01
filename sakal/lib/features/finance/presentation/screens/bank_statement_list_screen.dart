@@ -10,6 +10,9 @@ import '../../../../core/theme/app_colors.dart';
 import '../../../../core/utils/app_logger.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
 import '../../../../core/widgets/sakal_adaptive_list.dart';
+import '../../../../core/utils/responsive.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
+import '../widgets/finance_touch.dart';
 
 class _StatementRow {
   final String statementNo;
@@ -54,9 +57,15 @@ class _BankStatementListScreenState extends ConsumerState<BankStatementListScree
   @override String get screenName => RouteNames.bankStatements;
 
   @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
+  }
+
+  @override
   ScreenHeaderInfo buildScreenHeader() => ScreenHeaderInfo(
         title: 'Bank Statements',
-        actions: canAdd
+        mobileBackgroundColor: pine,
+        actions: canAdd && !Responsive.isMobile(context)
             ? [
                 Padding(
                   padding: const EdgeInsets.only(right: 8),
@@ -69,10 +78,19 @@ class _BankStatementListScreenState extends ConsumerState<BankStatementListScree
   List<_StatementRow> _rows = [];
   bool _loading = true;
   String? _error;
+  final _searchCtrl = TextEditingController();
+  String? _statusTab;
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
 
   @override
   void initState() {
     super.initState();
+    _searchCtrl.addListener(() => setState(() {}));
     WidgetsBinding.instance.addPostFrameCallback((_) => _load());
   }
 
@@ -118,9 +136,46 @@ class _BankStatementListScreenState extends ConsumerState<BankStatementListScree
     );
   }
 
+  Widget _buildRegister() {
+    final q = _searchCtrl.text.trim().toLowerCase();
+    final rows = _rows
+        .where((r) =>
+            (_statusTab == null || r.status == _statusTab) &&
+            (q.isEmpty || [r.statementNo, r.bankName, r.accountLabel].any((v) => v.toLowerCase().contains(q))))
+        .toList();
+    return FinanceRegister<_StatementRow>(
+      search: _searchCtrl,
+      rows: rows,
+      hint: 'Statement number or bank',
+      newLabel: 'New statement',
+      empty: 'No matching bank statements',
+      statuses: const {null: 'All', 'DRAFT': 'Draft', 'APPROVED': 'Approved'},
+      summary: q.isEmpty && _statusTab == null ? '${rows.length} latest' : '${rows.length} of ${_rows.length} latest',
+      status: _statusTab,
+      onStatus: (s) => setState(() => _statusTab = s),
+      reset: () {
+        _searchCtrl.clear();
+        setState(() => _statusTab = null);
+      },
+      loading: _loading,
+      error: _error,
+      refresh: _load,
+      create: canAdd ? _openNew : null,
+      item: (r) => FinanceVoucherCard(
+          title: r.statementNo,
+          subtitle: [r.bankName, r.accountLabel].where((s) => s.isNotEmpty).join(' — '),
+          date: r.statementDate,
+          status: r.status,
+          icon: Icons.receipt_long_outlined,
+          details: '${r.periodFrom} → ${r.periodTo}',
+          open: () => _openEdit(r)),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     refreshScreenHeader();
+    if (Responsive.isMobile(context)) return _buildRegister();
     return SakalAdaptiveList<_StatementRow>(
       loading: _loading,
       error: _error,

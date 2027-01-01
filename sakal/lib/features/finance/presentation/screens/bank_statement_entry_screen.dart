@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:collection/collection.dart';
 import 'package:csv/csv.dart';
@@ -21,6 +22,12 @@ import '../../../../core/widgets/sakal_field_row.dart';
 import '../../../../core/widgets/sakal_header_action_button.dart';
 import '../../../../core/widgets/sakal_table_header_bar.dart';
 import '../../data/bank_statement_parser.dart';
+import '../../../../core/utils/app_number_format.dart';
+import '../../../../core/widgets/mobile_document_picker.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
+import '../widgets/finance_touch.dart';
+
+part 'bank_statement_touch.dart';
 
 /// Canonical column order for a downloadable template — mirrors
 /// _mappingKeys in bank_statement_format_screen.dart so a generated
@@ -109,12 +116,29 @@ class _BankStatementEntryScreenState extends ConsumerState<BankStatementEntryScr
   String? _actionError;
   String? _parseResultMessage;
   bool _parseResultIsWarning = false;
+  String? _loadError;
+  String? _notice;
+  Timer? _noticeTimer;
+
+  bool get _canSave => _status == 'DRAFT' && (_isNew ? canAdd : canEdit);
+
+  @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
+  }
 
   @override
   ScreenHeaderInfo buildScreenHeader() {
-    // Desktop: Save Draft / Save & Approve in the TopBar; phones keep the
-    // body-level button row below the lines (no spare AppBar width).
-    final showActions = _status == 'DRAFT' && canEdit && !Responsive.isMobile(context);
+    if (Responsive.isMobile(context)) {
+      return ScreenHeaderInfo(
+        title: _isNew ? 'New bank statement' : 'Bank statement',
+        subtitle: _isNew ? 'Unsaved draft' : '${_status == 'DRAFT' ? 'Draft' : _status} · ${widget.statementNo}',
+        mobileBackgroundColor: pine,
+      );
+    }
+    // Desktop: Save Draft / Save & Approve in the TopBar.
+    final showActions = _canSave;
+    final approveOnly = !_canSave && _status == 'DRAFT' && !_isNew && canApprove;
     return ScreenHeaderInfo(
       title: _isNew ? 'New Bank Statement' : 'Bank Statement · ${widget.statementNo}',
       subtitle: _isNew ? 'Unsaved draft' : null,
@@ -126,7 +150,7 @@ class _BankStatementEntryScreenState extends ConsumerState<BankStatementEntryScr
                 label: 'Save Draft', icon: Icons.save_outlined, kind: SakalActionKind.save,
                 loading: _saving, onPressed: _saving ? null : () => _save(),
               ),
-              Tooltip(
+              if (canApprove) Tooltip(
                 message: _hasUnreviewedLines ? 'All PDF-extracted lines must be reviewed before approving.' : '',
                 child: SakalHeaderActionButton(
                   label: 'Save & Approve', icon: Icons.check_circle_outline, kind: SakalActionKind.approve,
@@ -134,7 +158,14 @@ class _BankStatementEntryScreenState extends ConsumerState<BankStatementEntryScr
                 ),
               ),
             ]
-          : const [],
+          : approveOnly
+              ? [
+                  SakalHeaderActionButton(
+                    label: 'Approve', icon: Icons.check_circle_outline, kind: SakalActionKind.approve,
+                    loading: _saving, onPressed: (_saving || _hasUnreviewedLines) ? null : _approveOnly,
+                  ),
+                ]
+              : const [],
     );
   }
 
@@ -146,6 +177,7 @@ class _BankStatementEntryScreenState extends ConsumerState<BankStatementEntryScr
 
   @override
   void dispose() {
+    _noticeTimer?.cancel();
     _openingCtrl.dispose();
     _closingCtrl.dispose();
     for (final l in _lines) {
@@ -157,7 +189,7 @@ class _BankStatementEntryScreenState extends ConsumerState<BankStatementEntryScr
 
   Future<void> _init() async {
     final session = ref.read(sessionProvider)!;
-    setState(() => _loading = true);
+    setState(() { _loading = true; _loadError = null; });
     try {
       final results = await Future.wait([
         DioClient.instance.get('/rim_bank_accounts', queryParameters: {
@@ -181,7 +213,12 @@ class _BankStatementEntryScreenState extends ConsumerState<BankStatementEntryScr
       }
     } catch (e, st) {
       AppLogger.error('BankStatementEntryInit', e, st);
-      if (mounted) setState(() => _actionError = ErrorPresenter.format(e, action: 'load this statement'));
+      if (mounted) {
+        setState(() {
+          _actionError = ErrorPresenter.format(e, action: 'load this statement');
+          _loadError = _actionError;
+        });
+      }
     } finally {
       if (mounted) setState(() => _loading = false);
     }
@@ -320,7 +357,7 @@ class _BankStatementEntryScreenState extends ConsumerState<BankStatementEntryScr
         // `details` field from, so the parser's own exception message IS
         // the only real diagnostic available — show it directly.
         setState(() {
-          _parseResultMessage = 'Unable to parse this file: $e\n\nCheck the Format Master\'s column mapping, header-skip rows, and date format, or use Download Template to enter this statement by hand.';
+          _parseResultMessage = '${ErrorPresenter.format(e, action: 'read this file')}\n\nCheck the Format Master\'s column mapping, header-skip rows, and date format, or use Download Template to enter this statement by hand.';
           _parseResultIsWarning = true;
         });
       }
@@ -408,7 +445,112 @@ class _BankStatementEntryScreenState extends ConsumerState<BankStatementEntryScr
 
   void _showSnack(String msg, {required Color color}) {
     if (!mounted) return;
+    if (Responsive.isMobile(context)) {
+      if (color == AppColors.negative) {
+        showDialog<void>(context: context, builder: (_) => DocumentProblemDialog(title: 'Check statement', message: msg));
+        return;
+      }
+      _noticeTimer?.cancel();
+      setState(() => _notice = msg);
+      _noticeTimer = Timer(const Duration(seconds: 4), () {
+        if (mounted) setState(() => _notice = null);
+      });
+      return;
+    }
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg), backgroundColor: color));
+  }
+
+  /// A line with no date would otherwise save as today, and an unreadable
+  /// amount as zero.
+  String? _lineProblem() {
+    if (_periodFrom != null && _periodTo != null && _periodFrom!.isAfter(_periodTo!)) {
+      return 'The period must end on or after its start date.';
+    }
+    for (final c in [_openingCtrl, _closingCtrl]) {
+      if (c.text.trim().isNotEmpty && double.tryParse(c.text.trim()) == null) return 'Check the opening and closing balances.';
+    }
+    for (var i = 0; i < _lines.length; i++) {
+      final l = _lines[i];
+      if (l.txnDate == null) return 'Enter the date on line ${i + 1}.';
+      for (final c in [l.debitCtrl, l.creditCtrl, l.balanceCtrl]) {
+        if (c.text.trim().isNotEmpty && double.tryParse(c.text.trim()) == null) return 'Check the amounts on line ${i + 1}.';
+      }
+    }
+    return null;
+  }
+
+  // ── Phone form ─────────────────────────────────────────────────────────
+
+  void _edit(VoidCallback update) => setState(update);
+
+  String _ymd(DateTime d) => '${d.year}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}';
+
+  static String _bankLabel(Map<String, dynamic> a) {
+    final account = a['account'] as Map<String, dynamic>?;
+    return '${a['bank_name']} — [${account?['account_code']}] ${account?['account_name']}';
+  }
+
+  Future<void> _pickInto(void Function(DateTime) set, DateTime? initial) async {
+    final d = await _pickDate(initial);
+    if (d != null && mounted) setState(() => set(d));
+  }
+
+  Future<void> _addTouchLine() async {
+    final row = _LineRow(isReviewed: true);
+    setState(() => _lines.add(row));
+    await _editLine(row, _lines.length - 1, true);
+  }
+
+  Future<void> _editLine(_LineRow row, int index, bool editable) async {
+    final remove = await drawer<bool>(context, 'Line ${index + 1}',
+        (_) => _StatementLineEditor(this, row, locked: !editable));
+    if (remove == true && mounted && _lines.contains(row)) _removeLine(row);
+  }
+
+  void _jumpToNextUnreviewed() {
+    final row = _lines.where((l) => !l.isReviewed).firstOrNull;
+    final target = row == null ? null : GlobalObjectKey(row).currentContext;
+    if (target != null) Scrollable.ensureVisible(target, duration: const Duration(milliseconds: 250), alignment: 0.2);
+  }
+
+  Future<void> _approveOnly() async {
+    if (_isNew || _status != 'DRAFT' || !canApprove || _hasUnreviewedLines) return;
+    final session = ref.read(sessionProvider)!;
+    setState(() { _saving = true; _actionError = null; });
+    try {
+      await DioClient.instance.post('/rpc/fn_approve_bank_statement', data: {
+        'p_client_id': session.clientId, 'p_company_id': session.companyId,
+        'p_statement_no': widget.statementNo, 'p_statement_date': widget.statementDate,
+        'p_approved_by': session.userId,
+      });
+      if (mounted) {
+        _showSnack('Bank Statement approved.', color: AppColors.positive);
+        Navigator.of(context).pop(true);
+      }
+    } catch (e, st) {
+      AppLogger.error('BankStatementApprove', e, st);
+      if (mounted) {
+        setState(() => _actionError = ErrorPresenter.format(e, action: 'approve this statement'));
+        if (Responsive.isMobile(context)) _showSnack(_actionError!, color: AppColors.negative);
+      }
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _reviewTouch(_TouchStatement view) async {
+    if (_saving || _parsing) return;
+    FocusScope.of(context).unfocus();
+    final action = await drawer<_StatementAction>(context, 'Review statement', (_) => _StatementReview(view));
+    if (action == null || !mounted || _saving) return;
+    switch (action) {
+      case _StatementAction.save:
+        if (_canSave) await _save();
+      case _StatementAction.saveApprove:
+        if (_canSave && canApprove && !_hasUnreviewedLines) await _save(andApprove: true);
+      case _StatementAction.approve:
+        await _approveOnly();
+    }
   }
 
   bool get _hasUnreviewedLines => _lines.any((l) => !l.isReviewed);
@@ -422,6 +564,12 @@ class _BankStatementEntryScreenState extends ConsumerState<BankStatementEntryScr
       _showSnack('Upload a statement or add at least one line.', color: AppColors.negative);
       return;
     }
+    final problem = _lineProblem();
+    if (problem != null) {
+      _showSnack(problem, color: AppColors.negative);
+      return;
+    }
+    if (andApprove && !canApprove) return;
     final session = ref.read(sessionProvider)!;
     if (session.locationId == null) {
       _showSnack('No location is set on your session — contact an administrator.', color: AppColors.negative);
@@ -474,7 +622,10 @@ class _BankStatementEntryScreenState extends ConsumerState<BankStatementEntryScr
       }
     } catch (e, st) {
       AppLogger.error('BankStatementSave', e, st);
-      if (mounted) setState(() => _actionError = ErrorPresenter.format(e, action: 'save this statement'));
+      if (mounted) {
+        setState(() => _actionError = ErrorPresenter.format(e, action: 'save this statement'));
+        if (Responsive.isMobile(context)) _showSnack(_actionError!, color: AppColors.negative);
+      }
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -488,10 +639,16 @@ class _BankStatementEntryScreenState extends ConsumerState<BankStatementEntryScr
   @override
   Widget build(BuildContext context) {
     refreshScreenHeader();
+    final isMobile = Responsive.isMobile(context);
+    if (isMobile) {
+      if (_loading) return const DocumentLoading();
+      if (_loadError != null) return DocumentLoadProblem(_loadError!, _init);
+      return _TouchStatement(this,
+          format: ref.read(sessionProvider)?.numberFormat ?? 'INTERNATIONAL', canSave: _canSave, canApprove: canApprove);
+    }
     if (_loading) return const Center(child: CircularProgressIndicator());
 
-    final canEditNow = _status == 'DRAFT' && canEdit;
-    final isMobile = Responsive.isMobile(context);
+    final canEditNow = _canSave;
 
     return SingleChildScrollView(
       padding: const EdgeInsets.all(16),
@@ -592,29 +749,8 @@ class _BankStatementEntryScreenState extends ConsumerState<BankStatementEntryScr
         if (_lines.isEmpty)
           const Padding(padding: EdgeInsets.symmetric(vertical: 24), child: Center(child: Text('No lines yet — upload a statement file above.', style: TextStyle(color: AppColors.textSecondary)))),
         if (_lines.isNotEmpty)
-          isMobile
-              ? Column(children: _lines.map((row) => _buildLineCard(row, canEditNow, isMobile)).toList())
-              : _buildLinesTable(canEditNow),
+          _buildLinesTable(canEditNow),
         const SizedBox(height: 20),
-        if (canEditNow && isMobile)
-          Row(children: [
-            Expanded(
-              child: OutlinedButton(
-                onPressed: _saving ? null : () => _save(),
-                child: _saving ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Text('Save Draft'),
-              ),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Tooltip(
-                message: _hasUnreviewedLines ? 'All PDF-extracted lines must be reviewed before approving.' : '',
-                child: FilledButton(
-                  onPressed: (_saving || _hasUnreviewedLines) ? null : () => _save(andApprove: true),
-                  child: const Text('Save & Approve'),
-                ),
-              ),
-            ),
-          ]),
       ]),
     );
   }
@@ -713,52 +849,6 @@ class _BankStatementEntryScreenState extends ConsumerState<BankStatementEntryScr
               onPressed: () => _removeLine(row), tooltip: 'Remove',
             ),
         ])),
-      ]),
-    );
-  }
-
-  Widget _buildLineCard(_LineRow row, bool canEditNow, bool isMobile) {
-    final needsReview = !row.isReviewed;
-    return Container(
-      margin: const EdgeInsets.only(bottom: 8),
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-        color: needsReview ? AppColors.secondary.withValues(alpha: 0.08) : AppColors.surface,
-        border: Border.all(color: needsReview ? AppColors.secondary : AppColors.border),
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-        if (needsReview)
-          const Padding(
-            padding: EdgeInsets.only(bottom: 6),
-            child: Row(children: [
-              Icon(Icons.warning_amber_rounded, size: 14, color: AppColors.secondary),
-              SizedBox(width: 4),
-              Text('Extracted from PDF — please verify', style: TextStyle(fontSize: 11, color: AppColors.secondary, fontWeight: FontWeight.w600)),
-            ]),
-          ),
-        SakalFieldRow(isMobile: isMobile, children: [
-          TextFormField(controller: row.txnNoCtrl, enabled: canEditNow, decoration: const InputDecoration(labelText: 'Txn No')),
-          _dateField('Date', row.txnDate, canEditNow, (d) => setState(() => row.txnDate = d)),
-        ]),
-        const SizedBox(height: 8),
-        TextFormField(controller: row.remarksCtrl, enabled: canEditNow, decoration: const InputDecoration(labelText: 'Remarks')),
-        const SizedBox(height: 8),
-        SakalFieldRow(isMobile: isMobile, children: [
-          TextFormField(controller: row.debitCtrl, enabled: canEditNow, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Debit')),
-          TextFormField(controller: row.creditCtrl, enabled: canEditNow, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Credit')),
-          TextFormField(controller: row.balanceCtrl, enabled: canEditNow, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Balance')),
-        ]),
-        if (canEditNow)
-          Row(mainAxisAlignment: MainAxisAlignment.end, children: [
-            if (needsReview)
-              TextButton.icon(
-                onPressed: () => setState(() => row.isReviewed = true),
-                icon: const Icon(Icons.check, size: 14),
-                label: const Text('Mark Reviewed'),
-              ),
-            IconButton(icon: const Icon(Icons.delete_outline, size: 16), onPressed: () => _removeLine(row), tooltip: 'Remove'),
-          ]),
       ]),
     );
   }
