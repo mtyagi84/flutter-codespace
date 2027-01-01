@@ -372,6 +372,48 @@ void main() {
     expect(find.textContaining('Save your changes'), findsNothing);
   });
 
+  testWidgets('credit cancel dialog closes cleanly on a phone', (t) async {
+    stubCredit();
+    when(() => invoice.getHeader(
+        clientId: any(named: 'clientId'),
+        companyId: any(named: 'companyId'),
+        invoiceNo: 'SI-D',
+        invoiceDate: any(named: 'invoiceDate'))).thenAnswer((_) async => {
+          ...sourceHeader,
+          'invoice_no': 'SI-D',
+          'invoice_date': '2026-12-10',
+          'invoice_currency_id': 'USD',
+          'status': 'DRAFT'
+        });
+    when(() => invoice.getLines(
+        clientId: any(named: 'clientId'),
+        companyId: any(named: 'companyId'),
+        invoiceNo: 'SI-D',
+        invoiceDate: any(named: 'invoiceDate'))).thenAnswer((_) async => [sourceLine]);
+    when(() => invoice.getCharges(
+        clientId: any(named: 'clientId'),
+        companyId: any(named: 'companyId'),
+        invoiceNo: 'SI-D',
+        invoiceDate: any(named: 'invoiceDate'))).thenAnswer((_) async => []);
+    when(() => invoice.cancel(
+        clientId: any(named: 'clientId'),
+        companyId: any(named: 'companyId'),
+        invoiceNo: any(named: 'invoiceNo'),
+        invoiceDate: any(named: 'invoiceDate'),
+        reason: any(named: 'reason'),
+        userId: any(named: 'userId'))).thenAnswer((_) async {});
+    await start(t, const CreditSalesInvoiceEntryScreen(editInvoiceNo: 'SI-D', editInvoiceDate: '2026-12-10'));
+    await tap(t, find.text('Cancel invoice'));
+    await t.tap(find.text('No'));
+    await t.pumpAndSettle();
+    expect(t.takeException(), isNull);
+    await tap(t, find.text('Cancel invoice'));
+    await t.enterText(find.byType(TextFormField).last, 'Wrong customer');
+    await t.tap(find.widgetWithText(FilledButton, 'Cancel Invoice'));
+    await t.pumpAndSettle();
+    expect(t.takeException(), isNull);
+  });
+
   testWidgets('credit exact pack scan uses the selected unit for pricing and keeps review mandatory',
       (t) async {
     stubCredit();

@@ -285,8 +285,15 @@ class _SalesOrderEntryScreenState extends ConsumerState<SalesOrderEntryScreen>
     WidgetsBinding.instance.addPostFrameCallback((_) => _init());
   }
 
+  // Dialog controllers stay alive until the screen goes: the dialog's
+  // closing animation still rebuilds its fields after showDialog returns.
+  final _retiredControllers = <TextEditingController>[];
+
   @override
   void dispose() {
+    for (final c in _retiredControllers) {
+      c.dispose();
+    }
     _customerPoRefCtrl.dispose();
     _rateToBaseCtrl.dispose();
     _rateToLocalCtrl.dispose();
@@ -1174,7 +1181,7 @@ class _SalesOrderEntryScreenState extends ConsumerState<SalesOrderEntryScreen>
         ],
       ),
     );
-    reasonCtrl.dispose();
+    _retiredControllers.add(reasonCtrl);
     return reason;
   }
 

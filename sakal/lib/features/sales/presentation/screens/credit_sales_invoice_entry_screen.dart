@@ -425,8 +425,15 @@ class _CreditSalesInvoiceEntryScreenState extends ConsumerState<CreditSalesInvoi
     WidgetsBinding.instance.addPostFrameCallback((_) => _init());
   }
 
+  // Dialog controllers stay alive until the screen goes: the dialog's
+  // closing animation still rebuilds its fields after showDialog returns.
+  final _retiredControllers = <TextEditingController>[];
+
   @override
   void dispose() {
+    for (final c in _retiredControllers) {
+      c.dispose();
+    }
     _partyNameCtrl.dispose();
     _partyPhoneCtrl.dispose();
     _partyAddressCtrl.dispose();
@@ -1574,8 +1581,8 @@ class _CreditSalesInvoiceEntryScreenState extends ConsumerState<CreditSalesInvoi
         ),
       ),
     );
-    usernameCtrl.dispose();
-    passwordCtrl.dispose();
+    _retiredControllers.add(usernameCtrl);
+    _retiredControllers.add(passwordCtrl);
     return result;
   }
 
@@ -2051,7 +2058,7 @@ class _CreditSalesInvoiceEntryScreenState extends ConsumerState<CreditSalesInvoi
         ],
       ),
     );
-    reasonCtrl.dispose();
+    _retiredControllers.add(reasonCtrl);
     if (reason == null || reason.isEmpty) return;
 
     final session = ref.read(sessionProvider)!;
