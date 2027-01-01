@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 
 import '../../../../core/widgets/mobile_document_list.dart';
 import '../../../../core/widgets/pending_sync_badge.dart';
+import '../../../../core/utils/responsive.dart';
 import '../../../../core/widgets/mobile_document_widgets.dart';
 
 /// Supply the repository's actual result scope, including any paging limits.
@@ -335,7 +336,7 @@ class FinanceVoucherCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final label = status ?? (posted ? 'Posted' : 'Draft');
-    final done = posted || const {'APPROVED', 'POSTED', 'RECEIVED', 'Posted', 'Approved'}.contains(label);
+    final done = posted || const {'APPROVED', 'POSTED', 'RECEIVED', 'ACTIVE', 'Posted', 'Approved', 'Active'}.contains(label);
     return DocumentPanel(
         Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -374,4 +375,42 @@ class FinanceVoucherCard extends StatelessWidget {
 
   static String _title(String s) =>
       s.isEmpty ? s : s[0].toUpperCase() + s.substring(1).toLowerCase().replaceAll('_', ' ');
+}
+
+/// Opens a master-data form as a bottom sheet on phones and a dialog
+/// elsewhere. The form owns its controllers, validates in place and pops
+/// `true` only once its save succeeded, so a failed save keeps the input.
+Future<bool> showFinanceEditor(BuildContext context, String title, Widget Function(BuildContext) form) async {
+  if (Responsive.isMobile(context)) return await drawer<bool>(context, title, form) ?? false;
+  return await showDialog<bool>(
+          context: context,
+          builder: (c) => AlertDialog(
+              title: Text(title),
+              content: SizedBox(width: 460, child: SingleChildScrollView(child: form(c))))) ??
+      false;
+}
+
+/// Problem text plus Cancel and Save for a form opened by [showFinanceEditor].
+class FinanceEditorActions extends StatelessWidget {
+  const FinanceEditorActions({super.key, required this.busy, required this.problem, required this.save});
+  final bool busy;
+  final String? problem;
+  final VoidCallback save;
+  @override
+  Widget build(BuildContext context) => Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        if (problem != null) ...[
+          const SizedBox(height: DocumentUi.sm),
+          DocumentText(problem!, color: DocumentUi.warning),
+        ],
+        const SizedBox(height: DocumentUi.md),
+        Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+          TextButton(onPressed: busy ? null : () => Navigator.pop(context, false), child: const Text('Cancel')),
+          const SizedBox(width: DocumentUi.sm),
+          FilledButton(
+              onPressed: busy ? null : save,
+              child: busy
+                  ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Text('Save')),
+        ]),
+      ]);
 }

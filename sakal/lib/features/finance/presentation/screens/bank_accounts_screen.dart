@@ -1,4 +1,3 @@
-import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/layout/screen_header.dart';
@@ -8,6 +7,12 @@ import '../../../../core/router/route_names.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
 import '../../../../core/widgets/sakal_adaptive_list.dart';
+import '../../../../core/errors/error_presenter.dart';
+import '../../../../core/utils/app_logger.dart';
+import '../../../../core/utils/responsive.dart';
+import '../../../../core/widgets/mobile_document_picker.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
+import '../widgets/finance_touch.dart';
 
 /// One row per Bank-nature rim_accounts row set up for reconciliation. No
 /// repository/model layer for this screen, same convention as
@@ -74,9 +79,15 @@ class _BankAccountsScreenState extends ConsumerState<BankAccountsScreen>
   @override String get screenName => RouteNames.bankAccounts;
 
   @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
+  }
+
+  @override
   ScreenHeaderInfo buildScreenHeader() => ScreenHeaderInfo(
         title: 'Bank Accounts',
-        actions: canAdd
+        mobileBackgroundColor: pine,
+        actions: canAdd && !Responsive.isMobile(context)
             ? [
                 Padding(
                   padding: const EdgeInsets.only(right: 8),
@@ -95,10 +106,19 @@ class _BankAccountsScreenState extends ConsumerState<BankAccountsScreen>
   List<Map<String, dynamic>> _formats = [];
   bool _loading = true;
   String? _error;
+  final _searchCtrl = TextEditingController();
+  String? _statusTab;
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
 
   @override
   void initState() {
     super.initState();
+    _searchCtrl.addListener(() => setState(() {}));
     WidgetsBinding.instance.addPostFrameCallback((_) => _load());
   }
 
@@ -140,8 +160,9 @@ class _BankAccountsScreenState extends ConsumerState<BankAccountsScreen>
           _loading = false;
         });
       }
-    } on DioException {
-      if (mounted) setState(() { _loading = false; _error = 'Could not load bank accounts.'; });
+    } catch (e, st) {
+      AppLogger.error('BankAccountsLoad', e, st);
+      if (mounted) setState(() { _loading = false; _error = ErrorPresenter.format(e, action: 'load bank accounts'); });
     }
   }
 
@@ -150,7 +171,8 @@ class _BankAccountsScreenState extends ConsumerState<BankAccountsScreen>
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg), backgroundColor: AppColors.negative));
   }
 
-  Future<void> _save(Map<String, dynamic> payload, {String? id}) async {
+  /// Returns a message when the save failed, so the editor stays open.
+  Future<String?> _save(Map<String, dynamic> payload, {String? id}) async {
     final session = ref.read(sessionProvider)!;
     try {
       if (id == null) {
@@ -160,103 +182,98 @@ class _BankAccountsScreenState extends ConsumerState<BankAccountsScreen>
             queryParameters: {'id': 'eq.$id'}, data: {...payload, 'updated_by': session.userId});
       }
       await _load();
-    } on DioException catch (e) {
-      _showError(e.response?.data?['message'] ?? 'Save failed. This account may already be set up.');
+      return null;
+    } catch (e, st) {
+      AppLogger.error('BankAccountsSave', e, st);
+      return ErrorPresenter.format(e, action: 'save this bank account');
     }
   }
 
   Future<void> _toggleActive(BankAccount row) async {
+    if (Responsive.isMobile(context)) {
+      final ok = await showDialog<bool>(
+          context: context,
+          builder: (c) => AlertDialog(
+                scrollable: true,
+                title: Text(row.isActive ? 'Deactivate bank account?' : 'Activate bank account?'),
+                content: Text(row.isActive
+                    ? '${row.bankName} will no longer be offered for new statements.'
+                    : '${row.bankName} will be offered for new statements again.'),
+                actions: [
+                  TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
+                  FilledButton(onPressed: () => Navigator.pop(c, true), child: Text(row.isActive ? 'Deactivate' : 'Activate')),
+                ],
+              ));
+      if (ok != true || !mounted) return;
+    }
     final session = ref.read(sessionProvider)!;
     try {
       await DioClient.instance.patch('/rim_bank_accounts',
           queryParameters: {'id': 'eq.${row.id}'},
           data: {'is_active': !row.isActive, 'updated_by': session.userId});
       await _load();
-    } on DioException catch (e) {
-      _showError(e.response?.data?['message'] ?? 'Update failed.');
+    } catch (e, st) {
+      AppLogger.error('BankAccountsToggle', e, st);
+      _showError(ErrorPresenter.format(e, action: 'update this bank account'));
     }
   }
 
   Future<void> _showEntryDialog({BankAccount? existing}) async {
-    String? accountId = existing?.accountId;
-    final bankNameCtrl = TextEditingController(text: existing?.bankName ?? '');
-    final acctNoCtrl = TextEditingController(text: existing?.accountNumber ?? '');
-    final branchCtrl = TextEditingController(text: existing?.branchName ?? '');
-    final ifscCtrl = TextEditingController(text: existing?.ifscSwiftCode ?? '');
-    String? defaultFormatId = existing?.defaultFormatId;
+    final session = ref.read(sessionProvider)!;
+    await showFinanceEditor(
+        context,
+        existing == null ? 'New bank account' : 'Edit bank account',
+        (_) => _BankAccountForm(
+            existing: existing,
+            accounts: _bankNatureAccounts,
+            formats: _formats,
+            phone: Responsive.isMobile(context),
+            save: (payload) => _save(
+                {'client_id': session.clientId, 'company_id': session.companyId, ...payload},
+                id: existing?.id)));
+  }
 
-    final saved = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (dialogContext, setDialogState) => AlertDialog(
-          title: Text(existing == null ? 'New Bank Account' : 'Edit Bank Account'),
-          content: SizedBox(
-            width: 460,
-            child: SingleChildScrollView(
-              child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-                DropdownButtonFormField<String?>(
-                  initialValue: accountId,
-                  isExpanded: true, isDense: true, itemHeight: null,
-                  decoration: const InputDecoration(labelText: 'Chart of Accounts — Bank Ledger *'),
-                  items: _bankNatureAccounts
-                      .map((a) => DropdownMenuItem(value: a['id'] as String, child: Text('[${a['account_code']}] ${a['account_name']}', overflow: TextOverflow.ellipsis)))
-                      .toList(),
-                  onChanged: existing == null ? (v) => setDialogState(() => accountId = v) : null,
-                ),
-                const SizedBox(height: 10),
-                TextField(controller: bankNameCtrl, decoration: const InputDecoration(labelText: 'Bank Name *')),
-                const SizedBox(height: 10),
-                TextField(controller: acctNoCtrl, decoration: const InputDecoration(labelText: 'Account Number')),
-                const SizedBox(height: 10),
-                TextField(controller: branchCtrl, decoration: const InputDecoration(labelText: 'Branch')),
-                const SizedBox(height: 10),
-                TextField(controller: ifscCtrl, decoration: const InputDecoration(labelText: 'IFSC / SWIFT Code')),
-                const SizedBox(height: 10),
-                DropdownButtonFormField<String?>(
-                  initialValue: defaultFormatId,
-                  isExpanded: true, isDense: true, itemHeight: null,
-                  decoration: const InputDecoration(labelText: 'Default Statement Format'),
-                  items: [
-                    const DropdownMenuItem(value: null, child: Text('— Choose on upload —')),
-                    ..._formats.map((f) => DropdownMenuItem(value: f['id'] as String, child: Text(f['format_name'] as String, overflow: TextOverflow.ellipsis))),
-                  ],
-                  onChanged: (v) => setDialogState(() => defaultFormatId = v),
-                ),
-              ]),
-            ),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.of(dialogContext, rootNavigator: true).pop(false), child: const Text('Cancel')),
-            FilledButton(onPressed: () => Navigator.of(dialogContext, rootNavigator: true).pop(true), child: const Text('Save')),
-          ],
-        ),
-      ),
+  List<BankAccount> get _visible {
+    final q = _searchCtrl.text.trim().toLowerCase();
+    return _rows.where((r) {
+      if (_statusTab == 'ACTIVE' && !r.isActive) return false;
+      if (_statusTab == 'INACTIVE' && r.isActive) return false;
+      return q.isEmpty ||
+          [r.bankName, r.accountCode, r.accountName, r.accountNumber ?? '']
+              .any((v) => v.toLowerCase().contains(q));
+    }).toList();
+  }
+
+  Widget _buildRegister() {
+    final rows = _visible;
+    return FinanceRegister<BankAccount>(
+      search: _searchCtrl,
+      rows: rows,
+      hint: 'Bank, ledger or account number',
+      newLabel: 'New bank account',
+      empty: 'No matching bank accounts',
+      statuses: const {null: 'All', 'ACTIVE': 'Active', 'INACTIVE': 'Inactive'},
+      summary: '${rows.length} of ${_rows.length} accounts',
+      status: _statusTab,
+      onStatus: (s) => setState(() => _statusTab = s),
+      reset: () {
+        _searchCtrl.clear();
+        setState(() => _statusTab = null);
+      },
+      loading: _loading,
+      error: _error,
+      refresh: _load,
+      create: canAdd ? () => _showEntryDialog() : null,
+      item: (r) => _BankAccountCard(r,
+          edit: canEdit ? () => _showEntryDialog(existing: r) : null,
+          toggle: canEdit ? () => _toggleActive(r) : null),
     );
-
-    if (saved == true && accountId != null && bankNameCtrl.text.trim().isNotEmpty) {
-      final session = ref.read(sessionProvider)!;
-      await _save({
-        'client_id': session.clientId,
-        'company_id': session.companyId,
-        'account_id': accountId,
-        'bank_name': bankNameCtrl.text.trim(),
-        'account_number': acctNoCtrl.text.trim().isEmpty ? null : acctNoCtrl.text.trim(),
-        'branch_name': branchCtrl.text.trim().isEmpty ? null : branchCtrl.text.trim(),
-        'ifsc_swift_code': ifscCtrl.text.trim().isEmpty ? null : ifscCtrl.text.trim(),
-        'default_format_id': defaultFormatId,
-      }, id: existing?.id);
-    } else if (saved == true) {
-      _showError('Select a Bank ledger account and enter the Bank Name.');
-    }
-    bankNameCtrl.dispose();
-    acctNoCtrl.dispose();
-    branchCtrl.dispose();
-    ifscCtrl.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     refreshScreenHeader();
+    if (Responsive.isMobile(context)) return _buildRegister();
     return Padding(
       padding: const EdgeInsets.fromLTRB(24, 16, 24, 12),
       child: SakalAdaptiveList<BankAccount>(
@@ -354,4 +371,170 @@ class _BankAccountsScreenState extends ConsumerState<BankAccountsScreen>
           style: TextStyle(fontSize: 13, color: AppColors.textSecondary)),
     ]),
   );
+}
+
+class _BankAccountCard extends StatelessWidget {
+  const _BankAccountCard(this.row, {required this.edit, required this.toggle});
+  final BankAccount row;
+  final VoidCallback? edit, toggle;
+  @override
+  Widget build(BuildContext context) => DocumentPanel(
+      Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const DocumentMark(Icons.account_balance_outlined),
+          gap,
+          Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            DocumentText(row.bankName, bold: true, size: DocumentUi.title),
+            DocumentText('[${row.accountCode}] ${row.accountName}', color: muted, size: DocumentUi.label, lines: 2),
+          ])),
+          row.isActive
+              ? const DocumentBadge('Active')
+              : const DocumentBadge('Inactive', bg: DocumentUi.amberBg, fg: DocumentUi.amber),
+        ]),
+        const SizedBox(height: DocumentUi.sm),
+        DocumentText(
+            [if (row.accountNumber != null) 'A/c ${row.accountNumber}', 'Format ${row.defaultFormatName ?? 'chosen on upload'}']
+                .join(' · '),
+            size: DocumentUi.label),
+        if (toggle != null)
+          Align(
+              alignment: Alignment.centerRight,
+              child: TextButton(onPressed: toggle, child: Text(row.isActive ? 'Deactivate' : 'Activate'))),
+      ]),
+      tap: edit);
+}
+
+class _BankAccountForm extends StatefulWidget {
+  const _BankAccountForm(
+      {required this.existing, required this.accounts, required this.formats, required this.phone, required this.save});
+  final BankAccount? existing;
+  final List<Map<String, dynamic>> accounts, formats;
+  final bool phone;
+  final Future<String?> Function(Map<String, dynamic>) save;
+  @override
+  State<_BankAccountForm> createState() => _BankAccountFormState();
+}
+
+class _BankAccountFormState extends State<_BankAccountForm> {
+  late String? accountId = widget.existing?.accountId;
+  late String? formatId = widget.existing?.defaultFormatId;
+  late final bankName = TextEditingController(text: widget.existing?.bankName ?? '');
+  late final number = TextEditingController(text: widget.existing?.accountNumber ?? '');
+  late final branch = TextEditingController(text: widget.existing?.branchName ?? '');
+  late final swift = TextEditingController(text: widget.existing?.ifscSwiftCode ?? '');
+  bool busy = false;
+  String? problem;
+
+  @override
+  void dispose() {
+    for (final c in [bankName, number, branch, swift]) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  static String _account(Map<String, dynamic> a) => '[${a['account_code']}] ${a['account_name']}';
+  String? get _accountLabel {
+    final a = widget.accounts.where((a) => a['id'] == accountId).firstOrNull;
+    if (a != null) return _account(a);
+    final e = widget.existing;
+    return e == null ? null : '[${e.accountCode}] ${e.accountName}';
+  }
+
+  String? get _formatLabel => widget.formats.where((f) => f['id'] == formatId).firstOrNull?['format_name'] as String?;
+
+  Future<void> _submit() async {
+    if (accountId == null || bankName.text.trim().isEmpty) {
+      setState(() => problem = 'Select a bank ledger account and enter the bank name.');
+      return;
+    }
+    setState(() {
+      busy = true;
+      problem = null;
+    });
+    String? opt(TextEditingController c) => c.text.trim().isEmpty ? null : c.text.trim();
+    final error = await widget.save({
+      'account_id': accountId,
+      'bank_name': bankName.text.trim(),
+      'account_number': opt(number),
+      'branch_name': opt(branch),
+      'ifsc_swift_code': opt(swift),
+      'default_format_id': formatId,
+    });
+    if (!mounted) return;
+    if (error == null) {
+      Navigator.pop(context, true);
+    } else {
+      setState(() {
+        busy = false;
+        problem = error;
+      });
+    }
+  }
+
+  Future<void> _pickAccount() async {
+    final chosen = await DocumentPicker<Map<String, dynamic>>(
+            rows: widget.accounts, title: 'Bank ledger account', label: _account)
+        .pick(context);
+    if (mounted && chosen != null) setState(() => accountId = chosen['id'] as String);
+  }
+
+  Future<void> _pickFormat() async {
+    final chosen = await DocumentPicker<Map<String, dynamic>>(
+            rows: [const {'id': ''}, ...widget.formats],
+            title: 'Default statement format',
+            label: (f) => f['id'] == '' ? 'Choose on upload' : f['format_name'] as String? ?? '')
+        .pick(context);
+    if (mounted && chosen != null) setState(() => formatId = chosen['id'] == '' ? null : chosen['id'] as String);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final editing = widget.existing != null;
+    Widget input(String label, TextEditingController c) => widget.phone
+        ? FinanceInput(label, c)
+        : TextField(controller: c, decoration: InputDecoration(labelText: label));
+    final gapBox = SizedBox(height: widget.phone ? DocumentUi.sm : 10);
+    return AbsorbPointer(
+        absorbing: busy,
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          if (widget.phone)
+            FinanceField('Bank ledger account *', _accountLabel,
+                placeholder: 'Search by name or code', icon: Icons.search, tap: editing ? null : _pickAccount)
+          else
+            DropdownButtonFormField<String?>(
+              initialValue: accountId,
+              isExpanded: true, isDense: true, itemHeight: null,
+              decoration: const InputDecoration(labelText: 'Chart of Accounts — Bank Ledger *'),
+              items: widget.accounts
+                  .map((a) => DropdownMenuItem(value: a['id'] as String, child: Text(_account(a), overflow: TextOverflow.ellipsis)))
+                  .toList(),
+              onChanged: editing ? null : (v) => setState(() => accountId = v),
+            ),
+          gapBox,
+          input('Bank Name *', bankName),
+          gapBox,
+          input('Account Number', number),
+          gapBox,
+          input('Branch', branch),
+          gapBox,
+          input('IFSC / SWIFT Code', swift),
+          gapBox,
+          if (widget.phone)
+            FinanceField('Default statement format', _formatLabel ?? 'Choose on upload', tap: _pickFormat)
+          else
+            DropdownButtonFormField<String?>(
+              initialValue: formatId,
+              isExpanded: true, isDense: true, itemHeight: null,
+              decoration: const InputDecoration(labelText: 'Default Statement Format'),
+              items: [
+                const DropdownMenuItem(value: null, child: Text('— Choose on upload —')),
+                ...widget.formats.map((f) => DropdownMenuItem(value: f['id'] as String, child: Text(f['format_name'] as String, overflow: TextOverflow.ellipsis))),
+              ],
+              onChanged: (v) => setState(() => formatId = v),
+            ),
+          FinanceEditorActions(busy: busy, problem: problem, save: _submit),
+        ]));
+  }
 }

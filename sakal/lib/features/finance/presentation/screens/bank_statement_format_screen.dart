@@ -1,4 +1,3 @@
-import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/layout/screen_header.dart';
@@ -8,6 +7,12 @@ import '../../../../core/router/route_names.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
 import '../../../../core/widgets/sakal_adaptive_list.dart';
+import '../../../../core/errors/error_presenter.dart';
+import '../../../../core/utils/app_logger.dart';
+import '../../../../core/utils/responsive.dart';
+import '../../../../core/widgets/mobile_document_picker.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
+import '../widgets/finance_touch.dart';
 
 /// One row per bank's own statement column layout. No repository/model
 /// layer for this screen (direct DioClient calls), same convention as
@@ -75,9 +80,15 @@ class _BankStatementFormatScreenState extends ConsumerState<BankStatementFormatS
   @override String get screenName => RouteNames.bankStatementFormats;
 
   @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
+  }
+
+  @override
   ScreenHeaderInfo buildScreenHeader() => ScreenHeaderInfo(
         title: 'Bank Statement Formats',
-        actions: canAdd
+        mobileBackgroundColor: pine,
+        actions: canAdd && !Responsive.isMobile(context)
             ? [
                 Padding(
                   padding: const EdgeInsets.only(right: 8),
@@ -94,10 +105,19 @@ class _BankStatementFormatScreenState extends ConsumerState<BankStatementFormatS
   List<BankStatementFormat> _rows = [];
   bool _loading = true;
   String? _error;
+  final _searchCtrl = TextEditingController();
+  String? _statusTab;
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
+  }
 
   @override
   void initState() {
     super.initState();
+    _searchCtrl.addListener(() => setState(() {}));
     WidgetsBinding.instance.addPostFrameCallback((_) => _load());
   }
 
@@ -118,8 +138,9 @@ class _BankStatementFormatScreenState extends ConsumerState<BankStatementFormatS
           _loading = false;
         });
       }
-    } on DioException {
-      if (mounted) setState(() { _loading = false; _error = 'Could not load bank statement formats.'; });
+    } catch (e, st) {
+      AppLogger.error('BankStatementFormatsLoad', e, st);
+      if (mounted) setState(() { _loading = false; _error = ErrorPresenter.format(e, action: 'load bank statement formats'); });
     }
   }
 
@@ -128,7 +149,8 @@ class _BankStatementFormatScreenState extends ConsumerState<BankStatementFormatS
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg), backgroundColor: AppColors.negative));
   }
 
-  Future<void> _save(Map<String, dynamic> payload, {String? id}) async {
+  /// Returns a message when the save failed, so the editor stays open.
+  Future<String?> _save(Map<String, dynamic> payload, {String? id}) async {
     final session = ref.read(sessionProvider)!;
     try {
       if (id == null) {
@@ -138,116 +160,107 @@ class _BankStatementFormatScreenState extends ConsumerState<BankStatementFormatS
             queryParameters: {'id': 'eq.$id'}, data: {...payload, 'updated_by': session.userId});
       }
       await _load();
-    } on DioException catch (e) {
-      _showError(e.response?.data?['message'] ?? 'Save failed.');
+      return null;
+    } catch (e, st) {
+      AppLogger.error('BankStatementFormatSave', e, st);
+      return ErrorPresenter.format(e, action: 'save this format');
     }
   }
 
   Future<void> _toggleActive(BankStatementFormat row) async {
+    if (Responsive.isMobile(context)) {
+      final ok = await showDialog<bool>(
+          context: context,
+          builder: (c) => AlertDialog(
+                scrollable: true,
+                title: Text(row.isActive ? 'Deactivate format?' : 'Activate format?'),
+                content: Text(row.isActive
+                    ? '${row.formatName} will no longer be offered for uploads.'
+                    : '${row.formatName} will be offered for uploads again.'),
+                actions: [
+                  TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
+                  FilledButton(onPressed: () => Navigator.pop(c, true), child: Text(row.isActive ? 'Deactivate' : 'Activate')),
+                ],
+              ));
+      if (ok != true || !mounted) return;
+    }
     final session = ref.read(sessionProvider)!;
     try {
       await DioClient.instance.patch('/rim_bank_statement_formats',
           queryParameters: {'id': 'eq.${row.id}'},
           data: {'is_active': !row.isActive, 'updated_by': session.userId});
       await _load();
-    } on DioException catch (e) {
-      _showError(e.response?.data?['message'] ?? 'Update failed.');
+    } catch (e, st) {
+      AppLogger.error('BankStatementFormatToggle', e, st);
+      _showError(ErrorPresenter.format(e, action: 'update this format'));
     }
   }
 
   Future<void> _showEntryDialog({BankStatementFormat? existing}) async {
-    final nameCtrl = TextEditingController(text: existing?.formatName ?? '');
-    final skipCtrl = TextEditingController(text: (existing?.headerSkipRows ?? 0).toString());
-    String fileType = existing?.fileType ?? 'CSV';
-    String dateFormat = existing?.dateFormat ?? 'DD/MM/YYYY';
-    final mappingCtrls = {
-      for (final k in _mappingKeys.keys)
-        k: TextEditingController(text: existing?.columnMapping[k]?.toString() ?? ''),
-    };
+    final session = ref.read(sessionProvider)!;
+    await showFinanceEditor(
+        context,
+        existing == null ? 'New statement format' : 'Edit statement format',
+        (_) => _FormatForm(
+            existing: existing,
+            phone: Responsive.isMobile(context),
+            save: (payload) => _save(
+                {'client_id': session.clientId, 'company_id': session.companyId, ...payload},
+                id: existing?.id)));
+  }
 
-    final saved = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (dialogContext, setDialogState) => AlertDialog(
-          title: Text(existing == null ? 'New Bank Statement Format' : 'Edit Bank Statement Format'),
-          content: SizedBox(
-            width: 460,
-            child: SingleChildScrollView(
-              child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-                TextField(controller: nameCtrl, decoration: const InputDecoration(labelText: 'Format Name * (e.g. HDFC Bank)')),
-                const SizedBox(height: 10),
-                DropdownButtonFormField<String>(
-                  initialValue: fileType,
-                  isExpanded: true, isDense: true, itemHeight: null,
-                  decoration: const InputDecoration(labelText: 'File Type *'),
-                  items: _fileTypes.map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
-                  onChanged: (v) => setDialogState(() => fileType = v ?? fileType),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: skipCtrl,
-                  keyboardType: TextInputType.number,
-                  decoration: const InputDecoration(labelText: 'Header Rows to Skip'),
-                ),
-                const SizedBox(height: 10),
-                DropdownButtonFormField<String>(
-                  initialValue: dateFormat,
-                  isExpanded: true, isDense: true, itemHeight: null,
-                  decoration: const InputDecoration(labelText: 'Date Format on Statement *'),
-                  items: _dateFormats.map((d) => DropdownMenuItem(value: d, child: Text(d))).toList(),
-                  onChanged: (v) => setDialogState(() => dateFormat = v ?? dateFormat),
-                ),
-                const SizedBox(height: 14),
-                Text(
-                  fileType == 'PDF'
-                      ? 'Column Mapping — enter the COLUMN ORDER (1, 2, 3…) as it appears in the PDF table:'
-                      : 'Column Mapping — enter the exact column HEADER NAME as printed on the statement:',
-                  style: const TextStyle(fontSize: 12, color: AppColors.textSecondary),
-                ),
-                const SizedBox(height: 8),
-                ..._mappingKeys.entries.map((e) => Padding(
-                      padding: const EdgeInsets.only(bottom: 8),
-                      child: TextField(
-                        controller: mappingCtrls[e.key],
-                        decoration: InputDecoration(labelText: e.value),
-                      ),
-                    )),
-              ]),
-            ),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.of(dialogContext, rootNavigator: true).pop(false), child: const Text('Cancel')),
-            FilledButton(onPressed: () => Navigator.of(dialogContext, rootNavigator: true).pop(true), child: const Text('Save')),
-          ],
-        ),
-      ),
+  Widget _buildRegister() {
+    final q = _searchCtrl.text.trim().toLowerCase();
+    final rows = _rows.where((r) {
+      if (_statusTab == 'ACTIVE' && !r.isActive) return false;
+      if (_statusTab == 'INACTIVE' && r.isActive) return false;
+      return q.isEmpty || r.formatName.toLowerCase().contains(q) || r.fileType.toLowerCase().contains(q);
+    }).toList();
+    return FinanceRegister<BankStatementFormat>(
+      search: _searchCtrl,
+      rows: rows,
+      hint: 'Format name or file type',
+      newLabel: 'New format',
+      empty: 'No matching formats',
+      statuses: const {null: 'All', 'ACTIVE': 'Active', 'INACTIVE': 'Inactive'},
+      summary: '${rows.length} of ${_rows.length} formats',
+      status: _statusTab,
+      onStatus: (s) => setState(() => _statusTab = s),
+      reset: () {
+        _searchCtrl.clear();
+        setState(() => _statusTab = null);
+      },
+      loading: _loading,
+      error: _error,
+      refresh: _load,
+      create: canAdd ? () => _showEntryDialog() : null,
+      item: (r) => DocumentPanel(
+          Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              const DocumentMark(Icons.description_outlined),
+              gap,
+              Expanded(
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                DocumentText(r.formatName, bold: true, size: DocumentUi.title),
+                DocumentText('${r.fileType} · skip ${r.headerSkipRows} · ${r.dateFormat}', color: muted, size: DocumentUi.label),
+              ])),
+              r.isActive
+                  ? const DocumentBadge('Active')
+                  : const DocumentBadge('Inactive', bg: DocumentUi.amberBg, fg: DocumentUi.amber),
+            ]),
+            if (canEdit)
+              Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton(onPressed: () => _toggleActive(r), child: Text(r.isActive ? 'Deactivate' : 'Activate'))),
+          ]),
+          tap: canEdit ? () => _showEntryDialog(existing: r) : null),
     );
-
-    if (saved == true && nameCtrl.text.trim().isNotEmpty) {
-      final session = ref.read(sessionProvider)!;
-      await _save({
-        'client_id': session.clientId,
-        'company_id': session.companyId,
-        'format_name': nameCtrl.text.trim(),
-        'file_type': fileType,
-        'header_skip_rows': int.tryParse(skipCtrl.text.trim()) ?? 0,
-        'date_format': dateFormat,
-        'column_mapping': {
-          for (final k in _mappingKeys.keys)
-            if (mappingCtrls[k]!.text.trim().isNotEmpty) k: mappingCtrls[k]!.text.trim(),
-        },
-      }, id: existing?.id);
-    }
-    nameCtrl.dispose();
-    skipCtrl.dispose();
-    for (final c in mappingCtrls.values) {
-      c.dispose();
-    }
   }
 
   @override
   Widget build(BuildContext context) {
     refreshScreenHeader();
+    if (Responsive.isMobile(context)) return _buildRegister();
     return Padding(
       padding: const EdgeInsets.fromLTRB(24, 16, 24, 12),
       child: SakalAdaptiveList<BankStatementFormat>(
@@ -338,4 +351,125 @@ class _BankStatementFormatScreenState extends ConsumerState<BankStatementFormatS
           style: TextStyle(fontSize: 13, color: AppColors.textSecondary)),
     ]),
   );
+}
+
+class _FormatForm extends StatefulWidget {
+  const _FormatForm({required this.existing, required this.phone, required this.save});
+  final BankStatementFormat? existing;
+  final bool phone;
+  final Future<String?> Function(Map<String, dynamic>) save;
+  @override
+  State<_FormatForm> createState() => _FormatFormState();
+}
+
+class _FormatFormState extends State<_FormatForm> {
+  late String fileType = widget.existing?.fileType ?? 'CSV';
+  late String dateFormat = widget.existing?.dateFormat ?? 'DD/MM/YYYY';
+  late final name = TextEditingController(text: widget.existing?.formatName ?? '');
+  late final skip = TextEditingController(text: '${widget.existing?.headerSkipRows ?? 0}');
+  late final mapping = {
+    for (final k in _mappingKeys.keys)
+      k: TextEditingController(text: widget.existing?.columnMapping[k]?.toString() ?? ''),
+  };
+  bool busy = false;
+  String? problem;
+
+  @override
+  void dispose() {
+    name.dispose();
+    skip.dispose();
+    for (final c in mapping.values) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    final rows = int.tryParse(skip.text.trim().isEmpty ? '0' : skip.text.trim());
+    if (name.text.trim().isEmpty) {
+      setState(() => problem = 'Enter a format name.');
+      return;
+    }
+    if (rows == null || rows < 0) {
+      setState(() => problem = 'Header rows to skip must be a whole number.');
+      return;
+    }
+    if (fileType == 'PDF' &&
+        mapping.values.any((c) => c.text.trim().isNotEmpty && int.tryParse(c.text.trim()) == null)) {
+      setState(() => problem = 'For PDF statements enter each column as its position: 1, 2, 3…');
+      return;
+    }
+    setState(() {
+      busy = true;
+      problem = null;
+    });
+    final error = await widget.save({
+      'format_name': name.text.trim(),
+      'file_type': fileType,
+      'header_skip_rows': rows,
+      'date_format': dateFormat,
+      'column_mapping': {
+        for (final e in mapping.entries)
+          if (e.value.text.trim().isNotEmpty) e.key: e.value.text.trim(),
+      },
+    });
+    if (!mounted) return;
+    if (error == null) {
+      Navigator.pop(context, true);
+    } else {
+      setState(() {
+        busy = false;
+        problem = error;
+      });
+    }
+  }
+
+  Future<void> _choose(String title, List<String> values, ValueChanged<String> set) async {
+    final chosen = await DocumentPicker<String>(rows: values, title: title, label: (v) => v).pick(context);
+    if (mounted && chosen != null) setState(() => set(chosen));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final phone = widget.phone;
+    Widget input(String label, TextEditingController c, {bool number = false}) => phone
+        ? FinanceInput(label, c, number: number)
+        : TextField(
+            controller: c,
+            keyboardType: number ? TextInputType.number : null,
+            decoration: InputDecoration(labelText: label));
+    Widget choice(String label, String value, List<String> values, ValueChanged<String> set) => phone
+        ? FinanceField(label, value, tap: () => _choose(label, values, set))
+        : DropdownButtonFormField<String>(
+            initialValue: value,
+            isExpanded: true, isDense: true, itemHeight: null,
+            decoration: InputDecoration(labelText: label),
+            items: values.map((v) => DropdownMenuItem(value: v, child: Text(v))).toList(),
+            onChanged: (v) => setState(() => set(v ?? value)));
+    final gapBox = SizedBox(height: phone ? DocumentUi.sm : 10);
+    return AbsorbPointer(
+        absorbing: busy,
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          input('Format Name * (e.g. HDFC Bank)', name),
+          gapBox,
+          choice('File Type *', fileType, _fileTypes, (v) => fileType = v),
+          gapBox,
+          input('Header Rows to Skip', skip, number: true),
+          gapBox,
+          choice('Date Format on Statement *', dateFormat, _dateFormats, (v) => dateFormat = v),
+          const SizedBox(height: 14),
+          Text(
+            fileType == 'PDF'
+                ? 'Column Mapping — enter the COLUMN ORDER (1, 2, 3…) as it appears in the PDF table:'
+                : 'Column Mapping — enter the exact column HEADER NAME as printed on the statement:',
+            style: const TextStyle(fontSize: 12, color: AppColors.textSecondary),
+          ),
+          const SizedBox(height: 8),
+          for (final e in _mappingKeys.entries) ...[
+            input(e.value, mapping[e.key]!, number: phone && fileType == 'PDF'),
+            gapBox,
+          ],
+          FinanceEditorActions(busy: busy, problem: problem, save: _submit),
+        ]));
+  }
 }
