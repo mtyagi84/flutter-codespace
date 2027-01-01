@@ -1,6 +1,8 @@
 import 'package:dio/dio.dart';
 import '../../../../core/network/dio_client.dart';
 import '../models/price_master_header.dart';
+import '../../../../core/network/product_lookup_remote.dart';
+import '../../../../core/utils/product_lookup.dart';
 
 class PriceMasterRemoteDs {
   final Dio _dio = DioClient.instance;
@@ -101,6 +103,7 @@ class PriceMasterRemoteDs {
     required String clientId,
     required String companyId,
     String? search,
+    ProductLookup? lookup,
   }) async {
     final params = <String, dynamic>{
       'client_id':  'eq.$clientId',
@@ -116,6 +119,7 @@ class PriceMasterRemoteDs {
       'order':      'product_code.asc',
       'limit':      '500',
     };
+    if (lookup != null) return lookupProducts(_dio, params, lookup, search);
     if (search != null && search.isNotEmpty) {
       params['or'] = '(product_code.ilike.*$search*,product_name.ilike.*$search*)';
     }

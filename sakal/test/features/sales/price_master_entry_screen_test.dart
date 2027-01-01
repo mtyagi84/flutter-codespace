@@ -1,11 +1,13 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:sakal/core/layout/screen_header.dart';
 import 'package:sakal/core/providers/master_cache_providers.dart';
 import 'package:sakal/core/sync/sync_engine.dart';
-import 'package:sakal/core/widgets/sakal_field_card.dart';
+import 'package:sakal/core/widgets/sakal_autocomplete.dart';
+import 'package:sakal/core/widgets/sakal_header_action_button.dart';
 import 'package:sakal/features/sales/domain/repositories/price_master_repository.dart';
 import 'package:sakal/features/sales/presentation/providers/price_master_providers.dart';
 import 'package:sakal/features/sales/presentation/screens/price_master_entry_screen.dart';
@@ -45,19 +47,6 @@ Finder _findFieldLabel(String label) => find.byWidgetPredicate(
 ScreenHeaderInfo? _readHeader(WidgetTester tester, Finder screenFinder) =>
     ProviderScope.containerOf(tester.element(screenFinder)).read(screenHeaderProvider);
 
-/// Forces a viewport narrower than the app's 600px mobile breakpoint —
-/// flutter_test's own default (~800x600) falls on the DESKTOP side of that
-/// threshold, so the Lines section's isMobile branch (SakalLineItemCard,
-/// whose title carries the '${idx+1}. ...' numeric prefix — the desktop row
-/// never renders that prefixed string, only the bare product value) would
-/// otherwise never render; these tests were written against that
-/// mobile-card shape. Tall enough (1600) that autocomplete overlays / below-
-/// the-fold content still build.
-void _useMobileViewport(WidgetTester tester) {
-  tester.view.physicalSize = const Size(400, 1600);
-  tester.view.devicePixelRatio = 1.0;
-  addTearDown(tester.view.reset);
-}
 
 void main() {
   late MockPriceMasterRepository mockRepo;
@@ -232,7 +221,7 @@ void main() {
     testWidgets('loads and displays every field from the saved header and line', (tester) async {
       stubBaseline();
       stubExistingDraft();
-      _useMobileViewport(tester);
+      // Desktop table; the phone layout is tested in price_master_touch_test.dart.
 
       await pumpApp(
         tester,
@@ -256,16 +245,17 @@ void main() {
       expect(find.text('Original remarks'), findsOneWidget);
 
       // Loaded line, re-enriched with its own UOM candidate list.
-      expect(find.text('1. [WID-A] Widget A'), findsOneWidget); // line card title
       expect(find.text('[WID-A] Widget A'), findsOneWidget); // product autocomplete field text
       expect(find.text('Piece'), findsOneWidget); // UOM dropdown selection
       expect(find.text('50.00'), findsOneWidget); // Cost Price (read-only, toStringAsFixed(2))
       expect(find.text('20.0'), findsOneWidget); // Margin %
       expect(find.text('60.0'), findsOneWidget); // Selling Price
 
-      expect(find.text('Save Draft'), findsOneWidget);
-      expect(find.text('Approve'), findsNothing); // canApprove defaults false from the harness's empty menuProvider
-      expect(header?.actions.length, 1); // a saved batch is printable regardless of status
+      // Desktop actions sit in the TopBar: Save Draft + Print. canApprove
+      // defaults false from the harness's empty menuProvider.
+      final labels = (header?.actions ?? const []).whereType<SakalHeaderActionButton>().map((b) => b.label).toList();
+      expect(labels, ['Save Draft']);
+      expect(header?.actions.length, 2); // + the Print icon button
     });
 
     testWidgets('editing remarks and saving calls the repository with the updated payload', (tester) async {
@@ -343,20 +333,6 @@ void main() {
   // pumpAndSettle() after typing is only needed to let RawAutocomplete's
   // own OverlayEntry render, not to resolve a real async gap.
   group('Product autocomplete interaction on a freshly added line (real search + select)', () {
-    // Stricter than a plain "contains" label match — see
-    // grn_entry_screen_test.dart's own identical helper for the full
-    // rationale (SakalFieldCard appends a child TextSpan(' *') for
-    // required fields).
-    Finder fieldInCard(String label, Finder Function() matcher) => find.descendant(
-          of: find.ancestor(
-                of: find.byWidgetPredicate((w) =>
-                    w is RichText &&
-                    (w.text.toPlainText().trim().toUpperCase() == label.toUpperCase() ||
-                        w.text.toPlainText().trim().toUpperCase() == '${label.toUpperCase()} *')),
-                matching: find.byType(SakalFieldCard),
-              ).first,
-          matching: matcher(),
-        );
 
     testWidgets('typing into the Product field on a freshly added line shows the matching option, and selecting it loads UOM options and Cost Price',
         (tester) async {
@@ -376,18 +352,11 @@ void main() {
             productId: any(named: 'productId'),
           )).thenAnswer((_) async => {'cost_price': 45.0, 'cost_price_specific': null});
 
-      // Needs BOTH a narrow width (<600px, to reach the isMobile branch —
-      // this test asserts '1. New Line'/'1. [WID-A] Widget A', text that
-      // only SakalLineItemCard renders) AND extra height: the Product
-      // options overlay renders right at the default ~600px-tall test
-      // viewport's bottom edge once a line card is already on screen above
-      // it — its own outer TapRegion barrier then wins the hit-test over
-      // the specific option Text beneath it. RawAutocomplete's overlay is
-      // positioned via CompositedTransformFollower (screen-absolute), so it
-      // lives outside any Scrollable an ensureVisible() could act on — a
-      // taller viewport is the actual fix. _useMobileViewport's
-      // Size(400, 1600) satisfies both needs at once.
-      _useMobileViewport(tester);
+      // Desktop table, tall enough that the product options overlay is not
+      // clipped at the bottom edge.
+      tester.view.physicalSize = const Size(1280, 1600);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
 
       await pumpApp(tester, const PriceMasterEntryScreen(), overrides: overrides(), session: testSession());
       await tester.pumpAndSettle();
@@ -395,18 +364,19 @@ void main() {
       await tester.tap(find.text('Add Line'));
       await tester.pumpAndSettle();
 
-      // Before any product is picked, the fresh line's own title falls
-      // back to 'New Line' (`'${idx+1}. ${row.productDisplay.isEmpty ?
-      // 'New Line' : row.productDisplay}'`).
-      expect(find.text('1. New Line'), findsOneWidget);
-
-      final productField = fieldInCard('Product', () => find.byType(TextFormField));
+      // Desktop line fields hide their labels; the line's product field is
+      // the last autocomplete on screen.
+      final productField = find.descendant(
+        of: find.byType(SakalAutocomplete<Map<String, dynamic>>).last,
+        matching: find.byType(TextFormField),
+      );
       await tester.enterText(productField, 'Widget');
       await tester.pumpAndSettle();
 
-      expect(find.text('[WID-A] Widget A'), findsOneWidget);
+      expect(find.text('[WID-A] Widget A'), findsWidgets);
 
-      await tester.tap(find.text('[WID-A] Widget A'));
+      // Enter selects the highlighted option.
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
       // The Product field carries `key: ValueKey('${row.hashCode}-${row.productDisplay}')`
       // — selecting a product changes productDisplay, forcing a remount;
       // pumpAndSettle also lets the two chained async calls
@@ -419,7 +389,7 @@ void main() {
       // _refreshLineCost resolves Cost Price — currency defaults to base
       // (USD) on a new batch, so the three-way rule's first branch
       // applies directly: resolvedCost = cost_price (45.0).
-      expect(find.text('1. [WID-A] Widget A'), findsOneWidget);
+      expect(find.text('[WID-A] Widget A'), findsOneWidget);
       expect(find.text('Piece'), findsOneWidget); // UOM dropdown, auto-selected
       expect(find.text('45.00'), findsOneWidget); // Cost Price, read-only, toStringAsFixed(2)
     });

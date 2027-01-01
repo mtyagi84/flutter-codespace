@@ -3,6 +3,7 @@ import '../../domain/repositories/price_master_repository.dart';
 import '../datasources/price_master_remote_ds.dart';
 import '../datasources/price_master_local_ds.dart';
 import '../models/price_master_header.dart';
+import '../../../../core/utils/product_lookup.dart';
 
 class PriceMasterRepositoryImpl implements PriceMasterRepository {
   final PriceMasterRemoteDs _remote;
@@ -69,7 +70,8 @@ class PriceMasterRepositoryImpl implements PriceMasterRepository {
     required String clientId,
     required String companyId,
     String? search,
-  }) => _remote.getProductsForPicker(clientId: clientId, companyId: companyId, search: search);
+    ProductLookup? lookup,
+  }) => _remote.getProductsForPicker(clientId: clientId, companyId: companyId, search: search, lookup: lookup);
 
   @override
   Future<List<Map<String, dynamic>>> getProductUoms(String productId) => _remote.getProductUoms(productId);

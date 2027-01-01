@@ -12,12 +12,17 @@ import '../../../../core/theme/theme_presets.dart';
 import '../../../../core/utils/app_logger.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
+import '../../../../core/widgets/mobile_document_list.dart';
+import '../../../../core/widgets/mobile_document_picker.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
 import '../../../../core/widgets/offline_banner.dart';
 import '../../../../core/widgets/pending_sync_badge.dart';
 import '../../../../core/widgets/sakal_adaptive_list.dart';
 import '../../../../core/widgets/sakal_field_card.dart';
 import '../../data/models/price_master_header.dart';
 import '../providers/price_master_providers.dart';
+
+part 'price_master_list_phone.dart';
 
 class PriceMasterListScreen extends ConsumerStatefulWidget {
   const PriceMasterListScreen({super.key});
@@ -32,8 +37,10 @@ class _PriceMasterListScreenState extends ConsumerState<PriceMasterListScreen>
 
   @override
   ScreenHeaderInfo buildScreenHeader() => ScreenHeaderInfo(
-        title: 'Sales Price Master',
-        actions: canAdd
+        title: Responsive.isMobile(context) ? 'Price master' : 'Sales Price Master',
+        subtitle: Responsive.isMobile(context) ? ref.read(sessionProvider)?.companyName : null,
+        mobileBackgroundColor: pine,
+        actions: canAdd && !Responsive.isMobile(context)
             ? [
                 Padding(
                   padding: const EdgeInsets.only(right: 8),
@@ -75,7 +82,15 @@ class _PriceMasterListScreenState extends ConsumerState<PriceMasterListScreen>
     super.dispose();
   }
 
+  int _loadVersion = 0;
+
+  @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
+  }
+
   Future<void> _load() async {
+    final version = ++_loadVersion;
     final session = ref.read(sessionProvider)!;
     setState(() { _loading = true; _error = null; });
     try {
@@ -87,7 +102,7 @@ class _PriceMasterListScreenState extends ConsumerState<PriceMasterListScreen>
         ref.read(syncEngineProvider).pendingDocumentIds('PRICE_MASTER'),
         ref.read(accessibleLocationsProvider.future),
       ]);
-      if (mounted) {
+      if (mounted && version == _loadVersion) {
         setState(() {
           _rows       = results[0] as List<PriceMasterHeader>;
           _pendingIds = results[1] as Set<String>;
@@ -97,7 +112,7 @@ class _PriceMasterListScreenState extends ConsumerState<PriceMasterListScreen>
       }
     } catch (e, st) {
       AppLogger.error('PriceMasterListLoad', e, st);
-      if (mounted) setState(() { _loading = false; _error = ErrorPresenter.format(e, action: 'load price batches'); });
+      if (mounted && version == _loadVersion) setState(() { _loading = false; _error = ErrorPresenter.format(e, action: 'load price batches'); });
     }
   }
 
@@ -163,6 +178,8 @@ class _PriceMasterListScreenState extends ConsumerState<PriceMasterListScreen>
     final isOffline = session?.offlineMode ?? false;
     final rows = _filtered;
     final isMobile = Responsive.isMobile(context);
+    // AppShell already owns the mobile offline banner.
+    if (isMobile) return _PriceList(page: this, rows: rows);
 
     final typeField = SakalFieldCard(
       label: 'Type', editable: true,

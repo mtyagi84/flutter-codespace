@@ -1,3 +1,4 @@
+import '../../../../core/utils/product_lookup.dart';
 import '../../data/models/price_master_header.dart';
 
 abstract class PriceMasterRepository {
@@ -30,6 +31,7 @@ abstract class PriceMasterRepository {
     required String clientId,
     required String companyId,
     String? search,
+    ProductLookup? lookup,
   });
 
   Future<List<Map<String, dynamic>>> getProductUoms(String productId);

@@ -13,23 +13,29 @@ import '../../../../core/sync/sync_engine.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/theme_presets.dart';
 import '../../../../core/utils/app_logger.dart';
+import '../../../../core/utils/app_number_format.dart';
 import '../../../../core/utils/barcode_scan_field_controller.dart';
 import '../../../../core/utils/product_barcode_search.dart';
 import '../../../../core/utils/deferred_row_disposal.dart';
-import '../../../../core/utils/local_id.dart';
+import '../../../../core/utils/product_lookup.dart';
+import '../../../../core/utils/quantity_text.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/widgets/sakal_header_action_button.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
+import '../../../../core/widgets/mobile_document_picker.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
+import '../../../../core/widgets/mobile_product_picker.dart';
 import '../../../../core/widgets/offline_banner.dart';
 import '../../../../core/widgets/pending_sync_badge.dart';
 import '../../../../core/widgets/sakal_autocomplete.dart';
 import '../../../../core/widgets/sakal_field_card.dart';
 import '../../../../core/widgets/sakal_field_row.dart';
-import '../../../../core/widgets/sakal_line_item_card.dart';
 import '../../../../core/widgets/sakal_table_header_bar.dart';
 import '../../../../core/widgets/sakal_scrollable_table.dart';
 import '../../domain/repositories/price_master_repository.dart';
 import '../providers/price_master_providers.dart';
+
+part 'price_master_phone.dart';
 
 class _PriceLineRow implements DisposableRow {
   String? productId;
@@ -49,6 +55,8 @@ class _PriceLineRow implements DisposableRow {
   bool    costLoading = false;
   double  costPrice = 0;
   bool    syncing = false; // guards the Margin% <-> Selling Price recompute loop
+  // Only the newest cost lookup for this line is applied.
+  int     costVersion = 0;
   final TextEditingController marginPercentCtrl = TextEditingController();
   final TextEditingController sellingPriceCtrl  = TextEditingController(text: '0');
   final FocusNode marginFocusNode = FocusNode();
@@ -59,7 +67,7 @@ class _PriceLineRow implements DisposableRow {
   bool    isTaxInclusive = false;
   final TextEditingController remarksCtrl = TextEditingController();
 
-  double get sellingPrice => double.tryParse(sellingPriceCtrl.text) ?? 0;
+  double get sellingPrice => QuantityText.value(sellingPriceCtrl.text);
   bool get isBelowCost => costPrice > 0 && sellingPrice < costPrice;
 
   @override
@@ -92,6 +100,16 @@ class _PriceMasterEntryScreenState extends ConsumerState<PriceMasterEntryScreen>
     final canSave     = _status == 'DRAFT' && (_isNew ? canAdd : canEdit);
     final showApprove = !isOffline && _status == 'DRAFT' && canApprove && !_isNew;
     final desktop     = !Responsive.isMobile(context);
+    if (!desktop) {
+      return ScreenHeaderInfo(
+        title: _entryNo ?? 'New price batch',
+        subtitle: _status == 'DRAFT' ? 'Price master · Draft' : 'Price master',
+        badgeText: _status == 'APPROVED' ? 'Approved' : null,
+        badgeColor: _status == 'APPROVED' ? AppColors.positive : null,
+        mobileBackgroundColor: pine,
+        actions: const [],
+      );
+    }
     return ScreenHeaderInfo(
       title: _entryNo != null ? 'Sales Price Master · $_entryNo' : 'New Price Master Batch',
       subtitle: _status != 'APPROVED' ? (_entryNo != null ? 'Draft' : 'Unsaved draft') : null,
@@ -102,16 +120,21 @@ class _PriceMasterEntryScreenState extends ConsumerState<PriceMasterEntryScreen>
         if (desktop && canSave)
           SakalHeaderActionButton(
             label: 'Save Draft', icon: Icons.save_outlined, kind: SakalActionKind.save,
-            loading: _saving, onPressed: _saving ? null : _saveDraft,
+            loading: _saving, onPressed: _busy ? null : _saveDraft,
           ),
         if (desktop && showApprove)
           SakalHeaderActionButton(
             label: 'Approve', icon: Icons.check_circle_outline, kind: SakalActionKind.approve,
-            loading: _approving, onPressed: _approving ? null : _approve,
+            loading: _approving, onPressed: _busy ? null : _approve,
           ),
         if (_entryNo != null) _buildPrintButton(),
       ],
     );
+  }
+
+  @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
   }
 
   PriceMasterRepository get _ds => ref.read(priceMasterRepositoryProvider);
@@ -159,6 +182,14 @@ class _PriceMasterEntryScreenState extends ConsumerState<PriceMasterEntryScreen>
   bool    _printing = false;
 
   bool get _isNew => _entryNo == null;
+
+  // Phone state. _dirty: something changed since the last load or save.
+  bool _dirty = false;
+  bool _alertOpen = false;
+  bool _picking = false;
+  void _updatePhone(VoidCallback update) => setState(update);
+  bool get _busy => _saving || _approving || _picking;
+  bool get _editable => _status == 'DRAFT' && (_isNew ? canAdd : canEdit);
 
   @override
   void initState() {
@@ -229,7 +260,12 @@ class _PriceMasterEntryScreenState extends ConsumerState<PriceMasterEntryScreen>
       clientId: session.clientId, companyId: session.companyId,
       entryNo: entryNo, entryDate: entryDate,
     );
-    if (header == null || !mounted) { setState(() => _loading = false); return; }
+    if (!mounted) return;
+    if (header == null) {
+      // It used to open as a blank new batch with no word of what happened.
+      setState(() { _loading = false; _error = 'This price batch could not be found. It may have been removed.'; });
+      return;
+    }
 
     final customer = header['customer'] as Map<String, dynamic>?;
     final currency = header['currency'] as Map<String, dynamic>?;
@@ -277,7 +313,7 @@ class _PriceMasterEntryScreenState extends ConsumerState<PriceMasterEntryScreen>
       if (row.productId != null) unawaited(_loadUomOptions(row, row.productId!, resetSelection: false));
     }
 
-    if (mounted) setState(() => _loading = false);
+    if (mounted) setState(() { _loading = false; _dirty = false; });
   }
 
   void _addLine() {
@@ -285,14 +321,15 @@ class _PriceMasterEntryScreenState extends ConsumerState<PriceMasterEntryScreen>
       _showSnack('Select a Location first.', color: AppColors.negative);
       return;
     }
-    setState(() => _lines.add(_PriceLineRow()));
+    setState(() { _lines.add(_PriceLineRow()); _dirty = true; });
   }
 
   // Deferred disposal — row.marginFocusNode may still be focused/attached
   // to a widget in the current frame; disposing it synchronously here was
   // a real crash risk (see DeferredRowDisposal).
   void _removeLine(_PriceLineRow row) {
-    setState(() => _lines.remove(row));
+    if (_busy || !_editable) return;
+    setState(() { _lines.remove(row); _dirty = true; });
     deferRowDisposal(row);
   }
 
@@ -331,6 +368,7 @@ class _PriceMasterEntryScreenState extends ConsumerState<PriceMasterEntryScreen>
 
   Future<void> _onProductSelected(_PriceLineRow row, Map<String, dynamic> product) async {
     setState(() {
+      _dirty = true;
       row.productId = product['id'] as String;
       row.productDisplay = '[${product['product_code']}] ${product['product_name']}';
       row.costCurrencyId = product['cost_currency_id'] as String?;
@@ -349,6 +387,7 @@ class _PriceMasterEntryScreenState extends ConsumerState<PriceMasterEntryScreen>
       return;
     }
     setState(() {
+      _dirty = true;
       row.uomId = uomId;
       row.uomLabel = (uomOption['uom'] as Map<String, dynamic>?)?['description'] as String?;
       row.uomConversionFactor = (uomOption['conversion_factor'] as num? ?? 1).toDouble();
@@ -440,6 +479,7 @@ class _PriceMasterEntryScreenState extends ConsumerState<PriceMasterEntryScreen>
   /// already-confirmed rate, same rule GRN's migration 057 fix established).
   Future<void> _refreshLineCost(_PriceLineRow row) async {
     if (row.productId == null || _locationId == null) return;
+    final version = ++row.costVersion;
     setState(() => row.costLoading = true);
     final session = ref.read(sessionProvider)!;
     try {
@@ -456,10 +496,11 @@ class _PriceMasterEntryScreenState extends ConsumerState<PriceMasterEntryScreen>
           _priceCurrencyId == row.costCurrencyId && costSpecific != null) {
         resolvedCost = costSpecific;
       } else {
-        final rate = double.tryParse(_rateToBaseCtrl.text) ?? 1;
+        final rate = QuantityText.parse(_rateToBaseCtrl.text) ?? 1;
         resolvedCost = rate > 0 ? costBase / rate : costBase;
       }
-      if (!mounted) return;
+      // A currency or rate change started a newer lookup; this one is stale.
+      if (!mounted || version != row.costVersion || !_lines.contains(row)) return;
       setState(() {
         row.costPrice = resolvedCost;
         row.costLoading = false;
@@ -467,7 +508,7 @@ class _PriceMasterEntryScreenState extends ConsumerState<PriceMasterEntryScreen>
       _onSellingPriceChanged(row); // recompute margin against the new cost
     } catch (e, st) {
       AppLogger.error('PriceMasterRefreshCost', e, st);
-      if (mounted) {
+      if (mounted && version == row.costVersion) {
         setState(() => row.costLoading = false);
         _showSnack(ErrorPresenter.format(e, action: 'load cost for "${row.productDisplay}"'), color: AppColors.negative);
       }
@@ -485,7 +526,7 @@ class _PriceMasterEntryScreenState extends ConsumerState<PriceMasterEntryScreen>
       if (row.marginPercentCtrl.text != marginStr) row.marginPercentCtrl.text = marginStr;
     }
     row.syncing = false;
-    setState(() {}); // refresh below-cost-reason visibility
+    setState(() => _dirty = true); // refresh below-cost-reason visibility
   }
 
   void _onMarginChanged(_PriceLineRow row) {
@@ -559,7 +600,30 @@ class _PriceMasterEntryScreenState extends ConsumerState<PriceMasterEntryScreen>
 
   // ── Save / Approve ───────────────────────────────────────────────────────
 
+  /// The first price that is not a usable number, or null.
+  String? _numberProblem(List<_PriceLineRow> lines) {
+    final bad = QuantityText.problem([
+      ('Rate to base', 'this batch', _rateToBaseCtrl.text),
+      ('Rate to local', 'this batch', _rateToLocalCtrl.text),
+      for (final l in lines) ('Selling price', l.productDisplay, l.sellingPriceCtrl.text),
+    ]);
+    if (bad != null) return bad;
+    if ((QuantityText.parse(_rateToBaseCtrl.text) ?? 0) <= 0 || (QuantityText.parse(_rateToLocalCtrl.text) ?? 0) <= 0) {
+      return 'Exchange rates must be more than zero.';
+    }
+    for (final l in lines) {
+      // Margin may be negative (a price below cost), so only its form is checked.
+      final m = l.marginPercentCtrl.text.trim();
+      if (m.isNotEmpty && double.tryParse(m) == null) {
+        return 'Margin % for ${l.productDisplay} is "$m", which is not a number.';
+      }
+      if (l.sellingPrice <= 0) return 'Enter a selling price for ${l.productDisplay}.';
+    }
+    return null;
+  }
+
   Future<bool> _saveDraft() async {
+    if (_busy || !_editable) return false;
     if (_locationId == null) {
       _showSnack('Select a Location.', color: AppColors.negative);
       return false;
@@ -587,6 +651,11 @@ class _PriceMasterEntryScreenState extends ConsumerState<PriceMasterEntryScreen>
       _showSnack(dupBarcodeError, color: AppColors.negative);
       return false;
     }
+    final numberError = _numberProblem(validLines);
+    if (numberError != null) {
+      _showSnack(numberError, color: AppColors.negative);
+      return false;
+    }
     final belowCostError = _belowCostReasonMissingError(validLines);
     if (belowCostError != null) {
       _showSnack(belowCostError, color: AppColors.negative);
@@ -606,8 +675,8 @@ class _PriceMasterEntryScreenState extends ConsumerState<PriceMasterEntryScreen>
         'customer_id':       _priceType == 'CUSTOMER' ? _customerId : null,
         'effective_date':    _fmtDate(_effectiveDate),
         'price_currency_id': _priceCurrencyId,
-        'rate_to_base':      double.tryParse(_rateToBaseCtrl.text) ?? 1,
-        'rate_to_local':     double.tryParse(_rateToLocalCtrl.text) ?? 1,
+        'rate_to_base':      QuantityText.parse(_rateToBaseCtrl.text) ?? 1,
+        'rate_to_local':     QuantityText.parse(_rateToLocalCtrl.text) ?? 1,
         'remarks':           _remarksCtrl.text.trim(),
       };
       final lines = validLines.asMap().entries.map((e) => {
@@ -625,16 +694,18 @@ class _PriceMasterEntryScreenState extends ConsumerState<PriceMasterEntryScreen>
       }).toList();
 
       if (session.offlineMode) {
-        final localId = generateLocalId();
-        await ref.read(syncEngineProvider).enqueue(
+        // queueDraft re-uses the pending entry when a LOCAL draft is saved
+        // again; enqueue() queued another copy on every offline save.
+        final repository = _ds;
+        final localId = await ref.read(syncEngineProvider).queueDraft(
           documentType: 'PRICE_MASTER',
-          documentId:   localId,
+          numberField:  'entry_no',
           endpoint:     '/rpc/fn_save_price_master_batch',
           payload:      {'p_header': header, 'p_lines': lines, 'p_user_id': session.userId},
+          cache: (id) => repository.cacheBatchLocally(effectiveEntryNo: id, header: header, lines: lines),
         );
-        await _ds.cacheBatchLocally(effectiveEntryNo: localId, header: header, lines: lines);
         if (mounted) {
-          setState(() { _entryNo = localId; _saving = false; });
+          setState(() { _entryNo = localId; _saving = false; _dirty = false; });
           _showSnack('Saved offline — will sync when online.', color: AppColors.secondary);
           return true;
         }
@@ -642,42 +713,51 @@ class _PriceMasterEntryScreenState extends ConsumerState<PriceMasterEntryScreen>
         final entryNo = await _ds.save(header: header, lines: lines, userId: session.userId);
         unawaited(_ds.cacheBatchLocally(effectiveEntryNo: entryNo, header: header, lines: lines));
         if (mounted) {
-          setState(() { _entryNo = entryNo; _saving = false; });
+          setState(() { _entryNo = entryNo; _saving = false; _dirty = false; });
           _showSnack('Price Master batch $entryNo saved.', color: AppColors.positive);
         }
       }
       return true;
     } catch (e, st) {
       AppLogger.error('PriceMasterSave', e, st);
-      setState(() { _saving = false; _actionError = ErrorPresenter.format(e, action: 'save this batch'); });
+      if (mounted) setState(() { _saving = false; _actionError = ErrorPresenter.format(e, action: 'save this batch'); });
       return false;
     }
   }
 
   Future<void> _approve() async {
-    if (_entryNo == null) {
-      final saved = await _saveDraft();
-      if (!saved) return;
-    }
-    if (!mounted) return;
+    if (_busy || _entryNo == null || !canApprove || _status != 'DRAFT') return;
+    if (ref.read(sessionProvider)?.offlineMode ?? false) return;
 
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (_) => AlertDialog(
-        title: const Text('Approve Price Master Batch'),
-        content: const Text('Once approved, these prices become eligible for use once their Effective Date '
-            'arrives, and this batch can no longer be edited. Continue?'),
-        actions: [
-          TextButton(onPressed: () => Navigator.of(context, rootNavigator: true).pop(false), child: const Text('Cancel')),
-          FilledButton(
-            onPressed: () => Navigator.of(context, rootNavigator: true).pop(true),
-            style: FilledButton.styleFrom(backgroundColor: AppColors.secondary),
-            child: const Text('Approve'),
-          ),
-        ],
-      ),
-    );
-    if (confirmed != true) return;
+    // Plain if/else: the dialog's context is never used after an await.
+    final bool? confirmed;
+    if (Responsive.isMobile(context)) {
+      confirmed = await _confirmApproval();
+    } else {
+      confirmed = await showDialog<bool>(
+        context: context,
+        builder: (_) => AlertDialog(
+          title: const Text('Approve Price Master Batch'),
+          content: const Text('Once approved, these prices become eligible for use once their Effective Date '
+              'arrives, and this batch can no longer be edited. Continue?'),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(context, rootNavigator: true).pop(false), child: const Text('Cancel')),
+            FilledButton(
+              onPressed: () => Navigator.of(context, rootNavigator: true).pop(true),
+              style: FilledButton.styleFrom(backgroundColor: AppColors.secondary),
+              child: const Text('Approve'),
+            ),
+          ],
+        ),
+      );
+    }
+    if (confirmed != true || !mounted || _busy) return;
+
+    // Approval posts the SAVED batch, so what is on screen is saved first —
+    // approving used to send the older server copy when prices were edited.
+    // A user who may approve but not edit approves the saved batch.
+    if (_editable && !await _saveDraft()) return;
+    if (!mounted) return;
 
     final session = ref.read(sessionProvider)!;
     setState(() { _approving = true; _actionError = null; });
@@ -687,15 +767,15 @@ class _PriceMasterEntryScreenState extends ConsumerState<PriceMasterEntryScreen>
         entryNo: _entryNo!, entryDate: _fmtDate(_entryDate), approvedBy: session.userId,
       );
       if (mounted) {
-        setState(() => _status = 'APPROVED');
+        setState(() { _status = 'APPROVED'; _approving = false; });
         _showSnack('Price Master batch $_entryNo approved.', color: AppColors.positive);
         await _loadExisting(_entryNo!, _fmtDate(_entryDate));
       }
     } catch (e, st) {
       AppLogger.error('PriceMasterApprove', e, st);
-      setState(() { _actionError = ErrorPresenter.format(e, action: 'approve this batch'); });
+      if (mounted) setState(() { _actionError = ErrorPresenter.format(e, action: 'approve this batch'); });
     } finally {
-      if (mounted) setState(() => _approving = false);
+      if (mounted && _approving) setState(() => _approving = false);
     }
   }
 
@@ -771,8 +851,8 @@ class _PriceMasterEntryScreenState extends ConsumerState<PriceMasterEntryScreen>
       icon: _printing
           ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
           : const Icon(Icons.print_outlined),
-      color: AppColors.primary,
-      onPressed: _printing ? null : _printBatch,
+      color: Responsive.isMobile(context) ? green : AppColors.primary,
+      onPressed: _printing || _busy ? null : _printBatch,
     ),
   );
 
@@ -786,7 +866,21 @@ class _PriceMasterEntryScreenState extends ConsumerState<PriceMasterEntryScreen>
 
   void _showSnack(String msg, {Color? color}) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg), backgroundColor: color));
+    final phone = Responsive.isMobile(context);
+    if (phone && color != AppColors.positive && color != AppColors.secondary) {
+      unawaited(_problem(msg));
+      return;
+    }
+    final messenger = ScaffoldMessenger.of(context);
+    if (phone) messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(SnackBar(
+      content: Text(msg),
+      backgroundColor: phone ? pine : color,
+      behavior: phone ? SnackBarBehavior.floating : null,
+      margin: phone ? const EdgeInsets.fromLTRB(
+        DocumentUi.edge, DocumentUi.sm, DocumentUi.edge, DocumentUi.reviewHeight,
+      ) : null,
+    ));
   }
 
   // Effective Date deliberately has no firstDate/lastDate bound — scheduling
@@ -818,17 +912,17 @@ class _PriceMasterEntryScreenState extends ConsumerState<PriceMasterEntryScreen>
 
     final canSave     = _status == 'DRAFT' && (_isNew ? canAdd : canEdit);
     final showApprove = !isOffline && _status == 'DRAFT' && canApprove && !_isNew;
-    final locked      = _status != 'DRAFT';
+    final locked      = _status != 'DRAFT' || !canSave;
+
+    // AppShell already owns the mobile offline banner.
+    if (isMobile) {
+      return _PricePhone(page: this, edit: !locked, save: canSave, approve: showApprove, scan: showBarcode);
+    }
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (isOffline) const OfflineBanner(),
-        if (isMobile && (canSave || showApprove))
-          Padding(
-            padding: const EdgeInsets.fromLTRB(24, 16, 24, 8),
-            child: _buildActionButtons(canSave: canSave, showApprove: showApprove),
-          ),
         Expanded(
           child: _loading
               ? const Center(child: CircularProgressIndicator())
@@ -846,22 +940,6 @@ class _PriceMasterEntryScreenState extends ConsumerState<PriceMasterEntryScreen>
       ],
     );
   }
-
-  Widget _buildActionButtons({required bool canSave, required bool showApprove}) => Wrap(spacing: 12, runSpacing: 8, children: [
-    if (canSave) FilledButton(
-      onPressed: _saving ? null : _saveDraft,
-      child: _saving
-          ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-          : const Text('Save Draft'),
-    ),
-    if (showApprove) FilledButton(
-      onPressed: _approving ? null : _approve,
-      style: FilledButton.styleFrom(backgroundColor: AppColors.secondary),
-      child: _approving
-          ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-          : const Text('Approve'),
-    ),
-  ]);
 
   Widget _errorBanner(String msg, {VoidCallback? onRetry}) => Container(
     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
@@ -1077,7 +1155,6 @@ class _PriceMasterEntryScreenState extends ConsumerState<PriceMasterEntryScreen>
     // columns onto multiple lines and stay a valid table, so horizontal
     // scroll is the fix here (see CLAUDE.md's "Line-items grid" pattern).
     final lineWidgets = _lines.asMap().entries.map((entry) {
-              final idx = entry.key;
               final row = entry.value;
 
               final productField = SakalFieldCard(
@@ -1177,38 +1254,6 @@ class _PriceMasterEntryScreenState extends ConsumerState<PriceMasterEntryScreen>
                     ])
                   : null;
 
-              if (isMobile) {
-                // 2-column grid for secondary fields instead of a loose Wrap.
-                final secondaryFields = <Widget>[
-                  uomField,
-                  costPriceField,
-                  marginField,
-                  sellingPriceField,
-                  if (row.isBelowCost) belowCostReasonField,
-                ];
-                final pairedRows = <Widget>[];
-                for (var i = 0; i < secondaryFields.length; i += 2) {
-                  pairedRows.add(SakalFieldRow(
-                    isMobile: true,
-                    children: secondaryFields.sublist(i, (i + 2).clamp(0, secondaryFields.length)),
-                  ));
-                  if (i + 2 < secondaryFields.length) pairedRows.add(const SizedBox(height: 8));
-                }
-                return SakalLineItemCard(
-                  title: '${idx + 1}. ${row.productDisplay.isEmpty ? 'New Line' : row.productDisplay}',
-                  onDelete: locked ? null : () => _removeLine(row),
-                  fields: const [],
-                  body: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    productField,
-                    const SizedBox(height: 8),
-                    ...pairedRows,
-                    const SizedBox(height: 8),
-                    taxInclusiveField,
-                  ]),
-                  footer: scannedTag,
-                );
-              }
-
               // Desktop — a continuous row under _buildLinesHeader's dark
               // bar, same left-to-right column order/widths as that header.
               return Container(
@@ -1254,8 +1299,6 @@ class _PriceMasterEntryScreenState extends ConsumerState<PriceMasterEntryScreen>
           if (_lines.isEmpty)
             const Padding(padding: EdgeInsets.symmetric(vertical: 8), child: Text('No lines yet — add a product or scan a barcode.',
                 style: TextStyle(fontSize: 12, color: AppColors.textSecondary)))
-          else if (isMobile)
-            ...lineWidgets
           else
             SakalScrollableTable(
               header: _buildLinesHeader(showBelowCostReason),
