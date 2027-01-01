@@ -315,6 +315,7 @@ final appRouter = GoRouter(
             path == RouteNames.cashTransferReceiptList || path == RouteNames.cashTransferReceiptEntry ||
             path == RouteNames.bankAccounts || path == RouteNames.bankStatementFormats ||
             path == RouteNames.bankStatements || path == RouteNames.bankStatementEntry ||
+            path == RouteNames.bankReconciliation ||
             path == RouteNames.salesQuotations || path == RouteNames.salesQuotationEntry ||
             path == RouteNames.creditSalesInvoices || path == RouteNames.creditSalesInvoiceEntry ||
             path == RouteNames.salesReturns || path == RouteNames.salesReturnEntry ||

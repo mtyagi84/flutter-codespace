@@ -392,9 +392,11 @@ Future<bool> showFinanceEditor(BuildContext context, String title, Widget Functi
 
 /// Problem text plus Cancel and Save for a form opened by [showFinanceEditor].
 class FinanceEditorActions extends StatelessWidget {
-  const FinanceEditorActions({super.key, required this.busy, required this.problem, required this.save});
+  const FinanceEditorActions(
+      {super.key, required this.busy, required this.problem, required this.save, this.label = 'Save'});
   final bool busy;
   final String? problem;
+  final String label;
   final VoidCallback save;
   @override
   Widget build(BuildContext context) => Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -410,7 +412,7 @@ class FinanceEditorActions extends StatelessWidget {
               onPressed: busy ? null : save,
               child: busy
                   ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
-                  : const Text('Save')),
+                  : Text(label)),
         ]),
       ]);
 }

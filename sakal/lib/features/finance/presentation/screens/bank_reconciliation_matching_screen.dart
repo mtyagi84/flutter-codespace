@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/errors/error_presenter.dart';
@@ -9,6 +10,12 @@ import '../../../../core/theme/app_colors.dart';
 import '../../../../core/utils/app_logger.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
+import '../../../../core/utils/app_number_format.dart';
+import '../../../../core/widgets/mobile_document_picker.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
+import '../widgets/finance_touch.dart';
+
+part 'bank_reconciliation_touch.dart';
 
 class _BookLine {
   final String financeLineId;
@@ -67,7 +74,48 @@ class _BankReconciliationMatchingScreenState extends ConsumerState<BankReconcili
   @override String get screenName => RouteNames.bankStatements;
 
   @override
-  ScreenHeaderInfo buildScreenHeader() => const ScreenHeaderInfo(title: 'Bank Reconciliation');
+  ScreenHeaderInfo buildScreenHeader() =>
+      const ScreenHeaderInfo(title: 'Bank Reconciliation', mobileBackgroundColor: pine);
+
+  @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
+  }
+
+  // Matching changes reconciliation records, so it needs add or edit rights.
+  bool get _mayMatch => canAdd || canEdit;
+  bool _showBank = false;
+  String? _loadedBankId;
+  int _loadVersion = 0;
+  String? _notice;
+  Timer? _noticeTimer;
+
+  @override
+  void dispose() {
+    _noticeTimer?.cancel();
+    super.dispose();
+  }
+
+  void _edit(VoidCallback update) => setState(update);
+
+  void _selectBank(String? id) {
+    _loadVersion++;
+    setState(() {
+      _bankAccountId = id;
+      _loadedBankId = null;
+      _bookLines = [];
+      _statementLines = [];
+      _summary = null;
+      _error = null;
+      _loadingLines = false;
+    });
+  }
+
+  Future<void> _reviewMatch(_TouchReconciliation view) async {
+    if (_matching || _loadingLines) return;
+    final ok = await drawer<bool>(context, 'Review match', (_) => _MatchReview(view));
+    if (ok == true && mounted && _mayMatch && _canMatch) await _match();
+  }
 
   List<Map<String, dynamic>> _bankAccounts = [];
   String? _bankAccountId;
@@ -126,6 +174,8 @@ class _BankReconciliationMatchingScreenState extends ConsumerState<BankReconcili
       return;
     }
     final session = ref.read(sessionProvider)!;
+    final version = ++_loadVersion;
+    final bankId = _bankAccountId;
     setState(() { _loadingLines = true; _error = null; });
     try {
       final results = await Future.wait([
@@ -146,8 +196,9 @@ class _BankReconciliationMatchingScreenState extends ConsumerState<BankReconcili
           'p_bank_account_id': _bankAccountId, 'p_as_of_date': _fmtDate(_dateTo),
         }),
       ]);
-      if (mounted) {
+      if (mounted && version == _loadVersion) {
         setState(() {
+          _loadedBankId = bankId;
           _bookLines = (results[0].data as List).map((j) => _BookLine.fromJson(j as Map<String, dynamic>)).toList();
           _statementLines = (results[1].data as List).map((j) => _StatementLine.fromJson(j as Map<String, dynamic>)).toList();
           final summaryList = results[2].data as List;
@@ -157,12 +208,24 @@ class _BankReconciliationMatchingScreenState extends ConsumerState<BankReconcili
       }
     } catch (e, st) {
       AppLogger.error('BankReconciliationLoad', e, st);
-      if (mounted) setState(() { _loadingLines = false; _error = ErrorPresenter.format(e, action: 'load reconciliation data'); });
+      if (mounted && version == _loadVersion) setState(() { _loadingLines = false; _error = ErrorPresenter.format(e, action: 'load reconciliation data'); });
     }
   }
 
   void _showSnack(String msg, {required Color color}) {
     if (!mounted) return;
+    if (Responsive.isMobile(context)) {
+      if (color == AppColors.negative) {
+        showDialog<void>(context: context, builder: (_) => DocumentProblemDialog(title: 'Check reconciliation', message: msg));
+        return;
+      }
+      _noticeTimer?.cancel();
+      setState(() => _notice = msg);
+      _noticeTimer = Timer(const Duration(seconds: 4), () {
+        if (mounted) setState(() => _notice = null);
+      });
+      return;
+    }
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg), backgroundColor: color));
   }
 
@@ -215,73 +278,50 @@ class _BankReconciliationMatchingScreenState extends ConsumerState<BankReconcili
   }
 
   Future<void> _quickEntry(_StatementLine line) async {
+    if (!canAdd) return;
     final session = ref.read(sessionProvider)!;
-    // Load posting-allowed accounts once per dialog open — a small master
-    // list, fine to fetch fresh each time given this is an occasional action.
-    final accountsRes = await DioClient.instance.get('/rim_accounts', queryParameters: {
-      'client_id': 'eq.${session.clientId}', 'company_id': 'eq.${session.companyId}',
-      'posting_allowed': 'eq.true', 'is_deleted': 'eq.false',
-      'select': 'id,account_code,account_name', 'order': 'account_name.asc',
-    });
-    final accounts = List<Map<String, dynamic>>.from(accountsRes.data as List);
-    if (!mounted) return;
-
-    String? counterpartAccountId;
-    final amountCtrl = TextEditingController(text: line.amount.toStringAsFixed(2));
-    final narrationCtrl = TextEditingController(text: line.remarks);
-
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => StatefulBuilder(
-        builder: (dialogContext, setDialogState) => AlertDialog(
-          title: const Text('Book This Statement Line'),
-          content: SizedBox(
-            width: 420,
-            child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(
-                'Posts a simple Journal Voucher in ${_baseCurrency.isEmpty ? 'base currency' : _baseCurrency} — '
-                'use the full Journal/Payment/Receipt Voucher screen for anything needing a different currency.',
-                style: const TextStyle(fontSize: 11, color: AppColors.textSecondary),
-              ),
-              const SizedBox(height: 10),
-              DropdownButtonFormField<String>(
-                initialValue: counterpartAccountId,
-                isExpanded: true, isDense: true, itemHeight: null,
-                decoration: const InputDecoration(labelText: 'Counterpart Account *'),
-                items: accounts.map((a) => DropdownMenuItem(value: a['id'] as String, child: Text('[${a['account_code']}] ${a['account_name']}', overflow: TextOverflow.ellipsis))).toList(),
-                onChanged: (v) => setDialogState(() => counterpartAccountId = v),
-              ),
-              const SizedBox(height: 10),
-              TextField(controller: amountCtrl, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Amount *')),
-              const SizedBox(height: 10),
-              TextField(controller: narrationCtrl, decoration: const InputDecoration(labelText: 'Narration')),
-            ]),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.of(dialogContext, rootNavigator: true).pop(false), child: const Text('Cancel')),
-            FilledButton(onPressed: () => Navigator.of(dialogContext, rootNavigator: true).pop(true), child: const Text('Post')),
-          ],
-        ),
-      ),
-    );
-
-    if (confirmed != true || counterpartAccountId == null) return;
-    final amount = double.tryParse(amountCtrl.text.trim()) ?? 0;
-    if (amount <= 0) {
-      _showSnack('Enter a valid amount.', color: AppColors.negative);
+    List<Map<String, dynamic>> accounts;
+    try {
+      final accountsRes = await DioClient.instance.get('/rim_accounts', queryParameters: {
+        'client_id': 'eq.${session.clientId}', 'company_id': 'eq.${session.companyId}',
+        'posting_allowed': 'eq.true', 'is_deleted': 'eq.false',
+        'select': 'id,account_code,account_name', 'order': 'account_name.asc',
+      });
+      accounts = List<Map<String, dynamic>>.from(accountsRes.data as List);
+    } catch (e, st) {
+      AppLogger.error('BankReconciliationAccounts', e, st);
+      _showSnack(ErrorPresenter.format(e, action: 'load accounts'), color: AppColors.negative);
       return;
     }
+    if (!mounted) return;
+    String? posted;
+    final done = await showFinanceEditor(
+        context,
+        'Book this statement line',
+        (_) => _QuickEntryForm(
+            accounts: accounts,
+            line: line,
+            currency: _baseCurrency,
+            phone: Responsive.isMobile(context),
+            post: (accountId, amount, narration) async {
+              final result = await _postQuickEntry(line, accountId, amount, narration);
+              if (result.$1 != null) posted = result.$1;
+              return result.$2;
+            }));
+    if (!done || !mounted || posted == null) return;
+    _showSnack('Posted as $posted. Load again to match it.', color: AppColors.positive);
+    await _load();
+  }
 
+  /// Returns the posted voucher number, or an error for the form to show.
+  Future<(String?, String?)> _postQuickEntry(
+      _StatementLine line, String counterpartAccountId, double amount, String narration) async {
     final bankAccount = _bankAccounts.firstWhere((a) => a['id'] == _bankAccountId);
     final bankLedgerAccountId = bankAccount['account_id'] as String;
-    // A CREDIT on the statement (money the bank received) means our Bank
-    // ledger should be debited (asset increase); a DEBIT on the statement
-    // means our Bank ledger should be credited.
     final bankNature = line.creditAmount > 0 ? 'DR' : 'CR';
     final counterpartNature = bankNature == 'DR' ? 'CR' : 'DR';
-
     try {
-      final session2 = ref.read(sessionProvider)!;
+      final session = ref.read(sessionProvider)!;
       Map<String, dynamic> buildLine(String accountId, String nature) => {
             'account_id': accountId, 'trans_nature': nature,
             'trans_amount': amount, 'trans_currency': _baseCurrency,
@@ -289,35 +329,27 @@ class _BankReconciliationMatchingScreenState extends ConsumerState<BankReconcili
             'local_amount': amount, 'local_rate': 1,
             'party_amount': amount, 'party_currency': _baseCurrency, 'party_rate': 1,
           };
-
       final header = {
-        'client_id': session2.clientId, 'company_id': session2.companyId,
-        'location_id': session2.locationId,
+        'client_id': session.clientId, 'company_id': session.companyId,
+        'location_id': session.locationId,
         'voucher_type_code': 'JV',
         'trans_date': line.txnDate,
-        'remarks': narrationCtrl.text.trim().isEmpty ? 'Bank reconciliation entry' : narrationCtrl.text.trim(),
+        'remarks': narration.isEmpty ? 'Bank reconciliation entry' : narration,
       };
-      final lines = [buildLine(bankLedgerAccountId, bankNature), buildLine(counterpartAccountId!, counterpartNature)];
-
+      final lines = [buildLine(bankLedgerAccountId, bankNature), buildLine(counterpartAccountId, counterpartNature)];
       final saveRes = await DioClient.instance.post('/rpc/fn_save_finance_voucher', data: {
-        'p_header': header, 'p_lines': lines, 'p_user_id': session2.userId,
+        'p_header': header, 'p_lines': lines, 'p_user_id': session.userId,
       });
       final transNo = saveRes.data as String;
-
       await DioClient.instance.post('/rpc/fn_post_finance_voucher', data: {
-        'p_client_id': session2.clientId, 'p_company_id': session2.companyId,
-        'p_location_id': session2.locationId, 'p_trans_no': transNo,
-        'p_trans_date': header['trans_date'], 'p_posted_by': session2.userId,
+        'p_client_id': session.clientId, 'p_company_id': session.companyId,
+        'p_location_id': session.locationId, 'p_trans_no': transNo,
+        'p_trans_date': header['trans_date'], 'p_posted_by': session.userId,
       });
-
-      _showSnack('Posted as $transNo — reload to match it.', color: AppColors.positive);
-      await _load();
+      return (transNo, null);
     } catch (e, st) {
       AppLogger.error('BankReconciliationQuickEntry', e, st);
-      _showSnack(ErrorPresenter.format(e, action: 'post this entry'), color: AppColors.negative);
-    } finally {
-      amountCtrl.dispose();
-      narrationCtrl.dispose();
+      return (null, ErrorPresenter.format(e, action: 'post this entry'));
     }
   }
 
@@ -332,6 +364,12 @@ class _BankReconciliationMatchingScreenState extends ConsumerState<BankReconcili
   @override
   Widget build(BuildContext context) {
     refreshScreenHeader();
+    if (Responsive.isMobile(context)) {
+      if (_loadingAccounts) return const DocumentLoading();
+      if (_bankAccounts.isEmpty && _error != null) return DocumentLoadProblem(_error!, _initAccounts);
+      return _TouchReconciliation(this,
+          format: ref.read(sessionProvider)?.numberFormat ?? 'INTERNATIONAL', canMatch: _mayMatch, canBook: canAdd);
+    }
     if (_loadingAccounts) return const Center(child: CircularProgressIndicator());
 
     final isMobile = Responsive.isMobile(context);
@@ -347,7 +385,7 @@ class _BankReconciliationMatchingScreenState extends ConsumerState<BankReconcili
               isExpanded: true, isDense: true, itemHeight: null,
               decoration: const InputDecoration(labelText: 'Bank Account'),
               items: _bankAccounts.map((a) => DropdownMenuItem(value: a['id'] as String, child: Text(a['bank_name'] as String, overflow: TextOverflow.ellipsis))).toList(),
-              onChanged: (v) => setState(() => _bankAccountId = v),
+              onChanged: (v) => _selectBank(v),
             ),
           ),
           SizedBox(
@@ -365,7 +403,7 @@ class _BankReconciliationMatchingScreenState extends ConsumerState<BankReconcili
             ),
           ),
           FilledButton.icon(onPressed: _loadingLines ? null : _load, icon: const Icon(Icons.search, size: 16), label: const Text('Load')),
-          OutlinedButton.icon(onPressed: (_loadingLines || _matching || _bankAccountId == null) ? null : _autoMatch, icon: const Icon(Icons.auto_fix_high, size: 16), label: const Text('Auto-Match')),
+          if (_mayMatch) OutlinedButton.icon(onPressed: (_loadingLines || _matching || _bankAccountId == null) ? null : _autoMatch, icon: const Icon(Icons.auto_fix_high, size: 16), label: const Text('Auto-Match')),
         ]),
       ),
       if (_error != null)
@@ -451,7 +489,7 @@ class _BankReconciliationMatchingScreenState extends ConsumerState<BankReconcili
       child: Wrap(alignment: WrapAlignment.spaceBetween, crossAxisAlignment: WrapCrossAlignment.center, spacing: 12, runSpacing: 8, children: [
         Text('Selected Book: ${_selectedBookTotal.toStringAsFixed(2)}   ·   Selected Bank: ${_selectedStatementTotal.toStringAsFixed(2)}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
         FilledButton.icon(
-          onPressed: (_canMatch && !_matching) ? _match : null,
+          onPressed: (_mayMatch && _canMatch && !_matching) ? _match : null,
           icon: _matching ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.link, size: 16),
           label: const Text('Match'),
         ),
