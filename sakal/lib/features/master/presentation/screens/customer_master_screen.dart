@@ -4,6 +4,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/config/master_type_keys.dart';
+import '../../../../core/errors/error_presenter.dart';
 import '../../../../core/layout/screen_header.dart';
 import '../../../../core/network/dio_client.dart';
 import '../../../../core/providers/master_cache_providers.dart';
@@ -12,13 +13,20 @@ import '../../../../core/router/route_names.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/theme_presets.dart';
 import '../../../../core/utils/account_transaction_check.dart';
+import '../../../../core/utils/app_logger.dart';
+import '../../../../core/utils/quantity_text.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
+import '../../../../core/widgets/mobile_document_list.dart';
+import '../../../../core/widgets/mobile_document_picker.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
 import '../../../../core/widgets/sakal_header_action_button.dart';
 import '../../../../core/widgets/sakal_autocomplete.dart';
 import '../../../../core/widgets/sakal_field_card.dart';
 import '../../../../core/widgets/sakal_field_row.dart';
 import '../../../../core/widgets/sakal_formatted_number_field.dart';
+
+part 'customer_master_phone.dart';
 
 const _partyTypes = ['Individual', 'Company', 'Partnership', 'Government'];
 
@@ -50,6 +58,15 @@ class _CustomerMasterScreenState extends ConsumerState<CustomerMasterScreen>
     // Desktop: the open record's Save sits in the TopBar like every entry
     // screen; phones keep it in the form panel's own header.
     final showSave = showPanel && (_isAdd ? canAdd : canEdit) && !Responsive.isMobile(context);
+    if (Responsive.isMobile(context)) {
+      final code = _selected?['account_code'] as String?;
+      return ScreenHeaderInfo(
+        title: !showPanel ? 'Customers' : (_isAdd ? 'New customer' : (_selected?['account_name'] as String? ?? 'Customer')),
+        subtitle: !showPanel ? ref.read(sessionProvider)?.companyName : (code == null ? 'Customer' : 'Customer · $code'),
+        mobileBackgroundColor: pine,
+        actions: const [],
+      );
+    }
     return ScreenHeaderInfo(
       title: 'Customers',
       actions: showSave
@@ -133,6 +150,18 @@ class _CustomerMasterScreenState extends ConsumerState<CustomerMasterScreen>
   List<Map<String, dynamic>> _deliveryLocations = [];
   bool _locationsExpanded = false;
 
+  // Phone state. _dirty: the open form changed since it was opened.
+  bool _dirty = false;
+  bool _alertOpen = false;
+  String? _statusTab; // null = all, 'ACTIVE', 'INACTIVE'
+  int _loadVersion = 0;
+  void _updatePhone(VoidCallback update) => setState(update);
+
+  @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
+  }
+
   static const int _pageSize = 25;
   int  _totalCount = 0;
   bool _showAll    = false;
@@ -157,6 +186,7 @@ class _CustomerMasterScreenState extends ConsumerState<CustomerMasterScreen>
   // ── Data ─────────────────────────────────────────────────────────────────
 
   Future<void> _load() async {
+    final version = ++_loadVersion;
     final session = ref.read(sessionProvider)!;
     setState(() { _loading = true; _error = null; });
     try {
@@ -200,7 +230,7 @@ class _CustomerMasterScreenState extends ConsumerState<CustomerMasterScreen>
       final categories  = await categoriesFuture;
       final baseCurrencyCode = await baseCurrencyFuture;
 
-      if (mounted) {
+      if (mounted && version == _loadVersion) {
         final groups = List<Map<String, dynamic>>.from(groupRes.data as List);
         final baseCurrencyRow = currencies.where((c) => c['currency_id'] == baseCurrencyCode).firstOrNull;
         setState(() {
@@ -215,8 +245,11 @@ class _CustomerMasterScreenState extends ConsumerState<CustomerMasterScreen>
         });
         _applyFilter();
       }
-    } on DioException {
-      if (mounted) setState(() { _loading = false; _error = 'Could not load customers.'; });
+    } catch (e, st) {
+      AppLogger.error('CustomerMasterLoad', e, st);
+      if (mounted && version == _loadVersion) {
+        setState(() { _loading = false; _error = ErrorPresenter.format(e, action: 'load customers'); });
+      }
     }
   }
 
@@ -342,10 +375,15 @@ class _CustomerMasterScreenState extends ConsumerState<CustomerMasterScreen>
       _load();
       return;
     }
+    bool status(Map<String, dynamic> c) => switch (_statusTab) {
+          'ACTIVE' => c['is_active'] as bool? ?? true,
+          'INACTIVE' => !(c['is_active'] as bool? ?? true),
+          _ => true,
+        };
     setState(() {
       _filtered = q.isEmpty
-          ? List.from(_customers)
-          : _customers.where((c) =>
+          ? _customers.where(status).toList()
+          : _customers.where(status).where((c) =>
               (c['account_name'] as String).toLowerCase().contains(q) ||
               (c['account_code'] as String).toLowerCase().contains(q) ||
               (c['phone'] as String? ?? '').toLowerCase().contains(q) ||
@@ -359,7 +397,7 @@ class _CustomerMasterScreenState extends ConsumerState<CustomerMasterScreen>
 
   void _openAdd() {
     setState(() {
-      _isAdd = true; _selected = null; _saveError = null;
+      _isAdd = true; _selected = null; _saveError = null; _dirty = false;
       _partyExpanded = true;
       _deliveryLocations = []; _locationsExpanded = false;
       _clearForm(); _daysCtrl.text = '30';
@@ -368,7 +406,7 @@ class _CustomerMasterScreenState extends ConsumerState<CustomerMasterScreen>
 
   void _openEdit(Map<String, dynamic> row) {
     setState(() {
-      _isAdd = false; _selected = row; _saveError = null;
+      _isAdd = false; _selected = row; _saveError = null; _dirty = false;
       _partyExpanded = false;
       _nameCtrl.text    = row['account_name']   as String? ?? '';
       _contactCtrl.text = row['contact_person'] as String? ?? '';
@@ -400,8 +438,10 @@ class _CustomerMasterScreenState extends ConsumerState<CustomerMasterScreen>
       // until we see which city was already picked) -- once loaded, back-
       // fill the Division dropdown from the selected city's own
       // division_id purely for display; the City list itself stays as-is.
+      final openedId = row['id'];
       _loadCities().then((_) {
-        if (!mounted || _cityId == null) return;
+        // Another customer may have been opened while the cities loaded.
+        if (!mounted || _cityId == null || _selected?['id'] != openedId) return;
         final city = _cities.firstWhere((c) => c['id'] == _cityId, orElse: () => const {});
         final divId = city['division_id'] as String?;
         if (divId != null) setState(() => _divisionId = divId);
@@ -415,7 +455,7 @@ class _CustomerMasterScreenState extends ConsumerState<CustomerMasterScreen>
 
   Future<void> _checkHasTransactions(String accountId) async {
     final result = await accountHasTransactions(accountId);
-    if (mounted) setState(() => _hasTransactions = result);
+    if (mounted && _selected?['id'] == accountId) setState(() => _hasTransactions = result);
   }
 
   Future<void> _loadDeliveryLocations(String customerId) async {
@@ -427,8 +467,12 @@ class _CustomerMasterScreenState extends ConsumerState<CustomerMasterScreen>
         'select': 'id,location_name,address_line1,address_line2,contact_person,contact_phone,is_default,is_active',
         'order': 'is_default.desc,location_name.asc',
       });
-      if (mounted) setState(() => _deliveryLocations = List<Map<String, dynamic>>.from(res.data as List));
-    } catch (_) { /* best-effort */ }
+      if (mounted && _selected?['id'] == customerId) {
+        setState(() => _deliveryLocations = List<Map<String, dynamic>>.from(res.data as List));
+      }
+    } catch (e, st) {
+      AppLogger.error('CustomerDeliveryLocationsLoad', e, st);
+    }
   }
 
   Future<void> _saveDeliveryLocation({
@@ -479,6 +523,63 @@ class _CustomerMasterScreenState extends ConsumerState<CustomerMasterScreen>
     await _loadDeliveryLocations(_selected!['id'] as String);
   }
 
+  /// Saving or deleting a delivery location used to throw straight out of
+  /// the button with no message; this reports the failure instead.
+  Future<bool> _locationAction(Future<void> Function() action, String what) async {
+    try {
+      await action();
+      return true;
+    } catch (e, st) {
+      AppLogger.error('CustomerDeliveryLocation', e, st);
+      if (mounted) _showProblem(ErrorPresenter.format(e, action: what));
+      return false;
+    }
+  }
+
+  Future<void> _confirmDeleteLocation(Map<String, dynamic> loc) async {
+    final name = loc['location_name'] as String? ?? 'this location';
+    final bool? ok;
+    if (Responsive.isMobile(context)) {
+      ok = await drawer<bool>(context, 'Delete delivery location', (c) => Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: [
+              DocumentNote('$name will no longer be offered as a ship-to address on sales deliveries.'),
+              space,
+              DocumentAction('Delete location', () => Navigator.pop(c, true),
+                  key: const Key('customer_location_delete_confirm'), icon: Icons.delete_outline),
+              TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Keep it')),
+            ]));
+    } else {
+      ok = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Delete Delivery Location'),
+          content: Text('Delete $name? It will no longer be offered on Sales Delivery.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(dialogContext, rootNavigator: true).pop(false), child: const Text('Cancel')),
+            FilledButton(
+              onPressed: () => Navigator.of(dialogContext, rootNavigator: true).pop(true),
+              style: FilledButton.styleFrom(backgroundColor: AppColors.negative),
+              child: const Text('Delete'),
+            ),
+          ],
+        ),
+      );
+    }
+    if (ok == true && mounted) {
+      await _locationAction(() => _deleteDeliveryLocation(loc['id'] as String), 'delete this delivery location');
+    }
+  }
+
+  void _showProblem(String message) {
+    if (!mounted) return;
+    if (Responsive.isMobile(context)) {
+      unawaited(_problem(message));
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(message), backgroundColor: AppColors.negative));
+    }
+  }
+
   Future<void> _showLocationDialog({Map<String, dynamic>? existing}) async {
     final nameCtrl    = TextEditingController(text: existing?['location_name'] as String? ?? '');
     final addr1Ctrl   = TextEditingController(text: existing?['address_line1'] as String? ?? '');
@@ -522,8 +623,10 @@ class _CustomerMasterScreenState extends ConsumerState<CustomerMasterScreen>
       ),
     );
 
-    if (saved == true && nameCtrl.text.trim().isNotEmpty) {
-      await _saveDeliveryLocation(
+    if (saved == true && nameCtrl.text.trim().isEmpty) {
+      _showProblem('Enter a location name; the delivery location was not saved.');
+    } else if (saved == true) {
+      await _locationAction(() => _saveDeliveryLocation(
         id: existing?['id'] as String?,
         locationName: nameCtrl.text.trim(),
         address1: addr1Ctrl.text,
@@ -531,7 +634,7 @@ class _CustomerMasterScreenState extends ConsumerState<CustomerMasterScreen>
         contactPerson: contactCtrl.text,
         contactPhone: phoneCtrl.text,
         isDefault: isDefault,
-      );
+      ), 'save this delivery location');
     }
     nameCtrl.dispose();
     addr1Ctrl.dispose();
@@ -574,7 +677,7 @@ class _CustomerMasterScreenState extends ConsumerState<CustomerMasterScreen>
             ),
             IconButton(icon: const Icon(Icons.edit_outlined, size: 16), onPressed: () => _showLocationDialog(existing: loc), tooltip: 'Edit'),
             IconButton(icon: const Icon(Icons.delete_outline, size: 16), color: AppColors.negative,
-                onPressed: () => _deleteDeliveryLocation(loc['id'] as String), tooltip: 'Delete'),
+                onPressed: () => _confirmDeleteLocation(loc), tooltip: 'Delete'),
           ]),
         )),
         if (_deliveryLocations.isEmpty)
@@ -609,9 +712,33 @@ class _CustomerMasterScreenState extends ConsumerState<CustomerMasterScreen>
     _groupDisplay     = _groupDisplayFor(_customerGroupId);
   }
 
+  /// The first problem with the form, or null.
+  String? _formProblem() {
+    if (_nameCtrl.text.trim().isEmpty) return 'Customer name is required.';
+    final days = _daysCtrl.text.trim();
+    if (days.isNotEmpty && (int.tryParse(days) == null || int.parse(days) < 0)) {
+      return 'Credit days must be a whole number of days, for example 30.';
+    }
+    final limit = _limitCtrl.text.trim();
+    if (limit.isNotEmpty && QuantityText.parse(limit) == null) {
+      return 'Credit limit "$limit" is not a number. Use digits and a point for decimals.';
+    }
+    final email = _emailCtrl.text.trim();
+    if (email.isNotEmpty && !RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(email)) {
+      return 'Email "$email" does not look like an email address.';
+    }
+    return null;
+  }
+
   Future<void> _save() async {
+    if (_saving) return;
     final name = _nameCtrl.text.trim();
-    if (name.isEmpty) { setState(() => _saveError = 'Customer name is required.'); return; }
+    final problem = _formProblem();
+    if (problem != null) {
+      setState(() => _saveError = problem);
+      if (Responsive.isMobile(context)) unawaited(_problem(problem));
+      return;
+    }
 
     final session = ref.read(sessionProvider)!;
     setState(() { _saving = true; _saveError = null; });
@@ -623,6 +750,14 @@ class _CustomerMasterScreenState extends ConsumerState<CustomerMasterScreen>
           return;
         }
         final code = await _fetchNextCode(_customerGroupId!);
+        if (code == null) {
+          const message = 'Could not get the next customer code. Check your connection and try again.';
+          if (mounted) {
+            setState(() => _saveError = message);
+            if (Responsive.isMobile(context)) unawaited(_problem(message));
+          }
+          return;
+        }
         final accountingStd = await ref.read(accountingStdProvider.future);
         await DioClient.instance.post('/rim_accounts',
             data: _buildPayload(session, name, code: code, accountingStd: accountingStd));
@@ -637,12 +772,25 @@ class _CustomerMasterScreenState extends ConsumerState<CustomerMasterScreen>
       // app session — invalidate so a newly created customer shows up
       // elsewhere (Sales, Finance Voucher, ...) without a logout/login.
       ref.invalidate(accountsProvider);
+      final wasAdd = _isAdd;
       await _load();
-      if (mounted) setState(() { _isAdd = false; _selected = null; });
-    } on DioException catch (e) {
-      if (mounted) { setState(() {
-        _saveError = e.response?.data?['message'] ?? 'Save failed.';
-      }); }
+      if (mounted) {
+        setState(() { _isAdd = false; _selected = null; _dirty = false; });
+        if (Responsive.isMobile(context)) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(wasAdd ? '$name added.' : '$name saved.'),
+            backgroundColor: pine,
+            behavior: SnackBarBehavior.floating,
+          ));
+        }
+      }
+    } catch (e, st) {
+      AppLogger.error('CustomerMasterSave', e, st);
+      if (mounted) {
+        final message = ErrorPresenter.format(e, action: 'save this customer');
+        setState(() => _saveError = message);
+        if (Responsive.isMobile(context)) unawaited(_problem(message));
+      }
     } finally {
       if (mounted) { setState(() => _saving = false); }
     }
@@ -668,7 +816,7 @@ class _CustomerMasterScreenState extends ConsumerState<CustomerMasterScreen>
     'tax_id':          _taxIdCtrl.text.trim().nullIfEmpty,
     'party_category_id':  _category,
     'credit_limit':    _limitCtrl.text.trim().isEmpty
-        ? null : double.tryParse(_limitCtrl.text.trim()),
+        ? null : QuantityText.parse(_limitCtrl.text.trim()),
     'credit_days':     int.tryParse(_daysCtrl.text.trim()) ?? 30,
     'is_credit_blocked': _creditBlocked,
     'is_active':       _isActive,
@@ -687,17 +835,13 @@ class _CustomerMasterScreenState extends ConsumerState<CustomerMasterScreen>
   Widget build(BuildContext context) {
     // Static title lives in the shared TopBar via ScreenHeaderMixin.
     refreshScreenHeader();
+    final showPanel = _isAdd || _selected != null;
+    // Phone: list OR form, never side by side.
+    if (Responsive.isMobile(context)) return _CustomerPhone(page: this, form: showPanel);
+
     if (_loading) return const Center(child: CircularProgressIndicator());
     if (_error != null) { return Center(
         child: Text(_error!, style: const TextStyle(color: AppColors.negative))); }
-
-    final showPanel = _isAdd || _selected != null;
-
-    if (Responsive.isMobile(context)) {
-      // On mobile: list OR form, never side by side
-      if (showPanel) return _formPanel();
-      return _listPanel();
-    }
 
     return Row(children: [
       SizedBox(width: 320, child: _listPanel()),
@@ -944,7 +1088,7 @@ class _CustomerMasterScreenState extends ConsumerState<CustomerMasterScreen>
             // customer -- _hasTransactions is seeded false in _clearForm().
             SakalFieldCard(
               label: 'Ledger Currency',
-              editable: _hasTransactions != true,
+              editable: _isAdd || _hasTransactions == false,
               child: DropdownButtonFormField<String>(
                 initialValue: _currencyId,
                 isExpanded: true, isDense: true, itemHeight: null,
@@ -958,7 +1102,7 @@ class _CustomerMasterScreenState extends ConsumerState<CustomerMasterScreen>
                   child: Text('${c['currency_id']} — ${c['currency_name']}',
                       overflow: TextOverflow.ellipsis),
                 )).toList(),
-                onChanged: _hasTransactions == true ? null : (v) => setState(() => _currencyId = v),
+                onChanged: !(_isAdd || _hasTransactions == false) ? null : (v) => setState(() => _currencyId = v),
               ),
             ),
             if (_hasTransactions == true) ...[
