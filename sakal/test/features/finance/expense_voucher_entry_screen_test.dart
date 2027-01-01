@@ -144,7 +144,8 @@ void main() {
       // text label, which can land outside the AppBar action button's real
       // hit area — target the ElevatedButton itself instead (same fix as
       // contra_voucher_entry_screen_test.dart).
-      await tester.tap(find.widgetWithText(ElevatedButton, 'Save Draft'));
+      await tester.tap(find.ancestor(
+          of: find.text('Save Draft'), matching: find.bySubtype<ElevatedButton>()));
       await _pumpBriefly(tester);
 
       // _saveDraft() checks the supplier first, before currency/bill/lines.
@@ -266,7 +267,8 @@ void main() {
       // text label, which can land outside the AppBar action button's real
       // hit area — target the ElevatedButton itself instead (same fix as
       // contra_voucher_entry_screen_test.dart).
-      await tester.tap(find.widgetWithText(ElevatedButton, 'Save Draft'));
+      await tester.tap(find.ancestor(
+          of: find.text('Save Draft'), matching: find.bySubtype<ElevatedButton>()));
       await _pumpBriefly(tester);
 
       final captured = verify(() => mockRepo.save(

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -23,6 +24,8 @@ import '../../../../core/printing/print_engine.dart';
 import '../../../../core/printing/print_template_provider.dart';
 import '../../../../core/router/route_names.dart';
 import '../../../../core/utils/responsive.dart';
+import '../../../../core/widgets/mobile_document_picker.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
 import '../../../../core/widgets/offline_banner.dart';
 import '../../../../core/widgets/pending_sync_badge.dart';
 import '../../../../core/widgets/sakal_autocomplete.dart';
@@ -31,6 +34,9 @@ import '../../../../core/widgets/sakal_field_row.dart';
 import '../../../../core/widgets/sakal_header_action_button.dart';
 import '../../../../core/widgets/sakal_line_item_card.dart';
 import '../providers/finance_voucher_providers.dart';
+import '../widgets/finance_touch.dart';
+
+part 'finance_voucher_touch.dart';
 
 MenuFeature? _findFeature(List<MenuModule> modules, String screenPath) {
   for (final mod in modules) {
@@ -129,12 +135,14 @@ class _FinanceVoucherEntryScreenState
     } else {
       title = 'New Finance Voucher';
     }
-    // Desktop-only consolidation into the TopBar (see PO/GRN/Sales Order
-    // pilots) — mobile keeps the body-level Wrap row unchanged. Mirrors
-    // build()'s own canSave/canApprove/isOffline computation exactly —
-    // this method only actually runs (via refreshScreenHeader()) once
-    // build() has already passed its own `feature == null` early return.
-    final showDesktopActions = !Responsive.isMobile(context);
+    if (Responsive.isMobile(context)) {
+      final type = _typeLabels[_voucherType]?.replaceFirst(' Voucher', '') ?? 'voucher';
+      return ScreenHeaderInfo(
+        title: _voucherNo == null ? 'New $type' : type,
+        subtitle: _voucherNo == null ? 'Unsaved draft' : '${_isPosted ? 'Posted' : 'Draft'} · $_voucherNo',
+        mobileBackgroundColor: pine,
+      );
+    }
     final isOffline = ref.watch(sessionProvider)?.offlineMode ?? false;
     final menus = ref.watch(menuProvider);
     final feature = _findFeature(menus, RouteNames.voucherList);
@@ -149,18 +157,16 @@ class _FinanceVoucherEntryScreenState
       trailingBadge: (!_isPosted && _voucherNo != null)
           ? PendingSyncBadge(documentType: 'FINANCE_VOUCHER', documentId: _voucherNo!)
           : null,
-      actions: showDesktopActions
-          ? [
-              if (showCopyNow)
-                SakalHeaderActionButton(label: 'Copy', icon: Icons.copy_outlined, kind: SakalActionKind.neutral, onPressed: _applyCopy),
-              if (canSaveNow)
-                SakalHeaderActionButton(label: 'Save Draft', icon: Icons.save_outlined, kind: SakalActionKind.save, loading: _saving, onPressed: (_saving || _posting) ? null : _saveDraft),
-              if (canApproveNow)
-                SakalHeaderActionButton(label: 'Post Voucher', icon: Icons.check_circle_outline, kind: SakalActionKind.save, loading: _posting, onPressed: (_saving || _posting) ? null : _postVoucher),
-              if (_voucherNo != null)
-                SakalHeaderActionButton(label: 'Print', icon: Icons.print_outlined, kind: SakalActionKind.neutral, loading: _printing, onPressed: _printing ? null : _printVoucher),
-            ]
-          : (_voucherNo != null ? [_buildPrintButton()] : const []),
+      actions: [
+        if (showCopyNow)
+          SakalHeaderActionButton(label: 'Copy', icon: Icons.copy_outlined, kind: SakalActionKind.neutral, onPressed: _applyCopy),
+        if (canSaveNow)
+          SakalHeaderActionButton(label: 'Save Draft', icon: Icons.save_outlined, kind: SakalActionKind.save, loading: _saving, onPressed: (_saving || _posting) ? null : _saveDraft),
+        if (canApproveNow)
+          SakalHeaderActionButton(label: 'Post Voucher', icon: Icons.check_circle_outline, kind: SakalActionKind.save, loading: _posting, onPressed: (_saving || _posting) ? null : _postVoucher),
+        if (_voucherNo != null)
+          SakalHeaderActionButton(label: 'Print', icon: Icons.print_outlined, kind: SakalActionKind.neutral, loading: _printing, onPressed: _printing ? null : _printVoucher),
+      ],
     );
   }
 
@@ -231,6 +237,15 @@ class _FinanceVoucherEntryScreenState
   bool    _saving      = false;
   bool    _posting     = false;
   bool    _printing    = false;
+  List<Object?>? _savedInput;
+  String? _billError;
+  int _billRequest = 0;
+  bool _fetchingRates = false;
+  Timer? _noticeTimer;
+  String? _notice;
+
+  final _billSearch = TextEditingController();
+  String get _billQuery => _billSearch.text.trim().toLowerCase();
   String? _actionError;
 
   static const _supportedTypes = ['CRV', 'BRV', 'CPV', 'BPV'];
@@ -252,6 +267,8 @@ class _FinanceVoucherEntryScreenState
 
   @override
   void dispose() {
+    _noticeTimer?.cancel();
+    _billSearch.dispose();
     _rateCtrl.dispose();
     _rateFocusNode.dispose();
     _refNoCtrl.dispose();
@@ -338,12 +355,16 @@ class _FinanceVoucherEntryScreenState
   // ── Apply voucher type ─────────────────────────────────────────────────────
 
   void _applyVoucherType(String type) {
+    _billSearch.clear();
     // Deferred disposal — a row's FocusNode/controller may still be attached
     // to a widget in the current frame; never dispose it synchronously right
     // before the setState below replaces _bills/_accountLines wholesale.
     for (final b in _bills) { deferRowDisposal(b); }
     for (final l in _accountLines) { deferRowDisposal(l); }
     setState(() {
+      _billRequest++;
+      _billError = null;
+      _loadingBills = false;
       _voucherType   = type;
       _cashBankId             = null;
       _transCurrency          = '';
@@ -377,8 +398,12 @@ class _FinanceVoucherEntryScreenState
         transNo:   voucherNo,
         transDate: transDate,
       );
-      if (header == null || !mounted) {
-        setState(() => _loading = false);
+      if (!mounted) return;
+      if (header == null) {
+        setState(() {
+          _loading = false;
+          _error = 'This voucher could not be found.';
+        });
         return;
       }
       // Defense-in-depth: this screen only knows how to render CRV/BRV/CPV/
@@ -401,6 +426,9 @@ class _FinanceVoucherEntryScreenState
         transNo:   voucherNo,
         transDate: header.transDate,
       );
+      if (!mounted) return;
+      _billError = null;
+      _billSearch.clear();
 
       final vt   = header.voucherTypeCode;
       final isOA = header.isOnAccount;
@@ -471,7 +499,15 @@ class _FinanceVoucherEntryScreenState
           _partyRate     = partyRate;
         });
 
-        if (partyId != null) {
+        if (header.isPosted && Responsive.isMobile(context)) {
+          // A settled bill can disappear from today's pending lookup. The
+          // immutable voucher lines are the source for history and printing.
+          _bills = [for (final l in restObjs) _BillRow(
+            transNo: voucherNo, transDate: header.transDate,
+            invBillNo: l.invBillNo, invBillDate: l.invBillDate,
+            billAmount: 0, settledAmount: 0, balanceAmount: 0, partyCurrency: l.partyCurrency,
+          )..payTransCtrl.text = l.transAmount.toString()];
+        } else if (partyId != null) {
           await _loadPendingBills(savedPaid: savedPaid);
         }
       } else {
@@ -495,6 +531,7 @@ class _FinanceVoucherEntryScreenState
           _accountLines = loaded.isNotEmpty ? loaded : [_AccountLine()];
         });
       }
+      if (mounted) _savedInput = _inputValues();
     } catch (e, st) {
       AppLogger.error('FinanceVoucherLoadExisting', e, st);
       if (mounted) {
@@ -573,7 +610,7 @@ class _FinanceVoucherEntryScreenState
           'particulars':  '${b.invBillNo} ($dateStr)',
           'amount':       b.payTrans,
           'party_amount': '${(b.payTrans * _partyRate).toStringAsFixed(2)} ${b.partyCurrency}',
-          'remarks':      'Balance: ${b.balanceAmount.toStringAsFixed(2)}',
+          'remarks':      _isPosted && Responsive.isMobile(context) ? '' : 'Balance: ${b.balanceAmount.toStringAsFixed(2)}',
         };
       }).toList();
     }
@@ -608,6 +645,7 @@ class _FinanceVoucherEntryScreenState
     try {
       final company  = await ref.read(companyDetailsProvider.future) ?? <String, dynamic>{};
       final template = await ref.read(printTemplateProvider('VOUCHER').future);
+      if (!mounted) return;
       final document = _buildPrintDocument(company);
       final session = ref.read(sessionProvider);
       await PrintEngine.printDocument(
@@ -671,6 +709,7 @@ class _FinanceVoucherEntryScreenState
   // ── Party selected ────────────────────────────────────────────────────────
 
   Future<void> _onPartySelected(Map<String, dynamic> account) async {
+    _billSearch.clear();
     final currency = _extractCurrency(account);
     final nature   = account['account_nature'] as String? ?? '';
     final billOk   = _voucherType == null || canSettleAgainstBill(_voucherType!, nature);
@@ -688,7 +727,8 @@ class _FinanceVoucherEntryScreenState
     });
     final trans = _transCurrency.isEmpty ? _baseCurrency : _transCurrency;
     final rate = await _fetchCrossRate(trans, currency);
-    if (mounted && rate != null) setState(() => _partyRate = rate);
+    if (!mounted || _partyId != account['id']) return;
+    if (rate != null) setState(() => _partyRate = rate);
     // Only load pending bills when Against Bill mode is active.
     if (!_isOnAccount) await _loadPendingBills();
   }
@@ -721,7 +761,8 @@ class _FinanceVoucherEntryScreenState
     // Display rate: "1 base = X trans" — only show / fetch when trans ≠ base
     if (transCurrency != _baseCurrency && _baseCurrency.isNotEmpty) {
       final dr = await _fetchCrossRate(_baseCurrency, transCurrency);
-      if (mounted && dr != null) { setState(() {
+      if (!mounted || _transCurrency != transCurrency) return;
+      if (dr != null) { setState(() {
         _rateCtrl.text        = _fmtRate(dr);
         _confirmedDisplayRate = dr;
       }); }
@@ -739,13 +780,15 @@ class _FinanceVoucherEntryScreenState
     if (_partyId == null) return;
     final session = ref.read(sessionProvider)!;
     if (_locationId == null) return;
-    setState(() => _loadingBills = true);
+    final request = ++_billRequest;
+    setState(() { _loadingBills = true; _billError = null; });
     try {
       final rows = await ref.read(financeVoucherRepositoryProvider).getPendingBills(
         companyId:  session.companyId,
         locationId: _locationId!,
         accountId:  _partyId!,
       );
+      if (!mounted || request != _billRequest) return;
       // Deferred disposal — see _applyVoucherType's comment above.
       for (final b in _bills) { deferRowDisposal(b); }
       setState(() {
@@ -764,10 +807,17 @@ class _FinanceVoucherEntryScreenState
           );
         }).toList();
         _loadingBills = false;
+        if (savedPaid != null && savedPaid.keys.any((no) => !_bills.any((b) => b.invBillNo == no))) {
+          _billError = 'A saved allocation is missing from the pending bills. Check the original bill before continuing.';
+        }
       });
     } catch (e, st) {
       AppLogger.error('FinanceVoucherLoadPendingBills', e, st);
-      setState(() => _loadingBills = false);
+      if (!mounted || request != _billRequest) return;
+      setState(() {
+        _loadingBills = false;
+        _billError = 'Could not load pending bills.';
+      });
     }
   }
 
@@ -929,7 +979,7 @@ class _FinanceVoucherEntryScreenState
           lines:  lines,
         );
         if (mounted) {
-          setState(() { _voucherNo = localId; _saving = false; });
+          setState(() { _voucherNo = localId; _saving = false; _savedInput = _inputValues(); });
           _showSnack('Saved offline — will sync when online.',
               color: AppColors.secondary);
           return true;
@@ -950,6 +1000,7 @@ class _FinanceVoucherEntryScreenState
         if (mounted) {
           setState(() {
             _voucherNo  = transNo;
+            _savedInput = _inputValues();
             _saving     = false;
             if (isNewVoucher) _preparedBy = session.fullName;
           });
@@ -964,6 +1015,7 @@ class _FinanceVoucherEntryScreenState
           _saving      = false;
           _actionError = ErrorPresenter.format(e, action: 'save the voucher');
         });
+        if (Responsive.isMobile(context)) _showSnack(_actionError!);
       }
     }
     return false;
@@ -972,9 +1024,11 @@ class _FinanceVoucherEntryScreenState
   // ── Post voucher ──────────────────────────────────────────────────────────
 
   Future<void> _postVoucher() async {
+    final touch = Responsive.isMobile(context);
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (_) => AlertDialog(
+        scrollable: touch,
         title: const Text('Post Voucher'),
         content: const Text(
             'Once posted this voucher is locked permanently. Continue?'),
@@ -985,20 +1039,25 @@ class _FinanceVoucherEntryScreenState
           ),
           FilledButton(
             onPressed: () => Navigator.of(context, rootNavigator: true).pop(true),
-            style: FilledButton.styleFrom(backgroundColor: AppColors.secondary),
+            style: touch ? null : FilledButton.styleFrom(backgroundColor: AppColors.secondary),
             child: const Text('Post'),
           ),
         ],
       ),
     );
-    if (confirmed != true) return;
+    if (!mounted || confirmed != true) return;
+    if (touch && (ref.read(sessionProvider)?.offlineMode != false ||
+        _findFeature(ref.read(menuProvider), RouteNames.voucherList)?.approveAllowed != true)) {
+      return;
+    }
 
     if (_voucherNo == null) {
       final saved = await _saveDraft();
-      if (!saved) return;
+      if (!saved || !mounted) return;
     }
 
     final session = ref.read(sessionProvider)!;
+    if (touch && session.offlineMode) return;
     setState(() { _posting = true; _actionError = null; });
     try {
       await ref.read(financeVoucherRepositoryProvider).post(
@@ -1024,6 +1083,7 @@ class _FinanceVoucherEntryScreenState
           _posting     = false;
           _actionError = ErrorPresenter.format(e, action: 'post the voucher');
         });
+        if (Responsive.isMobile(context)) _showSnack(_actionError!);
       }
     }
   }
@@ -1116,6 +1176,20 @@ class _FinanceVoucherEntryScreenState
 
   void _showSnack(String msg, {Color? color}) {
     if (!mounted) return;
+    if (Responsive.isMobile(context) && (color == null || color == AppColors.negative)) {
+      showDialog<bool>(context: context,
+        builder: (_) => DocumentProblemDialog(title: 'Check voucher', message: msg));
+      return;
+    }
+    if (Responsive.isMobile(context)) {
+      // Scaffold snackbars obscure the pinned Review button.
+      _noticeTimer?.cancel();
+      setState(() => _notice = msg);
+      _noticeTimer = Timer(const Duration(seconds: 4), () {
+        if (mounted) setState(() => _notice = null);
+      });
+      return;
+    }
     ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text(msg), backgroundColor: color));
   }
@@ -1148,6 +1222,117 @@ class _FinanceVoucherEntryScreenState
         .toList();
   }
 
+  // Compare only editable data. A changed saved draft must be saved before
+  // Post, since the repository posts by document key, not the form payload.
+  List<Object?> _inputValues() => [
+    _voucherType, _transDate, _locationId, _cashBankId, _rateCtrl.text,
+    _paymentMode, _chequeNoCtrl.text, _chequeDate, _refNoCtrl.text, _refDate,
+    _remarksCtrl.text, _isOnAccount,
+    if (_isOnAccount)
+      for (final l in _accountLines) (l.accountId, l.amountCtrl.text, l.remarksCtrl.text, l.partyRate)
+    else ...[
+      _partyId, _partyRate,
+      for (final b in _bills) (b.invBillNo, b.payTransCtrl.text),
+    ],
+  ];
+
+  void _edit(VoidCallback update) => setState(update);
+
+  Future<void> _withRates(Future<void> Function() load) async {
+    setState(() => _fetchingRates = true);
+    try {
+      await load();
+    } finally {
+      if (mounted) setState(() => _fetchingRates = false);
+    }
+  }
+
+  Future<void> _selectCashBank(Map<String, dynamic> account) async {
+    final before = _transCurrency.isEmpty ? _baseCurrency : _transCurrency;
+    await _onCashBankSelected(account);
+    if (!mounted || _transCurrency == before) return;
+    // Current allocations may have been entered before choosing a bank.
+    if (_partyId != null) {
+      final rate = await _fetchCrossRate(_transCurrency, _partyCurrency);
+      if (!mounted) return;
+      if (rate != null) setState(() => _partyRate = rate);
+    }
+    for (final line in _accountLines) {
+      if (line.accountId == null) continue;
+      final rate = await _fetchCrossRate(_transCurrency, line.accountCurrency);
+      if (!mounted) return;
+      if (rate != null) setState(() => line.partyRate = rate);
+    }
+  }
+
+  void _clearParty() {
+    _billSearch.clear();
+    _billRequest++;
+    for (final b in _bills) { deferRowDisposal(b); }
+    setState(() {
+      _partyId = null;
+      _partyName = null;
+      _partyNature = '';
+      _partyCurrency = '';
+      _partyRate = 1;
+      _bills = [];
+      _billError = null;
+      _loadingBills = false;
+    });
+  }
+
+  Future<void> _selectLine(_AccountLine line, Map<String, dynamic> account) async {
+    final currency = _extractCurrency(account);
+    final trans = _transCurrency.isEmpty ? _baseCurrency : _transCurrency;
+    final rate = await _fetchCrossRate(trans, currency);
+    if (!mounted || !_accountLines.contains(line)) return;
+    setState(() {
+      line.accountId = account['id'] as String;
+      line.accountName = account['account_name'] as String?;
+      line.accountCurrency = currency;
+      line.partyRate = rate ?? 1.0;
+    });
+  }
+
+  void _removeLine(_AccountLine line) {
+    setState(() => _accountLines.remove(line));
+    deferRowDisposal(line);
+  }
+
+  Future<void> _review(_TouchVoucher view) async {
+    if (_saving || _posting || _printing || _fetchingRates || _loadingBills) return;
+    FocusScope.of(context).unfocus();
+    _onRateConfirmed();
+    final changed = !_isPosted && _voucherNo != null && !listEquals(_savedInput, _inputValues());
+    final action = await drawer<_VoucherAction>(context, 'Review voucher',
+        (_) => _ReviewVoucher(view, changed: changed));
+    if (action == null || !mounted || _saving || _posting || _printing) return;
+    final feature = _findFeature(ref.read(menuProvider), RouteNames.voucherList);
+    if (feature == null) return;
+    final canSave = !_isPosted && (_voucherNo == null ? feature.addAllowed : feature.editAllowed);
+    switch (action) {
+      case _VoucherAction.copy:
+        if (_voucherNo != null && _isOnAccount && feature.addAllowed && feature.copyAllowed) _applyCopy();
+        return;
+      case _VoucherAction.print:
+        if (_voucherNo != null) await _printVoucher();
+        return;
+      case _VoucherAction.save:
+      case _VoucherAction.post:
+        if (_isPosted || (_voucherNo == null && !canSave)) return;
+        if (_isOnAccount && _accountLines.any((l) => l.accountId == null && l.amount > 0)) {
+          _showSnack('Select an account for each amount.');
+          return;
+        }
+        if (action == _VoucherAction.save) {
+          if (canSave) await _saveDraft();
+        } else if (feature.approveAllowed && ref.read(sessionProvider)?.offlineMode == false &&
+            (_voucherNo == null || listEquals(_savedInput, _inputValues()))) {
+          await _postVoucher();
+        }
+    }
+  }
+
   // ── Build ─────────────────────────────────────────────────────────────────
 
   @override
@@ -1177,25 +1362,20 @@ class _FinanceVoucherEntryScreenState
     final canApprove = !_isPosted && !isOffline && feature.approveAllowed;
     final locked     = !canSave;
 
-    // Title/subtitle/status-badge/Print now live in the shared TopBar via
-    // ScreenHeaderMixin — see CLAUDE.md's "Screen header" pattern. Copy/
-    // Save/Post stay here as a slim body row (multi-button — never moved
-    // into TopBar.actions).
     refreshScreenHeader();
+
+    if (isMobile) {
+      if (_loading) return const DocumentLoading();
+      if (_error != null) return DocumentLoadProblem(_error!, _init);
+      return _TouchVoucher(this, format: session?.numberFormat ?? 'INTERNATIONAL',
+        canSave: canSave, canPost: canApprove && (canSave || _voucherNo != null),
+        canCopy: feature.addAllowed && feature.copyAllowed && _voucherNo != null && _isOnAccount);
+    }
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (isOffline) const OfflineBanner(),
-
-        if (isMobile && ((_voucherNo != null && _isOnAccount) || canSave || canApprove))
-          Padding(
-            padding: const EdgeInsets.fromLTRB(24, 16, 24, 8),
-            child: Wrap(spacing: 12, runSpacing: 8, children: [
-              if (_voucherNo != null && _isOnAccount) _buildCopyButton(),
-              if (canSave || canApprove) _buildActionButtons(canSave: canSave, canApprove: canApprove),
-            ]),
-          ),
 
         Expanded(
           child: _loading
@@ -1226,45 +1406,6 @@ class _FinanceVoucherEntryScreenState
       ],
     );
   }
-
-  Widget _buildCopyButton() => Tooltip(
-    message: 'Copy to new voucher',
-    child: IconButton(
-      icon: const Icon(Icons.copy_outlined),
-      color: AppColors.primary,
-      onPressed: _applyCopy,
-    ),
-  );
-
-  Widget _buildPrintButton() => Tooltip(
-    message: _printing ? 'Preparing PDF…' : 'Print / Save as PDF',
-    child: IconButton(
-      icon: _printing
-          ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
-          : const Icon(Icons.print_outlined),
-      // sidebarText, not primary — rendered on the dark TopBar now (see
-      // the same fix in grn_entry_screen.dart's own _buildPrintButton()).
-      color: AppColors.sidebarText,
-      onPressed: _printing ? null : _printVoucher,
-    ),
-  );
-
-  Widget _buildActionButtons({required bool canSave, required bool canApprove}) => Row(children: [
-    if (canSave) FilledButton(
-      onPressed: (_saving || _posting) ? null : _saveDraft,
-      child: _saving
-          ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-          : const Text('Save Draft'),
-    ),
-    if (canSave && canApprove) const SizedBox(width: 12),
-    if (canApprove) FilledButton(
-      onPressed: (_saving || _posting) ? null : _postVoucher,
-      style: FilledButton.styleFrom(backgroundColor: AppColors.secondary),
-      child: _posting
-          ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-          : const Text('Post Voucher'),
-    ),
-  ]);
 
   // ── Header card ───────────────────────────────────────────────────────────
 
@@ -1751,8 +1892,6 @@ class _FinanceVoucherEntryScreenState
       child: TextFormField(controller: line.remarksCtrl, enabled: !locked, decoration: bare, style: style),
     );
 
-    final isMobile = Responsive.isMobile(context);
-
     return SakalLineItemCard(
       title: line.accountName ?? 'Line ${i + 1}',
       onDelete: (!locked && _accountLines.length > 1)
@@ -1763,36 +1902,8 @@ class _FinanceVoucherEntryScreenState
               setState(() {});
             }
           : null,
-      // fields: renders inside a Wrap (see SakalLineItemCard) — a Row with
-      // Expanded children placed there directly (the previous code here)
-      // is a pattern used nowhere else across ~19 other SakalLineItemCard
-      // call sites in the app, all of which wrap each field in a fixed- or
-      // double.infinity-width SizedBox instead. body: sits in the card's
-      // own plain Column, which gives a genuinely bounded width, so the
-      // full-width flex layout goes there instead — the same fix
-      // expense_voucher_entry_screen.dart's own _buildLineCard already
-      // applies (it dropped Wrap entirely for its own full-width fields).
-      // This also fixes accountField/remarksField never actually reaching
-      // 100% width in the old mobile branch (passed bare, no SizedBox —
-      // a Wrap child doesn't stretch to fill available width on its own).
-      fields: isMobile ? [SizedBox(width: double.infinity, child: accountField)] : const [],
-      body: isMobile
-          ? Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(child: amountField),
-                    const SizedBox(width: 8),
-                    Expanded(child: SizedBox(height: 56, child: partyAmountField)),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                remarksField,
-              ],
-            )
-          : Row(
+      fields: const [],
+      body: Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Expanded(flex: 4, child: accountField),

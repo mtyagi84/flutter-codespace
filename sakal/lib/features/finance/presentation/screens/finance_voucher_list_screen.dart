@@ -10,12 +10,16 @@ import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/theme_presets.dart';
 import '../../../../core/utils/app_logger.dart';
 import '../../../../core/utils/responsive.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
 import '../../../../core/widgets/offline_banner.dart';
 import '../../../../core/widgets/pending_sync_badge.dart';
 import '../../../../core/widgets/sakal_adaptive_list.dart';
 import '../../../../core/widgets/sakal_field_card.dart';
 import '../../data/models/finance_voucher_model.dart';
 import '../providers/finance_voucher_providers.dart';
+import '../widgets/finance_touch.dart';
+
+part 'finance_voucher_register.dart';
 
 MenuFeature? _findFeature(List<MenuModule> modules, String screenPath) {
   for (final mod in modules) {
@@ -44,13 +48,16 @@ class _FinanceVoucherListScreenState
     final menus = ref.read(menuProvider);
     final feature = _findFeature(menus, RouteNames.voucherList);
     final canAdd = feature?.addAllowed ?? false;
+    if (Responsive.isMobile(context)) {
+      return const ScreenHeaderInfo(title: 'Payments & receipts', mobileBackgroundColor: pine);
+    }
     return ScreenHeaderInfo(
       title: 'Payment & Receipt Vouchers',
       actions: canAdd
           ? [
               Padding(
                 padding: const EdgeInsets.only(right: 8),
-                child: _NewVoucherButton(isMobile: Responsive.isMobile(context), onSelect: _openNew),
+                child: _NewVoucherButton(onSelect: _openNew),
               ),
             ]
           : const [],
@@ -69,6 +76,9 @@ class _FinanceVoucherListScreenState
   DateTime _toDate   = DateTime.now();
   final _searchCtrl  = TextEditingController();
   String _searchText = '';
+  int _request = 0;
+  late final DateTime _defaultFrom;
+  late final DateTime _defaultTo;
 
   static const _types = ['CRV', 'BRV', 'CPV', 'BPV'];
   static const _typeLabels = {
@@ -81,6 +91,8 @@ class _FinanceVoucherListScreenState
   @override
   void initState() {
     super.initState();
+    _defaultFrom = _fromDate;
+    _defaultTo = _toDate;
     _searchCtrl.addListener(() => setState(() => _searchText = _searchCtrl.text.trim().toLowerCase()));
     WidgetsBinding.instance.addPostFrameCallback((_) => _load());
   }
@@ -92,6 +104,7 @@ class _FinanceVoucherListScreenState
   }
 
   Future<void> _load() async {
+    final request = ++_request;
     final session = ref.read(sessionProvider)!;
     setState(() { _loading = true; _error = null; });
     try {
@@ -120,7 +133,7 @@ class _FinanceVoucherListScreenState
         ),
         ref.read(syncEngineProvider).pendingDocumentIds('FINANCE_VOUCHER'),
       ]);
-      if (mounted) {
+      if (mounted && request == _request) {
         setState(() {
           _vouchers   = results[0] as List<FinanceVoucherHeader>;
           _pendingIds = results[1] as Set<String>;
@@ -129,7 +142,7 @@ class _FinanceVoucherListScreenState
       }
     } catch (e, st) {
       AppLogger.error('FinanceVoucherListLoad', e, st);
-      if (mounted) setState(() { _loading = false; _error = 'Could not load vouchers.'; });
+      if (mounted && request == _request) setState(() { _loading = false; _error = 'Could not load vouchers.'; });
     }
   }
 
@@ -150,6 +163,41 @@ class _FinanceVoucherListScreenState
       lastDate: DateTime(2099),
     );
     if (d != null) { onPicked(d); _load(); }
+  }
+
+  Future<void> _showFilters() async {
+    final selected = await drawer<_Filter>(context, 'Filter vouchers', (_) => _VoucherFilters(
+      initial: (from: _fromDate, to: _toDate, type: _filterType),
+      defaults: (from: _defaultFrom, to: _defaultTo, type: null),
+      display: (d) => _displayDate(_fmtDate(d)),
+    ));
+    if (!mounted || selected == null) return;
+    _filterType = selected.type;
+    _fromDate = selected.from;
+    _toDate = selected.to;
+    await _load();
+  }
+
+  void _refreshStatus(String? value, {bool reset = false}) {
+    if (reset) {
+      _searchCtrl.clear();
+      _filterType = null;
+      _fromDate = _defaultFrom;
+      _toDate = _defaultTo;
+    }
+    _filterPosted = value == null ? null : value == 'POSTED';
+    _load();
+  }
+
+  Future<void> _openTouch([FinanceVoucherHeader? row]) async {
+    final type = row == null
+        ? await drawer<String>(context, 'New voucher', (_) => const _VoucherTypes())
+        : row.voucherTypeCode;
+    if (!mounted || type == null) return;
+    await context.push(RouteNames.paymentReceipt, extra: row == null
+        ? {'voucherType': type}
+        : {'transNo': row.transNo, 'transDate': row.transDate});
+    if (mounted) await _load();
   }
 
   void _openNew(String voucherType) =>
@@ -197,6 +245,10 @@ class _FinanceVoucherListScreenState
     // ScreenHeaderMixin (see CLAUDE.md's "Screen header" pattern) — not
     // rendered here as body content.
     refreshScreenHeader();
+
+    if (isMobile) {
+      return _VoucherRegister(this, rows, canAdd: feature.addAllowed);
+    }
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -280,41 +332,6 @@ class _FinanceVoucherListScreenState
                   ),
                 ),
               );
-
-              if (isMobile) {
-                return Column(
-                  children: [
-                    Row(
-                      children: [
-                        Expanded(child: fromField),
-                        const SizedBox(width: 8),
-                        Expanded(child: toField),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    Row(
-                      children: [
-                        Expanded(child: typeField),
-                        const SizedBox(width: 8),
-                        Expanded(child: statusField),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    Row(
-                      children: [
-                        Expanded(child: searchField),
-                        const SizedBox(width: 6),
-                        IconButton(
-                          icon: const Icon(Icons.refresh, size: 20),
-                          onPressed: _load,
-                          tooltip: 'Refresh',
-                          color: AppColors.primary,
-                        ),
-                      ],
-                    ),
-                  ],
-                );
-              }
 
               return Row(
                 children: [
@@ -587,10 +604,9 @@ class _FinanceVoucherListScreenState
 // ── New Voucher dropdown button ────────────────────────────────────────────────
 
 class _NewVoucherButton extends StatelessWidget {
-  final bool isMobile;
   final void Function(String) onSelect;
 
-  const _NewVoucherButton({required this.isMobile, required this.onSelect});
+  const _NewVoucherButton({required this.onSelect});
 
   static const _types = ['CRV', 'BRV', 'CPV', 'BPV'];
   static const _labels = {

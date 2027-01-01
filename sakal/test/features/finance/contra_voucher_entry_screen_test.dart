@@ -146,7 +146,8 @@ void main() {
       // A brand-new voucher now auto-focuses Reference No (not the From
       // account picker, which opens a modal dialog on focus), so nothing
       // covers the screen and Save Draft is directly reachable.
-      await tester.tap(find.widgetWithText(ElevatedButton, 'Save Draft'));
+      await tester.tap(find.ancestor(
+          of: find.text('Save Draft'), matching: find.bySubtype<ElevatedButton>()));
       await _pumpBriefly(tester);
 
       // _saveDraft() checks From/To accounts first, before amounts/gap.
@@ -297,7 +298,8 @@ void main() {
       await tester.enterText(find.text('Original remarks'), 'Updated remarks');
       // See the "blocks save" test above for why this targets the
       // ElevatedButton itself rather than its text label.
-      await tester.tap(find.widgetWithText(ElevatedButton, 'Save Draft'));
+      await tester.tap(find.ancestor(
+          of: find.text('Save Draft'), matching: find.bySubtype<ElevatedButton>()));
       await _pumpBriefly(tester);
 
       final captured = verify(() => mockRepo.save(
