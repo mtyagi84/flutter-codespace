@@ -1,6 +1,8 @@
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
+import 'sales_touch_form.dart';
 import '../../../../core/layout/screen_header.dart';
 import '../../../../core/providers/master_cache_providers.dart';
 import '../../../../core/providers/session_provider.dart';
@@ -52,10 +54,17 @@ class _SalesPendingApprovalsScreenState extends ConsumerState<SalesPendingApprov
   String get screenName => '/sales/pending-approvals';
 
   @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
+  }
+
+
+  @override
   ScreenHeaderInfo buildScreenHeader() => ScreenHeaderInfo(
         title: 'Pending Approvals',
         helpText: 'DRAFT Invoices, Returns, Deliveries, and Cash Receipts awaiting online approval.',
-        actions: (_items.isNotEmpty && canApprove)
+    mobileBackgroundColor: pine,
+    actions: (!Responsive.isMobile(context) && _items.isNotEmpty && canApprove)
             ? [
                 Padding(
                   padding: const EdgeInsets.only(right: 8),
@@ -78,7 +87,7 @@ class _SalesPendingApprovalsScreenState extends ConsumerState<SalesPendingApprov
   String? _error;
 
   Future<void> _onLocationChanged(String? locationId) async {
-    setState(() { _locationId = locationId; _items = []; _stockByKey.clear(); _rowErrors.clear(); });
+    setState(() { _query = ''; _locationId = locationId; _items = []; _stockByKey.clear(); _rowErrors.clear(); });
     if (locationId != null) await _load();
   }
 
@@ -89,7 +98,7 @@ class _SalesPendingApprovalsScreenState extends ConsumerState<SalesPendingApprov
     final returnDs   = ref.read(salesReturnRepositoryProvider);
     final deliveryDs = ref.read(salesDeliveryRepositoryProvider);
     final receiptDs  = ref.read(cashReceiptRepositoryProvider);
-    setState(() { _loading = true; _error = null; });
+    setState(() { _loading = true; _error = null; _query = ''; _stockByKey.clear(); _rowErrors.clear(); });
     try {
       final results = await Future.wait([
         invoiceDs.listDraftInvoicesForReview(clientId: session.clientId, companyId: session.companyId, locationId: _locationId!),
@@ -141,6 +150,8 @@ class _SalesPendingApprovalsScreenState extends ConsumerState<SalesPendingApprov
   }
 
   Future<void> _postItem(_ReviewItem item) async {
+    if (!mounted || !canApprove || _posting.contains(item.key)) return;
+    if (Responsive.isMobile(context) && ref.read(sessionProvider)!.offlineMode) return;
     final session = ref.read(sessionProvider)!;
     setState(() { _posting.add(item.key); _rowErrors.remove(item.key); });
     try {
@@ -177,7 +188,13 @@ class _SalesPendingApprovalsScreenState extends ConsumerState<SalesPendingApprov
         setState(() { _items.removeWhere((i) => i.key == item.key); _posting.remove(item.key); });
       }
     } on DioException catch (e) {
-      if (mounted) setState(() { _posting.remove(item.key); _rowErrors[item.key] = e.response?.data?['message'] ?? 'Post failed.'; });
+      final data = e.response?.data;
+      if (mounted) {
+        setState(() {
+          _posting.remove(item.key);
+          _rowErrors[item.key] = data is Map && data['message'] is String ? data['message'] as String : 'Post failed.';
+        });
+      }
     } catch (e) {
       if (mounted) setState(() { _posting.remove(item.key); _rowErrors[item.key] = 'Unexpected error: $e'; });
     }
@@ -185,6 +202,7 @@ class _SalesPendingApprovalsScreenState extends ConsumerState<SalesPendingApprov
 
   Future<void> _postAllEligible() async {
     for (final item in List<_ReviewItem>.from(_items)) {
+      if (!mounted) return;
       if (_posting.contains(item.key)) continue;
       await _postItem(item);
     }
@@ -198,6 +216,33 @@ class _SalesPendingApprovalsScreenState extends ConsumerState<SalesPendingApprov
     _ => t,
   };
 
+  String _query = '';
+  bool _confirming = false;
+  bool get _showParts => ref.read(sessionProvider)?.enablePartNumber ?? false;
+
+  Future<void> _confirmPost([_ReviewItem? item]) async {
+    if (_confirming || _posting.isNotEmpty || _loading || !canApprove || _items.isEmpty) return;
+    final session = ref.read(sessionProvider)!;
+    if (session.offlineMode || (item == null && _query.isNotEmpty)) return;
+    setState(() => _confirming = true);
+    try {
+      final selected = item == null ? _items : [item];
+      final confirmed = await salesReview(context, 'Review posting', [
+        for (final row in selected)
+          DocumentPair(_typeLabel(row.documentType), '${row.docNo} · ${row.docDate}'),
+        const DocumentNote('Posting approves the selected documents. Check the items and stock before continuing.'),
+      ], item == null ? 'Post all eligible' : 'Post document');
+      if (!confirmed || !mounted || session != ref.read(sessionProvider) || !canApprove) return;
+      if (item == null) {
+        await _postAllEligible();
+      } else {
+        await _postItem(item);
+      }
+    } finally {
+      if (mounted) setState(() => _confirming = false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     // Title/subtitle/Post All Eligible button live in the shared TopBar via
@@ -206,6 +251,65 @@ class _SalesPendingApprovalsScreenState extends ConsumerState<SalesPendingApprov
     refreshScreenHeader();
     final locationsAsync = ref.watch(accessibleLocationsProvider);
     final isMobile = Responsive.isMobile(context);
+
+    if (isMobile) {
+      final session = ref.watch(sessionProvider)!;
+      final busy = _loading || _posting.isNotEmpty || _confirming;
+      final filtered = _items.where((row) => [
+        row.docNo, _typeLabel(row.documentType), row.doc['customer']?['account_name'], row.doc['party_name'],
+        row.doc['invoice_no'], for (final l in row.lines) ...[
+          l['inv_bill_no'], l['product']?['product_name'], l['product']?['product_code'],
+          if (session.enablePartNumber) l['product']?['part_number'],
+        ],
+      ].whereType<String>().any((v) => v.toLowerCase().contains(_query))).toList();
+      return DocumentWorkspace(child: SafeArea(top: false, child: Column(children: [
+        Expanded(child: ListView(
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          padding: DocumentUi.inset.copyWith(top: DocumentUi.md, bottom: DocumentUi.lg),
+          children: [
+            if (session.offlineMode) const DocumentNote('Go online to review and post documents.')
+            else ...[
+              locationsAsync.when(
+                loading: () => const LinearProgressIndicator(),
+                error: (_, __) => TextButton(onPressed: () => ref.invalidate(accessibleLocationsProvider),
+                  child: const Text('Retry loading locations')),
+                data: (locations) => Row(children: [
+                  Expanded(child: DropdownButtonFormField<String>(
+                    decoration: const InputDecoration(labelText: 'Location', filled: true),
+                    isExpanded: true, initialValue: _locationId,
+                    items: [for (final l in locations) DropdownMenuItem(value: l['id'] as String,
+                      child: Text(l['location_name'] as String, overflow: TextOverflow.ellipsis))],
+                    onChanged: busy ? null : _onLocationChanged,
+                  )),
+                  IconButton(onPressed: _locationId == null || busy ? null : _load,
+                    tooltip: 'Refresh', icon: const Icon(Icons.refresh, color: green)),
+                ]),
+              ),
+              space,
+              if (_locationId == null) const DocumentNote('Choose a location to see its pending documents.')
+              else if (_loading) const LinearProgressIndicator()
+              else if (_error != null) TextButton(onPressed: _load, child: const Text('Couldn’t load approvals. Try again'))
+              else if (_items.isEmpty) const DocumentNote('No pending documents at this location.')
+              else ...[
+                TextField(key: ValueKey(_locationId), enabled: !busy, decoration: const InputDecoration(
+                  hintText: 'Document, customer or item', prefixIcon: Icon(Icons.search)),
+                  onChanged: (q) => setState(() => _query = q.trim().toLowerCase())),
+                space,
+                DocumentText('${filtered.length} of ${_items.length} pending', bold: true),
+                space,
+                for (final item in filtered)
+                  _ApprovalCard(key: ValueKey(item.key), page: this, item: item,
+                    enabled: canApprove && !busy, numberFormat: session.numberFormat),
+              ],
+            ],
+          ],
+        )),
+        if (!session.offlineMode && canApprove && _items.isNotEmpty && _error == null &&
+            !_loading && _query.isEmpty && MediaQuery.viewInsetsOf(context).bottom == 0)
+          DocumentBottom(DocumentAction('Post all eligible', busy ? null : () => _confirmPost(),
+            icon: Icons.playlist_add_check)),
+      ])));
+    }
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -372,5 +476,72 @@ class _SalesPendingApprovalsScreenState extends ConsumerState<SalesPendingApprov
         ],
       ),
     );
+  }
+}
+
+class _ApprovalCard extends StatelessWidget {
+  const _ApprovalCard({super.key, required this.page, required this.item, required this.enabled,
+    required this.numberFormat});
+  final _SalesPendingApprovalsScreenState page;
+  final _ReviewItem item;
+  final bool enabled;
+  final String numberFormat;
+  String amount(dynamic value) => AppNumberFormat.amount((value as num?) ?? 0, numberFormat);
+
+  @override
+  Widget build(BuildContext context) {
+    final doc = item.doc;
+    final info = [
+      if (page._rowErrors.containsKey(item.key)) 'Posting failed',
+      item.docDate, if (doc['sale_type'] != null) doc['sale_type'], if (doc['invoice_mode'] != null) doc['invoice_mode'],
+      if (item.documentType != 'SALES_INVOICE' && doc['invoice_no'] != null) 'Against ${doc['invoice_no']}',
+      if (doc['grand_total'] != null) "${doc['currency']?['currency_id'] ?? ''} ${amount(doc['grand_total'])}",
+      if (doc['return_total'] != null) "Total ${amount(doc['return_total'])}",
+      if ((doc['local_amount'] ?? 0) > 0) "${amount(doc['local_amount'])} local",
+      if ((doc['base_amount'] ?? 0) > 0) "${amount(doc['base_amount'])} base",
+    ].join(' · ');
+    return Padding(padding:const EdgeInsets.only(bottom:DocumentUi.md),
+      child:DocumentPanel(DocumentExpansionTile(
+        title:DocumentText('${page._typeLabel(item.documentType)} · ${item.docNo}',bold:true),
+        subtitle:DocumentText("${doc['customer']?['account_name'] ?? doc['party_name'] ?? '—'}\n$info",color:muted),
+        children:[
+          for(final line in item.lines) _ApprovalLine(line, item, page, numberFormat),
+          if(page._rowErrors[item.key] case final String error) DocumentNote(error),
+          if(page.canApprove) Padding(padding:const EdgeInsets.all(DocumentUi.md),
+            child:DocumentAction(page._posting.contains(item.key) ? 'Posting…' : 'Review & post',
+              enabled ? ()=>page._confirmPost(item) : null,icon:Icons.done)),
+        ],
+      ),padding: EdgeInsets.zero));
+  }
+}
+
+class _ApprovalLine extends StatelessWidget {
+  const _ApprovalLine(this.line,this.item,this.page,this.numberFormat);
+  final Map<String,dynamic> line;
+  final _ReviewItem item;
+  final _SalesPendingApprovalsScreenState page;
+  final String numberFormat;
+  @override
+  Widget build(BuildContext context) {
+    final product = line['product'];
+    final showParts = page._showParts;
+    final qty = (line['base_qty'] as num?) ?? 0;
+    final stock = page._stockByKey['${item.key}|${line['product_id']}'];
+    return Padding(padding: DocumentUi.inset.copyWith(bottom: DocumentUi.sm),
+      child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+        if(item.documentType == 'CASH_RECEIPT')
+          DocumentPair.amount("${line['inv_bill_no']} · ${line['inv_bill_date']}",
+            "${AppNumberFormat.amount(line['applied_amount_local'] ?? 0,numberFormat)} local")
+        else ...[
+          DocumentText("${product?['product_code'] ?? ''} ${product?['product_name'] ?? '—'}",bold:true),
+          if (showParts && product?['part_number'] != null)
+            DocumentText("Part ${product['part_number']}",color:muted,size:DocumentUi.label),
+          Wrap(alignment:WrapAlignment.spaceBetween,spacing: DocumentUi.sm,children:[
+            DocumentText('Qty ${AppNumberFormat.amount(qty,numberFormat)}'),
+            if(stock != null) DocumentText('On hand ${AppNumberFormat.amount(stock,numberFormat)}',
+              color:stock < qty ? DocumentUi.warning : muted,bold:stock < qty),
+          ]),
+        ],
+      ]));
   }
 }

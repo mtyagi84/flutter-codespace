@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart' show pine;
+import 'sales_transaction_list.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../../../core/layout/screen_header.dart';
@@ -37,9 +39,15 @@ class _CreditSalesInvoiceListScreenState extends ConsumerState<CreditSalesInvoic
   @override String get screenName => RouteNames.creditSalesInvoices;
 
   @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
+  }
+
+  @override
   ScreenHeaderInfo buildScreenHeader() => ScreenHeaderInfo(
         title: 'Credit Sales Invoice',
-        actions: canAdd
+        mobileBackgroundColor: pine,
+    actions: !Responsive.isMobile(context) && canAdd
             ? [
                 Padding(
                   padding: const EdgeInsets.only(right: 8),
@@ -81,7 +89,10 @@ class _CreditSalesInvoiceListScreenState extends ConsumerState<CreditSalesInvoic
     super.dispose();
   }
 
+  int _loadVersion = 0;
   Future<void> _load() async {
+    if (!mounted) return;
+    final version = ++_loadVersion;
     final session = ref.read(sessionProvider)!;
     setState(() { _loading = true; _error = null; });
     try {
@@ -92,16 +103,17 @@ class _CreditSalesInvoiceListScreenState extends ConsumerState<CreditSalesInvoic
         ),
         ref.read(syncEngineProvider).pendingDocumentIds('SALES_INVOICE'),
       ]);
-      if (mounted) {
+      if (mounted && version == _loadVersion) {
         setState(() {
+          _deliveryStatusByInvoice = {};
           _rows       = results[0] as List<SalesInvoiceHeader>;
           _pendingIds = results[1] as Set<String>;
           _loading    = false;
         });
       }
-      unawaited(_loadDeliveryStatuses(session));
+      if (mounted && version == _loadVersion) unawaited(_loadDeliveryStatuses(session, version));
     } catch (e) {
-      if (mounted) setState(() { _loading = false; _error = 'Could not load invoices: $e'; });
+      if (mounted && version == _loadVersion) setState(() { _loading = false; _error = 'Could not load invoices: $e'; });
     }
   }
 
@@ -110,14 +122,14 @@ class _CreditSalesInvoiceListScreenState extends ConsumerState<CreditSalesInvoic
   /// Credit Sales Invoice is DEFERRED by construction (migration 146), so
   /// this badge is always relevant here, unlike Quick Invoice where it only
   /// applies to companies configured for deferred dispatch.
-  Future<void> _loadDeliveryStatuses(UserSession session) async {
+  Future<void> _loadDeliveryStatuses(UserSession session, int version) async {
     final invoiceNos = _rows.map((r) => r.invoiceNo).toList();
     if (invoiceNos.isEmpty) return;
     try {
       final rows = await ref.read(salesDeliveryRepositoryProvider).getDeliveryStatusForInvoices(
         clientId: session.clientId, companyId: session.companyId, invoiceNos: invoiceNos,
       );
-      if (mounted) {
+      if (mounted && version == _loadVersion) {
         setState(() => _deliveryStatusByInvoice = {
           for (final r in rows) r['invoice_no'] as String: r['delivery_status'] as String,
         });
@@ -192,6 +204,27 @@ class _CreditSalesInvoiceListScreenState extends ConsumerState<CreditSalesInvoic
     final isOffline = session?.offlineMode ?? false;
     final rows = _filtered;
     final isMobile = Responsive.isMobile(context);
+
+    if (isMobile) {
+      return SalesTransactionList<SalesInvoiceHeader>(
+        rows: rows, label: 'credit invoice', hint: 'Invoice or customer', icon: Icons.receipt_long_outlined,
+        search: _searchCtrl, status: _filterStatus, refresh: _load,
+        tabs: {null: 'All', for (final key in _statusColors.keys) key: _statusLabel(key)},
+        change: (status) {
+          if (status == _filterStatus) return;
+          setState(() => _filterStatus = status);
+          _load();
+        },
+        loading: _loading, failed: _error != null, create: canAdd ? _openNew : null,
+        item: (r) => SalesTransactionCard(
+          title: r.customerName, number: r.invoiceNo, date: _displayDate(r.invoiceDate),
+          amount: '${r.currencyId} ${AppNumberFormat.amount(r.grandTotal, session?.numberFormat ?? 'INTERNATIONAL')}',
+          status: _statusLabel(r.status), pending: _pendingIds.contains(r.invoiceNo),
+          detail: switch (_deliveryStatusByInvoice[r.invoiceNo]) { 'DELIVERED' => 'Delivered', 'PARTIALLY_DELIVERED' => 'Partially delivered', 'PENDING' => 'Pending delivery', _ => null },
+          tap: () => _openEdit(r),
+        ),
+      );
+    }
 
     final statusField = SakalFieldCard(
       label: 'Status', editable: true,

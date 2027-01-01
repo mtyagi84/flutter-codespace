@@ -128,7 +128,8 @@ class SalesReturnRemoteDs {
       'is_deleted': 'eq.false',
       'select':     'serial_no,product_id,barcode,uom_id,uom_conversion_factor,base_qty,rate,'
           'tax_group_id,gross_amount,tax_amount,final_amount,charge_amount,landed_amount,'
-          'product:rim_products!product_id(product_code,product_name,tracking_type),'
+          'product:rim_products!product_id(product_code,product_name,tracking_type,part_number,base_uom_id,barcode,'
+          'uoms:rim_product_uom(uom_id,barcode)),'
           'uom:rim_common_masters!uom_id(description)',
       'order':      'serial_no.asc',
     });

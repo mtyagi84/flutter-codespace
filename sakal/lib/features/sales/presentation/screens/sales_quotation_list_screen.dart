@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart' show pine;
+import 'sales_transaction_list.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../../../core/layout/screen_header.dart';
@@ -29,9 +31,15 @@ class _SalesQuotationListScreenState extends ConsumerState<SalesQuotationListScr
   @override String get screenName => RouteNames.salesQuotations;
 
   @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
+  }
+
+  @override
   ScreenHeaderInfo buildScreenHeader() => ScreenHeaderInfo(
         title: 'Sales Quotation',
-        actions: canAdd
+        mobileBackgroundColor: pine,
+    actions: !Responsive.isMobile(context) && canAdd
             ? [
                 Padding(
                   padding: const EdgeInsets.only(right: 8),
@@ -76,7 +84,10 @@ class _SalesQuotationListScreenState extends ConsumerState<SalesQuotationListScr
     super.dispose();
   }
 
+  int _loadVersion = 0;
   Future<void> _load() async {
+    if (!mounted) return;
+    final version = ++_loadVersion;
     final session = ref.read(sessionProvider)!;
     setState(() { _loading = true; _error = null; });
     try {
@@ -86,7 +97,7 @@ class _SalesQuotationListScreenState extends ConsumerState<SalesQuotationListScr
         ),
         ref.read(syncEngineProvider).pendingDocumentIds('SALES_QUOTATION'),
       ]);
-      if (mounted) {
+      if (mounted && version == _loadVersion) {
         setState(() {
           _rows       = results[0] as List<SalesQuotationHeader>;
           _pendingIds = results[1] as Set<String>;
@@ -94,7 +105,7 @@ class _SalesQuotationListScreenState extends ConsumerState<SalesQuotationListScr
         });
       }
     } catch (e) {
-      if (mounted) setState(() { _loading = false; _error = 'Could not load quotations: $e'; });
+      if (mounted && version == _loadVersion) setState(() { _loading = false; _error = 'Could not load quotations: $e'; });
     }
   }
 
@@ -144,10 +155,32 @@ class _SalesQuotationListScreenState extends ConsumerState<SalesQuotationListScr
 
   @override
   Widget build(BuildContext context) {
+    refreshScreenHeader();
     final session   = ref.watch(sessionProvider);
     final isOffline = session?.offlineMode ?? false;
     final rows = _filtered;
     final isMobile = Responsive.isMobile(context);
+
+    if (isMobile) {
+      return SalesTransactionList<SalesQuotationHeader>(
+        rows: rows, label: 'quotation', hint: 'Quotation or customer', icon: Icons.request_quote_outlined,
+        search: _searchCtrl, status: _filterStatus, refresh: _load,
+        tabs: {null: 'All', for (final key in _statusColors.keys) key: _statusLabel(key)},
+        change: (status) {
+          if (status == _filterStatus) return;
+          setState(() => _filterStatus = status);
+          _load();
+        },
+        loading: _loading, failed: _error != null, create: canAdd ? _openNew : null,
+        item: (r) => SalesTransactionCard(
+          title: r.partyName, number: r.quotationNo, date: _displayDate(r.quotationDate),
+          amount: '${r.currencyId} ${AppNumberFormat.amount(r.grandTotal, session?.numberFormat ?? 'INTERNATIONAL')}',
+          status: _statusLabel(r.status), pending: _pendingIds.contains(r.quotationNo),
+          expired: _isExpired(r), detail: r.validUntilDate == null ? null : 'Valid until ${_displayDate(r.validUntilDate)}',
+          tap: () => _openEdit(r),
+        ),
+      );
+    }
 
     final statusField = SakalFieldCard(
       label: 'Status', editable: true,
@@ -182,7 +215,7 @@ class _SalesQuotationListScreenState extends ConsumerState<SalesQuotationListScr
     // Title + New Quotation button live in the shared TopBar via
     // ScreenHeaderMixin (see CLAUDE.md's "Screen header" pattern) — not
     // rendered here as body content.
-    refreshScreenHeader();
+
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,

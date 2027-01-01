@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'sales_touch_form.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/errors/error_presenter.dart';
@@ -70,6 +72,11 @@ class _CashReceiptEntryScreenState extends ConsumerState<CashReceiptEntryScreen>
   String get screenName => RouteNames.salesReceipts;
 
   @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
+  }
+
+  @override
   ScreenHeaderInfo buildScreenHeader() {
     // Desktop-only (user-confirmed) — all action buttons consolidated into
     // the TopBar via SakalHeaderActionButton for consistent label+icon
@@ -80,6 +87,7 @@ class _CashReceiptEntryScreenState extends ConsumerState<CashReceiptEntryScreen>
     final canSaveNow = !locked && canAdd;
     final showDesktopActions = !Responsive.isMobile(context);
     return ScreenHeaderInfo(
+      mobileBackgroundColor: pine,
       title: _receiptNo ?? 'New Cash Receipt',
       badgeText: _status,
       badgeColor: _status == 'APPROVED' ? AppColors.positive : AppColors.secondary,
@@ -593,6 +601,10 @@ class _CashReceiptEntryScreenState extends ConsumerState<CashReceiptEntryScreen>
   }
 
   void _showSnack(String msg, {Color? color}) {
+    if (mounted && color == AppColors.negative && Responsive.isMobile(context)) {
+      salesProblem(context, msg);
+      return;
+    }
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg), backgroundColor: color));
   }
@@ -614,6 +626,23 @@ class _CashReceiptEntryScreenState extends ConsumerState<CashReceiptEntryScreen>
   // nest a second app bar under the shell's, which is not how Sales
   // Delivery/Return/Invoice (or any other entry screen) are built.
 
+  Future<void> _reviewReceipt() async {
+    if (_saving || _loadingBills || !canAdd || _status != 'DRAFT') return;
+    final accepted = await salesReview(context, 'Review receipt', [
+      DocumentPair('Customer', _customerDisplay ?? '—'),
+      DocumentPair('Location', _locationName ?? '—'),
+      DocumentPair('Date', _displayDate(_receiptDate)),
+      if (_localAmount > 0) DocumentPair.amount('Local cash', '${_localCcy ?? ''} ${AppNumberFormat.amount(_localAmount, _numberFormat)}'),
+      if (_baseAmount > 0) DocumentPair.amount('Base cash', '${_baseCcy ?? ''} ${AppNumberFormat.amount(_baseAmount, _numberFormat)}'),
+      const Divider(),
+      for (final bill in _bills.where((b) => b.applyLocal > 0))
+        DocumentPair.amount(bill.invBillNo, AppNumberFormat.amount(bill.applyLocal, _numberFormat)),
+      DocumentPair.amount('Total applied', '${_localCcy ?? ''} ${AppNumberFormat.amount(_appliedTotal, _numberFormat)}'),
+      if (!_totalsMatch) const DocumentNote('The applied amount must match the cash received.'),
+    ], 'Save & collect');
+    if (accepted && mounted && canAdd && !_saving && _status == 'DRAFT') await _saveAndApprove();
+  }
+
   @override
   Widget build(BuildContext context) {
     // Title/status badge/Save & Collect/Print now live in the shared TopBar
@@ -624,6 +653,35 @@ class _CashReceiptEntryScreenState extends ConsumerState<CashReceiptEntryScreen>
     final locked = _status != 'DRAFT';
     final canSave = !locked && canAdd;
     final isMobile = Responsive.isMobile(context);
+
+    if (isMobile) {
+      if (_loading) return const DocumentLoading();
+      if (_error != null) return DocumentLoadProblem(_error!, _init);
+      if (_quickSetupMissing && !locked) {
+        return const Center(child: Padding(padding: DocumentUi.inset, child: DocumentNote(
+          'Ask an admin to set your location and local and base cash accounts in Quick Invoice Setup before collecting cash.')));
+      }
+      return SalesTouchForm(
+        total: 'Receipt total · local', amount: '${_localCcy ?? ''} ${AppNumberFormat.amount(_headerTotalLocal, _numberFormat)}',
+        busy: _saving || _loadingBills, message: _actionError, label: 'Review',
+        primary: canSave ? _reviewReceipt : null,
+        children: [
+          SalesLookup(title: 'Customer', value: _customerDisplay, locked: !canSave,
+            label: (row) => salesAccountLabel(row['account'] as Map<String, dynamic>? ?? {}),
+            lookup: (q) => _searchCustomers(q.text), choose: (row) {
+              _billSearchCtrl.clear();
+              _billSearchText = '';
+              _onCustomerSelected(row);
+            }),
+          DocumentSection(Icons.storefront_outlined, 'Date & cash accounts',
+            Padding(padding: DocumentUi.inset, child: _buildPrefillSection()),
+            note: '${_locationName ?? '—'} · ${_displayDate(_receiptDate)}'),
+          DocumentPanel(_buildCashHeaderSection(!canSave)),
+          if (_customerId != null) _buildPendingBillsSection(!canSave),
+          if (_status == 'APPROVED') _buildPostedVoucherSection(),
+        ],
+      );
+    }
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -687,7 +745,7 @@ class _CashReceiptEntryScreenState extends ConsumerState<CashReceiptEntryScreen>
     final localCashField = SakalFieldCard.readOnly(label: 'Local Cash Account', value: _localCashAccountDisplay ?? '—');
     final baseCashField = SakalFieldCard.readOnly(label: 'Base Cash Account', value: _baseCashAccountDisplay ?? '—');
     final dateField = InkWell(
-      onTap: (_status == 'DRAFT') ? _pickDate : null,
+      onTap: _status == 'DRAFT' && (!isMobile || canAdd) ? _pickDate : null,
       child: SakalFieldCard.readOnly(label: 'Receipt Date', value: _displayDate(_receiptDate)),
     );
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -700,7 +758,7 @@ class _CashReceiptEntryScreenState extends ConsumerState<CashReceiptEntryScreen>
   Widget _buildCashHeaderSection(bool locked) {
     final isMobile = Responsive.isMobile(context);
     final localAmountField = SakalFieldCard(
-      label: 'Cash Received (Local${_localCcy != null ? ' — $_localCcy' : ''})',
+      label: isMobile ? 'Local ${_localCcy ?? ''}' : 'Cash Received (Local${_localCcy != null ? ' — $_localCcy' : ''})',
       editable: !locked,
       numeric: true,
       child: TextFormField(
@@ -714,7 +772,7 @@ class _CashReceiptEntryScreenState extends ConsumerState<CashReceiptEntryScreen>
       ),
     );
     final baseAmountField = SakalFieldCard(
-      label: 'Cash Received (Base${_baseCcy != null ? ' — $_baseCcy' : ''})',
+      label: isMobile ? 'Base ${_baseCcy ?? ''}' : 'Cash Received (Base${_baseCcy != null ? ' — $_baseCcy' : ''})',
       editable: !locked,
       numeric: true,
       child: TextFormField(
@@ -737,6 +795,12 @@ class _CashReceiptEntryScreenState extends ConsumerState<CashReceiptEntryScreen>
       editable: !locked,
       child: TextFormField(controller: _remarksCtrl, enabled: !locked, decoration: SakalFieldCard.bareDecoration),
     );
+    if (isMobile) {
+      return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        const DocumentText('Cash received', bold: true), space,
+        SalesFields([localAmountField, baseAmountField]), space, remarksField,
+      ]);
+    }
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       SakalFieldRow(isMobile: isMobile, children: [localAmountField, baseAmountField, totalField]),
       const SizedBox(height: 12),
@@ -795,6 +859,12 @@ class _CashReceiptEntryScreenState extends ConsumerState<CashReceiptEntryScreen>
       label: const Text('Auto-Apply (Oldest First)'),
     );
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      if (isMobile) ...[
+        DocumentAmountRow(const DocumentText('Applied', bold: true),
+          '${AppNumberFormat.amount(_appliedTotal, _numberFormat)} / ${AppNumberFormat.amount(_headerTotalLocal, _numberFormat)}',
+          color: _totalsMatch ? green : DocumentUi.warning),
+        const DocumentText('Pending invoices', bold: true),
+      ] else
       Row(children: [
         const Expanded(child: Text('Pending Invoices', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700))),
         Text(
@@ -883,6 +953,16 @@ class _CashReceiptEntryScreenState extends ConsumerState<CashReceiptEntryScreen>
             ),
           );
 
+    if (isMobile) {
+      return Padding(padding: const EdgeInsets.only(top: DocumentUi.sm),
+        child: DocumentPanel(Column(children: [
+          Row(children: [
+            Expanded(child: DocumentText('${bill.invBillNo} · ${bill.invBillDate}', bold: true)),
+            if (!locked) fullAmountToggle,
+          ]),
+          SalesFields([balancePartyField, balanceBaseField, balanceLocalField, applyField]),
+        ]), key: ObjectKey(bill)));
+    }
     return Card(
       elevation: 0,
       margin: const EdgeInsets.only(bottom: 8),
@@ -942,6 +1022,10 @@ class _CashReceiptEntryScreenState extends ConsumerState<CashReceiptEntryScreen>
         } else {
           totalCredit += amount;
         }
+      }
+      if (Responsive.isMobile(context)) {
+        return SalesVoucher(voucherNo, lines, _numberFormat,
+          debit: totalDebit, credit: totalCredit);
       }
       return Padding(
         padding: const EdgeInsets.only(bottom: 16),

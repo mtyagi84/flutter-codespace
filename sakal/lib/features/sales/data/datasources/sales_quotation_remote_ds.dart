@@ -1,3 +1,5 @@
+import '../../../../core/utils/product_lookup.dart';
+import '../../../../core/network/product_lookup_remote.dart';
 import 'package:dio/dio.dart';
 import '../../../../core/network/dio_client.dart';
 import '../models/sales_quotation_header.dart';
@@ -101,7 +103,7 @@ class SalesQuotationRemoteDs {
           'qty_pack,qty_loose,base_qty,rate,gross_amount,discount_percent,discount_amount,'
           'tax_group_id,tax_amount,final_amount,base_amount,local_amount,charge_amount,landed_amount,'
           'converted_qty,remarks,'
-          'product:rim_products!product_id(product_code,product_name,sales_tax_group_id),'
+          'product:rim_products!product_id(product_code,product_name,sales_tax_group_id,part_number),'
           'uom:rim_common_masters!uom_id(description),'
           'tax_group:rim_tax_groups!tax_group_id(group_name)',
       'order':          'serial_no.asc',
@@ -184,6 +186,7 @@ class SalesQuotationRemoteDs {
     required String clientId,
     required String companyId,
     String? search,
+    ProductLookup? lookup,
   }) async {
     final params = <String, dynamic>{
       'client_id':  'eq.$clientId',
@@ -200,6 +203,7 @@ class SalesQuotationRemoteDs {
       'order':      'product_code.asc',
       'limit':      '500',
     };
+    if (lookup != null) return lookupProducts(_dio, params, lookup, search);
     if (search != null && search.isNotEmpty) {
       params['or'] = '(product_code.ilike.*$search*,product_name.ilike.*$search*)';
     }

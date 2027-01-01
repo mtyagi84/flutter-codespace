@@ -2,6 +2,11 @@ import 'dart:async';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show listEquals;
+import 'sales_touch_form.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
+import '../../../../core/widgets/mobile_product_picker.dart';
+import '../../../../core/utils/product_lookup.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/errors/error_presenter.dart';
 import '../../../../core/layout/screen_header.dart';
@@ -27,7 +32,6 @@ import '../../../../core/widgets/sakal_field_card.dart';
 import '../../../../core/widgets/sakal_field_row.dart';
 import '../../../../core/widgets/sakal_financial_summary_card.dart';
 import '../../../../core/widgets/sakal_header_action_button.dart';
-import '../../../../core/widgets/sakal_line_item_card.dart';
 import '../../../../core/widgets/sakal_scrollable_table.dart';
 import '../../../../core/widgets/sakal_table_header_bar.dart';
 import '../../domain/repositories/sales_quotation_repository.dart';
@@ -40,6 +44,7 @@ class _QuotationLineRow {
   final TextEditingController barcodeCtrl = TextEditingController();
   final FocusNode barcodeFocusNode = FocusNode();
   BarcodeScanFieldController? barcodeScan; // wired once onBarcodeSubmitted is in scope
+  String? partNumber;
   String? matchedBarcode; // exact barcode string that resolved this line's product/UOM
   String? uomId;
   String? uomLabel;
@@ -114,6 +119,11 @@ class _SalesQuotationEntryScreenState extends ConsumerState<SalesQuotationEntryS
   @override String get screenName => RouteNames.salesQuotations;
 
   @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
+  }
+
+  @override
   ScreenHeaderInfo buildScreenHeader() {
     final badge = _status != 'DRAFT' || _quotationNo != null ? (_isExpired ? 'EXPIRED' : _status) : null;
     // Desktop-only (user-confirmed) — all action buttons consolidated into
@@ -128,6 +138,7 @@ class _SalesQuotationEntryScreenState extends ConsumerState<SalesQuotationEntryS
     final showAcceptRejectNow = !isOffline && _status == 'SENT' && canEdit;
     final showDesktopActions  = !Responsive.isMobile(context);
     return ScreenHeaderInfo(
+      mobileBackgroundColor: pine,
       title: _quotationNo != null ? 'Sales Quotation · $_quotationNo' : 'New Sales Quotation',
       subtitle: badge == null ? 'Unsaved draft' : null,
       badgeText: badge?.replaceAll('_', ' '),
@@ -239,6 +250,25 @@ class _SalesQuotationEntryScreenState extends ConsumerState<SalesQuotationEntryS
   bool    _approving = false;
   bool    _statusUpdating = false;
   bool    _printing = false;
+
+  List<Object?> _savedValues = const [];
+
+  List<Object?> _formValues() => [
+    _locationId, _quotationDate, _validUntilDate, _customerType, _customerId,
+    _partyNameCtrl.text, _partyPhoneCtrl.text, _partyEmailCtrl.text, _partyAddressCtrl.text,
+    _salesPersonId, _quotationCurrencyId, _rateToBaseCtrl.text, _rateToLocalCtrl.text,
+    _paymentTermsCtrl.text, _deliveryTermsCtrl.text, _remarksCtrl.text,
+    for (final l in _lines)
+      (l.productId, l.uomId, l.matchedBarcode, l.qtyPackCtrl.text, l.qtyLooseCtrl.text,
+       l.rateCtrl.text, l.discountPctCtrl.text, l.taxGroupId),
+    for (final c in _charges) (c.chargeId, c.amountOrPercent, c.valueCtrl.text),
+  ];
+
+  bool _checkSavedDraft() {
+    if (listEquals(_savedValues, _formValues())) return true;
+    salesProblem(context, 'Save your changes before approving this draft.');
+    return false;
+  }
 
   bool get _isNew => _quotationNo == null;
 
@@ -368,6 +398,7 @@ class _SalesQuotationEntryScreenState extends ConsumerState<SalesQuotationEntryS
       final product = sl['product'] as Map<String, dynamic>?;
       final uom     = sl['uom'] as Map<String, dynamic>?;
       final row = _newLineRow()
+        ..partNumber = product?['part_number'] as String?
         ..productId = sl['product_id'] as String?
         ..productDisplay = product != null ? '[${product['product_code']}] ${product['product_name']}' : ''
         ..uomId = sl['uom_id'] as String?
@@ -405,7 +436,7 @@ class _SalesQuotationEntryScreenState extends ConsumerState<SalesQuotationEntryS
       _charges.add(row);
     }
 
-    if (mounted) setState(() => _loading = false);
+    if (mounted) setState(() { _savedValues = _formValues(); _loading = false; });
   }
 
   Future<void> _loadCustomerInfo(String customerId) async {
@@ -518,7 +549,31 @@ class _SalesQuotationEntryScreenState extends ConsumerState<SalesQuotationEntryS
   bool _isDuplicateProduct(String productId, {_QuotationLineRow? excluding}) =>
       _lines.any((l) => l != excluding && l.productId == productId);
 
-  Future<void> _onProductSelected(_QuotationLineRow row, Map<String, dynamic> product) async {
+  Future<void> _pickMobileProduct(bool camera) async {
+    final session = ref.read(sessionProvider)!;
+    final ds = _ds;
+    final product = await MobileProductPicker(
+      lookup: ProductLookup(barcodes: session.enableBarcode, partNumbers: session.enablePartNumber),
+      load: (query, flags) => ds.getProductsForPicker(clientId: session.clientId,
+          companyId: session.companyId, search: query, lookup: flags),
+      startCamera: camera,
+    ).open(context);
+    if (!mounted || product == null || session != ref.read(sessionProvider) ||
+        _status != 'DRAFT' || !(_isNew ? canAdd : canEdit)) {
+      return;
+    }
+    if (_isDuplicateProduct(product['id'] as String)) {
+      salesProblem(context, 'This product is already on the quotation. Edit its quantity instead.');
+      return;
+    }
+    final row = _lines.where((l) => l.productId == null).firstOrNull ?? _newLineRow();
+    if (!_lines.contains(row)) _lines.add(row);
+    row.qtyPackCtrl.text = '1';
+    await _onProductSelected(row, product, fromPicker: true);
+    if (mounted) revealSalesLine(row);
+  }
+
+  Future<void> _onProductSelected(_QuotationLineRow row, Map<String, dynamic> product, {bool fromPicker = false}) async {
     final productId = product['id'] as String;
     if (_isDuplicateProduct(productId, excluding: row)) {
       _showSnack('This product is already on another line — edit that line\'s quantity instead.', color: AppColors.negative);
@@ -530,6 +585,13 @@ class _SalesQuotationEntryScreenState extends ConsumerState<SalesQuotationEntryS
       row.uomId = product['base_uom_id'] as String?;
       final uom = product['uom'] as Map<String, dynamic>?;
       row.uomLabel = uom?['description'] as String?;
+      if (fromPicker) {
+        row.partNumber = product['part_number'] as String?;
+        row.matchedBarcode = product['matched_barcode'] as String?;
+        row.uomId = product['matched_uom_id'] as String? ?? row.uomId;
+        row.uomLabel = product['matched_uom_label'] as String? ?? row.uomLabel;
+        row.uomConversionFactor = (product['matched_uom_conversion_factor'] as num? ?? 1).toDouble();
+      }
       row.taxGroupId ??= product['sales_tax_group_id'] as String?;
     });
     unawaited(_resolvePrice(row));
@@ -555,7 +617,7 @@ class _SalesQuotationEntryScreenState extends ConsumerState<SalesQuotationEntryS
         asOfDate: _fmtDate(_quotationDate),
         currencyCode: _quotationCurrencyCode!,
       );
-      if (!mounted) return;
+      if (!mounted || !_lines.contains(row)) return;
       setState(() {
         row.priceLoading = false;
         if (price != null) row.rateCtrl.text = (price['selling_price'] as num).toString();
@@ -670,6 +732,11 @@ class _SalesQuotationEntryScreenState extends ConsumerState<SalesQuotationEntryS
       _showSnack('Valid Until date cannot be before the Quotation date.', color: AppColors.negative);
       return false;
     }
+    if (Responsive.isMobile(context) && _lines.any((l) => l.productId != null &&
+        (!l.baseQty.isFinite || l.baseQty <= 0 || l.qtyPack < 0 || l.qtyLoose < 0))) {
+      salesProblem(context, 'Enter a positive quantity for each product or remove it.');
+      return false;
+    }
     final validLines = _lines.where((l) => l.productId != null && l.baseQty > 0).toList();
     if (validLines.isEmpty) { _showSnack('Add at least one line with a product and quantity.', color: AppColors.negative); return false; }
     for (final l in validLines) {
@@ -781,7 +848,7 @@ class _SalesQuotationEntryScreenState extends ConsumerState<SalesQuotationEntryS
         final quotationNo = await _ds.save(header: header, lines: lines, charges: charges, userId: session.userId);
         unawaited(_ds.cacheQuotationLocally(effectiveQuotationNo: quotationNo, header: header, lines: lines, charges: charges));
         if (mounted) {
-          setState(() { _quotationNo = quotationNo; _saving = false; });
+          setState(() { _quotationNo = quotationNo; _savedValues = _formValues(); _saving = false; });
           _showSnack('Sales Quotation $quotationNo saved.', color: AppColors.positive);
         }
       }
@@ -797,6 +864,7 @@ class _SalesQuotationEntryScreenState extends ConsumerState<SalesQuotationEntryS
   }
 
   Future<void> _approve() async {
+    if (Responsive.isMobile(context) && !_checkSavedDraft()) return;
     if (_quotationNo == null) {
       final saved = await _saveDraft();
       if (!saved) return;
@@ -806,6 +874,7 @@ class _SalesQuotationEntryScreenState extends ConsumerState<SalesQuotationEntryS
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (_) => AlertDialog(
+        scrollable: Responsive.isMobile(context),
         title: const Text('Approve Sales Quotation'),
         content: const Text('Once approved, this quotation can be sent to the customer and can no longer be edited. Continue?'),
         actions: [
@@ -975,6 +1044,10 @@ class _SalesQuotationEntryScreenState extends ConsumerState<SalesQuotationEntryS
   }
 
   void _showSnack(String msg, {Color? color}) {
+    if (mounted && color == AppColors.negative && Responsive.isMobile(context)) {
+      salesProblem(context, msg);
+      return;
+    }
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg), backgroundColor: color));
   }
@@ -1006,6 +1079,32 @@ class _SalesQuotationEntryScreenState extends ConsumerState<SalesQuotationEntryS
     // "Screen header" pattern. Mobile keeps this body-level Wrap row since
     // there's no spare AppBar width there.
     refreshScreenHeader();
+
+    if (isMobile) {
+      if (_loading) return const DocumentLoading();
+      if (_error != null) return DocumentLoadProblem(_error!, _init);
+      final amount = AppNumberFormat.amount(_grandTotal, session?.numberFormat ?? 'INTERNATIONAL');
+      return SalesTouchForm(
+        busy: _saving || _approving || _statusUpdating || _lines.any((r) => r.priceLoading),
+        total: 'Quotation total', amount: '${_quotationCurrencyCode ?? ''} $amount',
+        primary: canSave ? _saveDraft : showApprove ? _approve : showSend ? () => _updateStatus('SENT') : null,
+        label: canSave ? 'Save draft' : showApprove ? 'Approve' : 'Send to customer',
+        message: _actionError,
+        more: {
+          if (canSave && showApprove) 'Approve saved draft': _approve,
+          if (showAcceptReject) 'Mark accepted': () => _updateStatus('ACCEPTED'),
+          if (showAcceptReject) 'Mark rejected': () => _updateStatus('REJECTED'),
+        },
+        children: [
+          _buildHeaderCard(!canSave, true),
+          if (canSave) SalesFindItem(find: _pickMobileProduct, barcode: showBarcode),
+          _buildLinesCard(!canSave, showLooseQty, showBarcode, true),
+          DocumentSection(Icons.add_card_outlined, 'Additional charges', _buildChargesCard(!canSave, true),
+            note: _charges.isEmpty ? null : '${_charges.length} charges'),
+          DocumentSection(Icons.calculate_outlined, 'Quotation totals', _buildTotalsCard()),
+        ],
+      );
+    }
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1181,7 +1280,7 @@ class _SalesQuotationEntryScreenState extends ConsumerState<SalesQuotationEntryS
     );
 
     final phoneField = SakalFieldCard(label: 'Phone', editable: !locked,
-        child: TextFormField(controller: _partyPhoneCtrl, enabled: !locked, decoration: bare, style: style));
+        child: TextFormField(controller: _partyPhoneCtrl, keyboardType: TextInputType.phone, enabled: !locked, decoration: bare, style: style));
     final emailField = SakalFieldCard(label: 'Email', editable: !locked,
         child: TextFormField(controller: _partyEmailCtrl, enabled: !locked, keyboardType: TextInputType.emailAddress, decoration: bare, style: style));
     final addressField = SakalFieldCard(label: 'Address', editable: !locked,
@@ -1216,6 +1315,47 @@ class _SalesQuotationEntryScreenState extends ConsumerState<SalesQuotationEntryS
 
     final remarksField = SakalFieldCard(label: 'Remarks', editable: !locked,
         child: TextFormField(controller: _remarksCtrl, enabled: !locked, decoration: bare, style: style));
+
+    if (isMobile) {
+      return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        SegmentedButton<String>(
+          style: salesSegmentStyle,
+          segments: const [
+            ButtonSegment(value: 'CUSTOMER', label: Text('Customer')),
+            ButtonSegment(value: 'PROSPECT', label: Text('Prospect')),
+          ],
+          selected: {_customerType},
+          onSelectionChanged: locked ? null : (s) => _onCustomerTypeChanged(s.first),
+        ),
+        space,
+        if (_customerType == 'CUSTOMER')
+          SalesLookup(title: 'Customer', value: _customerDisplay, locked: locked,
+            label: salesAccountLabel, choose: _onCustomerSelected,
+            lookup: (q) => salesCustomers(ref.read(accountsProvider.future), q))
+        else customerField,
+          if (_customerType == 'CUSTOMER' && _customerInfo != null) Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text(
+              'Credit Limit: ${(_customerInfo!['credit_limit'] as num?)?.toStringAsFixed(2) ?? '—'}'
+              '   ·   Credit Days: ${_customerInfo!['credit_days'] ?? '—'}'
+              '${_customerInfo!['is_credit_blocked'] == true ? '   ·   ⚠ CREDIT BLOCKED (info only, does not block a quotation)' : ''}',
+              style: TextStyle(fontSize: 11,
+                  color: _customerInfo!['is_credit_blocked'] == true ? AppColors.negative : AppColors.textSecondary),
+            ),
+          ),
+        space,
+        DocumentPanel(Column(children: [
+          SalesFields([quotationDateField, validUntilField]), space, locationField, space,
+          SalesFields([currencyField, if (showRate) rateField]),
+        ])),
+        space,
+        DocumentSection(Icons.notes_outlined, 'Contact, terms & notes',
+          Padding(padding: DocumentUi.inset, child: Column(children: [
+            salesPersonField, space, phoneField, space, emailField, space, addressField,
+            space, paymentTermsField, space, deliveryTermsField, space, remarksField,
+          ]))),
+      ]);
+    }
 
     return Card(
       elevation: 0,
@@ -1307,8 +1447,7 @@ class _SalesQuotationEntryScreenState extends ConsumerState<SalesQuotationEntryS
     // narrow test viewports, and a Row/Column can't reflow its own
     // columns onto multiple lines and stay a valid table, so horizontal
     // scroll is the fix here (see CLAUDE.md's "Line-items grid" pattern).
-    final lineWidgets = _lines.asMap().entries.map((entry) {
-              final idx = entry.key;
+    final lineWidgets = _lines.asMap().entries.where((e) => !isMobile || e.value.productId != null).map((entry) {
               final row = entry.value;
 
               final productField = SakalFieldCard(
@@ -1387,47 +1526,23 @@ class _SalesQuotationEntryScreenState extends ConsumerState<SalesQuotationEntryS
               final amountField = SakalFieldCard.readOnly(label: 'Amount', value: row.finalAmount.toStringAsFixed(2), numeric: true, showLabel: isMobile);
               final landedField = SakalFieldCard.readOnly(label: 'Landed', value: row.landedAmount.toStringAsFixed(2), numeric: true, showLabel: isMobile);
 
-              if (isMobile) {
-                // 2-column grid instead of a loose Wrap — predictable
-                // pairing (qty+rate, disc+tax, ...) instead of however the
-                // fields happen to wrap, reusing SakalFieldRow (already
-                // built for exactly "N children, mobile-first equal
-                // split") rather than a new layout primitive. Chunked
-                // rather than hand-paired so it stays correct regardless
-                // of which optional fields (barcode/qty loose/converted)
-                // are present for this particular line.
-                final secondaryFields = <Widget>[
-                  if (showBarcode) barcodeField,
-                  unitField,
-                  qtyPackField,
-                  if (showLooseQty) qtyLooseField,
-                  rateField,
-                  discField,
-                  taxGroupField,
-                  amountField,
-                  landedField,
-                  if (row.convertedQty > 0)
-                    SakalFieldCard.readOnly(label: 'Converted', value: row.convertedQty.toStringAsFixed(2), numeric: true, showLabel: isMobile),
-                ];
-                final pairedRows = <Widget>[];
-                for (var i = 0; i < secondaryFields.length; i += 2) {
-                  pairedRows.add(SakalFieldRow(
-                    isMobile: true,
-                    children: secondaryFields.sublist(i, (i + 2).clamp(0, secondaryFields.length)),
-                  ));
-                  if (i + 2 < secondaryFields.length) pairedRows.add(const SizedBox(height: 8));
-                }
-                return SakalLineItemCard(
-                  title: '${idx + 1}. ${row.productDisplay.isEmpty ? 'New Line' : row.productDisplay}',
-                  onDelete: locked ? null : () => _removeLine(row),
-                  fields: const [],
-                  body: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    productField,
-                    const SizedBox(height: 8),
-                    ...pairedRows,
-                  ]),
-                );
-              }
+      if (isMobile) {
+        return SalesLineEditor(
+          key: GlobalObjectKey(row), expanded: !locked && row == _lines.last && _quotationNo == null,
+          title: row.productDisplay, amount: row.finalAmount.toStringAsFixed(2),
+          detail: '${row.qtyPack} ${row.uomLabel ?? ''}${row.qtyLoose > 0 ? ' + ${row.qtyLoose} loose' : ''} × ${row.rate}',
+          remove: locked ? null : () => _removeLine(row),
+          editor: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            if (ref.read(sessionProvider)?.enablePartNumber == true && row.partNumber != null)
+              DocumentText('Part ${row.partNumber}', color: muted),
+            if (showBarcode && row.matchedBarcode != null) DocumentNote(row.matchedBarcode!),
+            SalesFields([qtyPackField, if (showLooseQty) qtyLooseField, rateField, discField]),
+            space, taxGroupField, space,
+            SalesFields([amountField, landedField, if (row.convertedQty > 0)
+              SakalFieldCard.readOnly(label: 'Converted', value: row.convertedQty.toStringAsFixed(2))]),
+          ]),
+        );
+      }
 
               // Desktop — a continuous row under _buildLinesHeader's dark
               // bar, same left-to-right column order/widths as that header
@@ -1468,6 +1583,13 @@ class _SalesQuotationEntryScreenState extends ConsumerState<SalesQuotationEntryS
                 ]),
               );
             }).toList();
+    if (isMobile) {
+      return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        if (lineWidgets.isNotEmpty) ...[
+          DocumentText('Items · ${lineWidgets.length}', bold: true), space, ...lineWidgets,
+        ],
+      ]);
+    }
     return Card(
       elevation: 0,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8), side: const BorderSide(color: AppColors.border)),
@@ -1562,11 +1684,13 @@ class _SalesQuotationEntryScreenState extends ConsumerState<SalesQuotationEntryS
 
   Widget _buildTotalsCard() {
     return SakalFinancialSummaryCard(
+      backgroundColor: Responsive.isMobile(context) ? pine : null,
+      adaptAmounts: Responsive.isMobile(context),
       currencyCode: _quotationCurrencyCode ?? '',
       total: _grandTotal,
       rows: [
         SakalSummaryRow(label: 'Subtotal', value: _grossTotal),
-        SakalSummaryRow(label: 'Discount', value: -_discountTotal, isNegative: true),
+        SakalSummaryRow(label: 'Discount', value: _discountTotal == 0 ? 0 : -_discountTotal, isNegative: _discountTotal != 0),
         SakalSummaryRow(label: 'Tax', value: _itemTaxTotal + _chargeTaxTotal),
         SakalSummaryRow(label: 'Charges', value: _chargesTotal),
       ],

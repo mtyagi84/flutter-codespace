@@ -107,7 +107,8 @@ class SalesInvoiceRemoteDs {
           'gross_amount,discount_percent,discount_amount,discount_given_by,'
           'tax_group_id,tax_amount,final_amount,base_amount,local_amount,charge_amount,landed_amount,'
           'source_quotation_line_serial,source_order_line_serial,remarks,'
-          'product:rim_products!product_id(product_code,product_name,tracking_type),'
+          'product:rim_products!product_id(product_code,product_name,tracking_type,part_number,base_uom_id,barcode,'
+          'uoms:rim_product_uom(uom_id,barcode)),'
           'uom:rim_common_masters!uom_id(description),'
           'tax_group:rim_tax_groups!tax_group_id(group_name),'
           'discount_giver:rim_users!discount_given_by(full_name)',
@@ -413,7 +414,8 @@ class SalesInvoiceRemoteDs {
       'select':         'serial_no,product_id,item_description,barcode,uom_id,uom_conversion_factor,'
           'base_qty,rate,discount_percent,discount_amount,'
           'tax_group_id,tax_amount,final_amount,base_amount,local_amount,'
-          'product:rim_products!product_id(product_code,product_name,tracking_type),'
+          'product:rim_products!product_id(product_code,product_name,tracking_type,part_number,base_uom_id,barcode,'
+          'uoms:rim_product_uom(uom_id,barcode)),'
           'uom:rim_common_masters!uom_id(description),'
           'tax_group:rim_tax_groups!tax_group_id(group_name)',
       'order':          'serial_no.asc',
@@ -455,7 +457,8 @@ class SalesInvoiceRemoteDs {
       'select':     'serial_no,product_id,item_description,barcode,uom_id,uom_conversion_factor,'
           'base_qty,rate,discount_percent,discount_amount,'
           'tax_group_id,tax_amount,final_amount,base_amount,local_amount,'
-          'product:rim_products!product_id(product_code,product_name,tracking_type),'
+          'product:rim_products!product_id(product_code,product_name,tracking_type,part_number,base_uom_id,barcode,'
+          'uoms:rim_product_uom(uom_id,barcode)),'
           'uom:rim_common_masters!uom_id(description),'
           'tax_group:rim_tax_groups!tax_group_id(group_name)',
       'order':      'serial_no.asc',

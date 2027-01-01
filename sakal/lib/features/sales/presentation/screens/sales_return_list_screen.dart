@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart' show pine;
+import 'sales_transaction_list.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../../../core/layout/screen_header.dart';
@@ -27,9 +29,15 @@ class _SalesReturnListScreenState extends ConsumerState<SalesReturnListScreen>
   @override String get screenName => RouteNames.salesReturns;
 
   @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
+  }
+
+  @override
   ScreenHeaderInfo buildScreenHeader() => ScreenHeaderInfo(
         title: 'Sales Return',
-        actions: canAdd
+        mobileBackgroundColor: pine,
+    actions: !Responsive.isMobile(context) && canAdd
             ? [
                 Padding(
                   padding: const EdgeInsets.only(right: 8),
@@ -69,18 +77,21 @@ class _SalesReturnListScreenState extends ConsumerState<SalesReturnListScreen>
     super.dispose();
   }
 
+  int _loadVersion = 0;
   Future<void> _load() async {
+    if (!mounted) return;
+    final version = ++_loadVersion;
     final session = ref.read(sessionProvider)!;
     setState(() { _loading = true; _error = null; });
     try {
       final results = await Future.wait([
         ref.read(salesReturnRepositoryProvider).listReturns(
           clientId: session.clientId, companyId: session.companyId,
-          search: _searchText.isNotEmpty ? _searchText : null, status: _filterStatus,
+          search: !Responsive.isMobile(context) && _searchText.isNotEmpty ? _searchText : null, status: _filterStatus,
         ),
         ref.read(syncEngineProvider).pendingDocumentIds('SALES_RETURN'),
       ]);
-      if (mounted) {
+      if (mounted && version == _loadVersion) {
         setState(() {
           _returns    = results[0] as List<SalesReturnHeader>;
           _pendingIds = results[1] as Set<String>;
@@ -88,7 +99,7 @@ class _SalesReturnListScreenState extends ConsumerState<SalesReturnListScreen>
         });
       }
     } catch (e) {
-      if (mounted) setState(() { _loading = false; _error = 'Could not load sales returns: $e'; });
+      if (mounted && version == _loadVersion) setState(() { _loading = false; _error = 'Could not load sales returns: $e'; });
     }
   }
 
@@ -96,7 +107,8 @@ class _SalesReturnListScreenState extends ConsumerState<SalesReturnListScreen>
     if (_searchText.isEmpty) return _returns;
     return _returns.where((r) =>
         r.returnNo.toLowerCase().contains(_searchText) ||
-        (r.invoiceNo ?? '').toLowerCase().contains(_searchText)).toList();
+        (r.invoiceNo ?? '').toLowerCase().contains(_searchText) ||
+        (Responsive.isMobile(context) && _customerLabel(r).toLowerCase().contains(_searchText))).toList();
   }
 
   Future<void> _openNew() async {
@@ -136,6 +148,27 @@ class _SalesReturnListScreenState extends ConsumerState<SalesReturnListScreen>
     refreshScreenHeader();
     final rows = _filtered;
     final isMobile = Responsive.isMobile(context);
+
+    if (isMobile) {
+      return SalesTransactionList<SalesReturnHeader>(
+        rows: rows, label: 'sales return', hint: 'Return, invoice or customer', icon: Icons.assignment_return_outlined,
+        search: _searchCtrl, status: _filterStatus, refresh: _load,
+        tabs: {null: 'All', for (final key in _statusColors.keys) key: _statusLabel(key)},
+        change: (status) {
+          if (status == _filterStatus) return;
+          setState(() => _filterStatus = status);
+          _load();
+        },
+        loading: _loading, failed: _error != null, create: canAdd ? _openNew : null,
+        item: (r) => SalesTransactionCard(
+          title: _customerLabel(r), number: r.returnNo, date: _displayDate(r.returnDate),
+          amount: r.returnTotal.toStringAsFixed(2),
+          status: _statusLabel(r.status), pending: _pendingIds.contains(r.returnNo),
+          detail: r.invoiceNo == null ? null : 'Invoice · ${r.invoiceNo}',
+          tap: () => _openEdit(r),
+        ),
+      );
+    }
 
     final statusField = SakalFieldCard(
       label: 'Status', editable: true,

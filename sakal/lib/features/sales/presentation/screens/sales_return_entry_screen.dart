@@ -3,6 +3,10 @@ import 'dart:async';
 import 'package:collection/collection.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show listEquals;
+import 'sales_touch_form.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
+import '../../../../core/utils/product_lookup.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/errors/error_presenter.dart';
 import '../../../../core/layout/screen_header.dart';
@@ -23,7 +27,7 @@ import '../../../../core/widgets/sakal_autocomplete.dart';
 import '../../../../core/widgets/sakal_field_card.dart';
 import '../../../../core/widgets/sakal_field_row.dart';
 import '../../../../core/widgets/sakal_header_action_button.dart';
-import '../../../../core/widgets/sakal_line_item_card.dart';
+import 'sales_source_search.dart';
 import '../../../../core/widgets/sakal_table_header_bar.dart';
 import '../../../../core/widgets/sakal_scrollable_table.dart';
 import '../../domain/repositories/sales_return_repository.dart';
@@ -66,6 +70,7 @@ class _SRLineRow {
   final double invoiceTaxAmount;
   final double invoiceFinalAmount;
   final String? barcode;
+  ProductRow sourceProduct = const {};
   final String trackingType;
   final int? existingLineSerialNo;
   final TextEditingController qtyPackCtrl;
@@ -73,6 +78,21 @@ class _SRLineRow {
   List<_SRBatchCandidate>  batchCandidates  = [];
   List<_SRSerialCandidate> serialCandidates = [];
   bool candidatesLoaded = false;
+  bool trackingFailed = false;
+
+  // The source states the remaining quantity in base units. Populate the
+  // two inputs without treating that balance as a count of whole packs.
+  void prefillMobileQuantity(bool packOnly) {
+    final factor = uomConversionFactor;
+    if (factor <= 0) return;
+    final split = !packOnly && factor > 1;
+    final packs = split ? (remainingReturnable / factor).floorToDouble() : remainingReturnable / factor;
+    qtyPackCtrl.text = packs == double.parse(packs.toStringAsFixed(2))
+        ? packs.toStringAsFixed(2) : packs.toString();
+    final loose = split ? remainingReturnable - packs * factor : 0.0;
+    qtyLooseCtrl.text = loose == double.parse(loose.toStringAsFixed(2))
+        ? loose.toStringAsFixed(2) : loose.toStringAsFixed(4);
+  }
 
   _SRLineRow({
     required this.invoiceLineSerial,
@@ -167,11 +187,17 @@ class _SalesReturnEntryScreenState extends ConsumerState<SalesReturnEntryScreen>
   @override String get screenName => RouteNames.salesReturns;
 
   @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
+  }
+
+  @override
   ScreenHeaderInfo buildScreenHeader() {
     final canSaveNow    = _status == 'DRAFT' && (_isNew ? canAdd : canEdit);
     final canApproveNow = _status == 'DRAFT' && canApprove && !_isNew;
     final showDesktopActions = !Responsive.isMobile(context);
     return ScreenHeaderInfo(
+      mobileBackgroundColor: pine,
       title: _returnNo != null ? 'Sales Return · $_returnNo' : 'New Sales Return',
       subtitle: _status != 'APPROVED' ? (_returnNo != null ? 'Draft' : 'Unsaved draft') : null,
       badgeText: _status == 'APPROVED' ? _status : null,
@@ -225,6 +251,24 @@ class _SalesReturnEntryScreenState extends ConsumerState<SalesReturnEntryScreen>
   final Map<String, List<Map<String, dynamic>>> _voucherLines = {};
   bool _loadingVoucherLines = false;
 
+  List<Object?> _savedValues = const [];
+
+  List<Object?> _formValues() => [
+    _invoiceNo, _invoiceDate, _returnDate, _reason, _remarksCtrl.text,
+    _refundBaseCtrl.text, _refundLocalCtrl.text,
+    for (final l in _lines) ...[
+      (l.invoiceLineSerial, l.qtyPackCtrl.text, l.qtyLooseCtrl.text),
+      for (final b in l.batchCandidates) (b.batchNo, b.qtyCtrl.text),
+      for (final s in l.serialCandidates) (s.serialNo, s.selected),
+    ],
+  ];
+
+  bool _checkSavedDraft() {
+    if (listEquals(_savedValues, _formValues())) return true;
+    salesProblem(context, 'Save your changes before approving this draft.');
+    return false;
+  }
+
   bool get _isNew => _returnNo == null;
   bool get _showRefundFields => _saleType == 'CASH' && _cashCollectionMode == 'IMMEDIATE';
 
@@ -267,6 +311,7 @@ class _SalesReturnEntryScreenState extends ConsumerState<SalesReturnEntryScreen>
 
           await _loadInvoiceContext();
           await _loadExistingLines(session);
+          if (mounted) _savedValues = _formValues();
         }
       }
       if (mounted) setState(() => _loading = false);
@@ -331,6 +376,7 @@ class _SalesReturnEntryScreenState extends ConsumerState<SalesReturnEntryScreen>
         initialQtyPack: (sl['qty_pack'] as num? ?? sl['base_qty'] as num? ?? 0).toDouble(),
         initialQtyLoose: (sl['qty_loose'] as num? ?? 0).toDouble(),
       );
+      row.sourceProduct = product ?? const {};
       _lines.add(row);
       newLines.add(row);
     }
@@ -363,9 +409,10 @@ class _SalesReturnEntryScreenState extends ConsumerState<SalesReturnEntryScreen>
       ));
     }
 
-    for (final row in newLines) {
-      if (row.isBatchTracked || row.isSerialTracked) unawaited(_loadCandidates(row));
-    }
+    await Future.wait([
+      for (final row in newLines)
+        if (row.isBatchTracked || row.isSerialTracked) _loadCandidates(row),
+    ]);
   }
 
   Future<Map<int, double>> _fetchAlreadyReturned(UserSession session) async {
@@ -412,6 +459,17 @@ class _SalesReturnEntryScreenState extends ConsumerState<SalesReturnEntryScreen>
   }
 
   // ── Invoice selection ─────────────────────────────────────────────────────
+
+  Future<void> _findInvoiceItem(bool camera) async {
+    final session = ref.read(sessionProvider)!;
+    final found = await SalesSourceItem.locate(context, _lines.map((row) =>
+      SalesSourceItem(row, row.sourceProduct, serial: row.invoiceLineSerial,
+        unitId: row.uomId, unit: row.uomLabel, barcode: row.barcode,
+        tracking: [for (final b in row.batchCandidates) b.batchNo,
+                   for (final s in row.serialCandidates) s.serialNo])),
+      ProductLookup(barcodes: session.enableBarcode, partNumbers: session.enablePartNumber), camera);
+    if (mounted && found != null && _lines.contains(found)) revealSalesLine(found);
+  }
 
   Future<void> _searchInvoices(String query) async {
     final session = ref.read(sessionProvider)!;
@@ -475,6 +533,8 @@ class _SalesReturnEntryScreenState extends ConsumerState<SalesReturnEntryScreen>
             barcode: il['barcode'] as String?,
             trackingType: product?['tracking_type'] as String? ?? 'NONE',
           );
+          row.sourceProduct = product ?? const {};
+          if (Responsive.isMobile(context)) row.prefillMobileQuantity(session.qtyEntryMode == 'PACK_ONLY');
           _lines.add(row);
           newLines.add(row);
         }
@@ -594,6 +654,7 @@ class _SalesReturnEntryScreenState extends ConsumerState<SalesReturnEntryScreen>
       }
     } catch (e, st) {
       AppLogger.error('SalesReturnLoadBatchSerial', e, st);
+      if (mounted && _lines.contains(row)) setState(() => row.trackingFailed = true);
       if (mounted) _showSnack(ErrorPresenter.format(e, action: 'load batch/serial data for "${row.productDisplay}"'), color: AppColors.negative);
     }
   }
@@ -620,6 +681,14 @@ class _SalesReturnEntryScreenState extends ConsumerState<SalesReturnEntryScreen>
   }
 
   String? _qtyError(_SRLineRow row) {
+    if (Responsive.isMobile(context)) {
+      if (row.uomConversionFactor <= 0 || !row.returnQty.isFinite || row.qtyPack < 0 || row.qtyLoose < 0) {
+        return 'Check the pack size and quantities for "${row.productDisplay}".';
+      }
+      if (row.batchCandidates.any((b) => !b.allocatedQty.isFinite || b.allocatedQty < 0 || b.allocatedQty > b.availableBalance + 0.0001)) {
+        return 'Check the available quantity for each batch of "${row.productDisplay}".';
+      }
+    }
     if (row.returnQty < 0) return 'Return qty for "${row.productDisplay}" cannot be negative.';
     if (row.returnQty > row.remainingReturnable + 0.0001) {
       return 'Return qty for "${row.productDisplay}" (${row.returnQty.toStringAsFixed(2)}) '
@@ -754,7 +823,7 @@ class _SalesReturnEntryScreenState extends ConsumerState<SalesReturnEntryScreen>
 
       final returnNo = await _ds.save(header: header, lines: lines, batches: batches, serials: serials, charges: charges, userId: session.userId);
       if (mounted) {
-        setState(() { _returnNo = returnNo; _saving = false; });
+        setState(() { _returnNo = returnNo; _savedValues = _formValues(); _saving = false; });
         _showSnack('Sales Return $returnNo saved.', color: AppColors.positive);
       }
       return true;
@@ -769,6 +838,7 @@ class _SalesReturnEntryScreenState extends ConsumerState<SalesReturnEntryScreen>
   }
 
   Future<void> _approveReturn() async {
+    if (Responsive.isMobile(context) && !_checkSavedDraft()) return;
     final session = ref.read(sessionProvider)!;
     // Approve is always online-only — it posts real stock/GL under a live
     // row-lock only the central database can serialize across devices, and
@@ -796,6 +866,7 @@ class _SalesReturnEntryScreenState extends ConsumerState<SalesReturnEntryScreen>
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (_) => AlertDialog(
+        scrollable: Responsive.isMobile(context),
         title: const Text('Approve Sales Return'),
         content: Text('Once approved, the Customer/Sales/Tax reversal will be posted to Finance'
             '${_stockDispatchMode == 'IMMEDIATE' ? ', stock will be received back' : ''}'
@@ -916,6 +987,10 @@ class _SalesReturnEntryScreenState extends ConsumerState<SalesReturnEntryScreen>
   }
 
   void _showSnack(String msg, {Color? color}) {
+    if (mounted && color == AppColors.negative && Responsive.isMobile(context)) {
+      salesProblem(context, msg);
+      return;
+    }
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg), backgroundColor: color));
   }
@@ -942,6 +1017,34 @@ class _SalesReturnEntryScreenState extends ConsumerState<SalesReturnEntryScreen>
     final canSave     = _status == 'DRAFT' && (_isNew ? canAdd : canEdit);
     final showApprove = _status == 'DRAFT' && canApprove && !_isNew;
     final locked      = _status != 'DRAFT';
+
+    if (isMobile) {
+      if (_loading) return const DocumentLoading();
+      if (_error != null) return DocumentLoadProblem(_error!, _init);
+      final session = ref.watch(sessionProvider)!;
+      final total = _lines.fold(0.0, (s, l) => s + l.grossAmount + l.taxAmount) +
+          _charges.fold(0.0, (s, c) => s + (c.nature == 'DEDUCT' ? -c.amount : c.amount));
+      return SalesTouchForm(
+        total: 'Return total', amount: '${_returnCurrencyCode ?? ''} ${AppNumberFormat.amount(total, session.numberFormat)}'.trim(),
+        busy: _saving || _approving || _loadingInvoiceLines, message: _actionError,
+        primary: canSave ? _saveDraft : showApprove && !session.offlineMode ? _approveReturn : null,
+        label: canSave ? 'Save draft' : 'Approve',
+        more: {if (canSave && showApprove && !session.offlineMode) 'Approve saved return': _approveReturn},
+        children: [
+          _buildHeaderCard(!canSave, true),
+          if (_lines.isNotEmpty) ...[
+            SalesFindItem(source: true, find: _findInvoiceItem, barcode: session.enableBarcode),
+            DocumentText('Invoice items · ${_lines.length}', bold: true),
+            if (canSave && _isNew) const DocumentNote('Quantities start at the remaining balance. Reduce or remove items you are keeping.'),
+            for (final row in _lines) _buildLineCard(row, !canSave, showLooseQty, true, row.alreadyReturned > 0),
+          ] else if (!_loadingInvoiceLines)
+            DocumentNote(_invoiceNo == null ? 'Choose an approved invoice to see returnable items.' : 'No items to return. Choose another invoice.'),
+          if (_charges.isNotEmpty) DocumentSection(Icons.add_card_outlined, 'Charges', _buildChargesCard(true)),
+          if (_invoiceNo != null) _buildTotalsCard(!canSave, true),
+          if (_status == 'APPROVED' && _postedVouchers.isNotEmpty) _buildPostedVouchersSection(),
+        ],
+      );
+    }
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1066,6 +1169,22 @@ class _SalesReturnEntryScreenState extends ConsumerState<SalesReturnEntryScreen>
       ),
     );
 
+    if (isMobile) {
+      final session = ref.read(sessionProvider)!;
+      final ds = _ds;
+      return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        SalesLookup(title: 'Invoice', value: _invoiceNo, locked: invoiceLocked || _loadingInvoiceLines,
+          label: (i) => '${i['invoice_no']} · ${i['customer']?['account_name'] ?? ''} · ${i['invoice_date']}',
+          lookup: (q) => ds.getApprovedInvoices(clientId: session.clientId, companyId: session.companyId, search: q.text.trim()),
+          choose: _onInvoiceSelected),
+        if (_invoiceNo != null) ...[
+          space, DocumentText(_customerDisplay ?? '—', bold: true),
+          DocumentText('${_saleType == 'CASH' ? 'Cash' : 'Credit'} · Invoice dated ${_invoiceDate ?? '—'}', color: muted),
+        ],
+        space, SalesFields([returnDateField, reasonField]),
+      ]);
+    }
+
     return Card(
       elevation: 0,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8), side: const BorderSide(color: AppColors.border)),
@@ -1188,37 +1307,25 @@ class _SalesReturnEntryScreenState extends ConsumerState<SalesReturnEntryScreen>
         : const SizedBox.shrink();
 
     if (isMobile) {
-      final secondaryFields = <Widget>[
-        unitField,
-        qtyPackField,
-        if (showLooseQty) qtyLooseField,
-        rateField,
-        amountField,
-      ];
-      final pairedRows = <Widget>[];
-      for (var i = 0; i < secondaryFields.length; i += 2) {
-        pairedRows.add(SakalFieldRow(
-          isMobile: true,
-          children: secondaryFields.sublist(i, (i + 2).clamp(0, secondaryFields.length)),
-        ));
-        if (i + 2 < secondaryFields.length) pairedRows.add(const SizedBox(height: 8));
-      }
-      return SakalLineItemCard(
-        title: row.productDisplay.isEmpty ? 'Line' : row.productDisplay,
-        subtitle: 'Invoiced ${row.invoicedQty.toStringAsFixed(2)}${row.uomLabel != null ? ' ${row.uomLabel}' : ''}'
-            '${row.alreadyReturned > 0 ? ' · Already returned ${row.alreadyReturned.toStringAsFixed(2)}' : ''}'
-            ' · Remaining ${row.remainingReturnable.toStringAsFixed(2)}',
-        onDelete: locked ? null : () => _removeLine(row),
-        fields: const [],
-        body: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          ...pairedRows,
-          if (row.isBatchTracked || row.isSerialTracked) ...[const SizedBox(height: 8), batchSerialBody],
+      final session = ref.read(sessionProvider)!;
+      final part = row.sourceProduct['part_number'] as String?;
+      return DocumentPanel(Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Row(children: [
+          Expanded(child: DocumentText(row.productDisplay, bold: true)),
+          if (!locked) IconButton(onPressed: () => _removeLine(row), tooltip: 'Remove item',
+              icon: const Icon(Icons.delete_outline, color: muted)),
         ]),
-      );
+        if (session.enablePartNumber && part != null) DocumentText('Part $part', color: muted),
+        if (session.enableBarcode && row.barcode != null) DocumentText(row.barcode!, color: muted),
+        DocumentText('Invoiced ${row.invoicedQty} · Returned ${row.alreadyReturned} · Remaining ${row.remainingReturnable}', size: DocumentUi.label, color: muted),
+        space, SalesFields([qtyPackField, if (showLooseQty) qtyLooseField]),
+        if (_qtyError(row) != null) const DocumentText('Check the remaining quantity.', color: DocumentUi.warning),
+        if (row.isBatchTracked || row.isSerialTracked) ...[space, batchSerialBody],
+        space, DocumentAmountRow(DocumentText('${row.uomLabel == null ? '' : '${row.uomLabel} · '}Rate ${AppNumberFormat.amount(row.rate, numberFormat)}'),
+          AppNumberFormat.amount(row.finalAmount, numberFormat)),
+      ]), key: GlobalObjectKey(row));
     }
 
-    // Desktop — a continuous row under _buildLinesHeader's dark bar, same
-    // left-to-right column order/widths as that header.
     return Container(
       padding: const EdgeInsets.symmetric(vertical: 8),
       decoration: const BoxDecoration(border: Border(bottom: BorderSide(color: AppColors.border))),
@@ -1255,6 +1362,12 @@ class _SalesReturnEntryScreenState extends ConsumerState<SalesReturnEntryScreen>
     final isBatch = row.isBatchTracked;
     final fieldTextStyle = SakalFieldCard.valueTextStyle(ref.watch(isCompactDensityProvider));
 
+    if (isMobile && row.trackingFailed) {
+      return TextButton.icon(onPressed: () {
+        setState(() => row.trackingFailed = false);
+        _loadCandidates(row);
+      }, icon: const Icon(Icons.refresh), label: const Text('Retry loading allocations'));
+    }
     if (!row.candidatesLoaded) {
       return const Padding(padding: EdgeInsets.only(top: 10), child: LinearProgressIndicator());
     }
@@ -1285,7 +1398,7 @@ class _SalesReturnEntryScreenState extends ConsumerState<SalesReturnEntryScreen>
         border: Border.all(color: AppColors.border),
       ),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Row(children: [
+          Wrap(crossAxisAlignment: WrapCrossAlignment.center, children: [
           Text(isBatch ? 'Select Batches to Return' : 'Select Serial Numbers to Return',
               style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: AppColors.textSecondary)),
           const SizedBox(width: 10),
@@ -1369,7 +1482,8 @@ class _SalesReturnEntryScreenState extends ConsumerState<SalesReturnEntryScreen>
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           const Text('Amounts', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: AppColors.textPrimary)),
           const SizedBox(height: 12),
-          SakalFieldRow(isMobile: isMobile, children: [taxableField, taxField, totalField]),
+          if (isMobile) SalesFields([taxableField, taxField, totalField])
+          else SakalFieldRow(isMobile: isMobile, children: [taxableField, taxField, totalField]),
           const SizedBox(height: 12),
           remarksField,
           if (_showRefundFields) ...[
@@ -1427,6 +1541,9 @@ class _SalesReturnEntryScreenState extends ConsumerState<SalesReturnEntryScreen>
           ..._postedVouchers.map((v) {
             final transNo = v['trans_no'] as String;
             final lines = _voucherLines[transNo] ?? const [];
+            if (Responsive.isMobile(context)) {
+              return SalesVoucher(transNo, lines, ref.read(sessionProvider)?.numberFormat ?? 'INTERNATIONAL');
+            }
             return Padding(
               padding: const EdgeInsets.only(bottom: 12),
               child: Card(

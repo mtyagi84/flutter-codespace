@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart' show pine;
+import 'sales_transaction_list.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import '../../../../core/errors/error_presenter.dart';
@@ -31,9 +33,15 @@ class _CashReceiptListScreenState extends ConsumerState<CashReceiptListScreen>
   String get screenName => RouteNames.salesReceipts;
 
   @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
+  }
+
+  @override
   ScreenHeaderInfo buildScreenHeader() => ScreenHeaderInfo(
         title: 'Cash Receipt',
-        actions: canAdd
+        mobileBackgroundColor: pine,
+    actions: !Responsive.isMobile(context) && canAdd
             ? [
                 Padding(
                   padding: const EdgeInsets.only(right: 8),
@@ -73,7 +81,10 @@ class _CashReceiptListScreenState extends ConsumerState<CashReceiptListScreen>
     super.dispose();
   }
 
+  int _loadVersion = 0;
   Future<void> _load() async {
+    if (!mounted) return;
+    final version = ++_loadVersion;
     final session = ref.read(sessionProvider)!;
     setState(() {
       _loading = true;
@@ -83,11 +94,11 @@ class _CashReceiptListScreenState extends ConsumerState<CashReceiptListScreen>
       final results = await Future.wait([
         ref.read(cashReceiptRepositoryProvider).listReceipts(
               clientId: session.clientId, companyId: session.companyId,
-              search: _searchText.isNotEmpty ? _searchText : null, status: _filterStatus,
+              search: !Responsive.isMobile(context) && _searchText.isNotEmpty ? _searchText : null, status: _filterStatus,
             ),
         ref.read(syncEngineProvider).pendingDocumentIds('CASH_RECEIPT'),
       ]);
-      if (mounted) {
+      if (mounted && version == _loadVersion) {
         setState(() {
           _receipts = results[0] as List<CashReceiptHeader>;
           _pendingIds = results[1] as Set<String>;
@@ -96,7 +107,7 @@ class _CashReceiptListScreenState extends ConsumerState<CashReceiptListScreen>
       }
     } catch (e, st) {
       AppLogger.error('CashReceiptListLoad', e, st);
-      if (mounted) {
+      if (mounted && version == _loadVersion) {
         setState(() {
           _loading = false;
           _error = ErrorPresenter.format(e, action: 'load cash receipts');
@@ -107,7 +118,9 @@ class _CashReceiptListScreenState extends ConsumerState<CashReceiptListScreen>
 
   List<CashReceiptHeader> get _filtered {
     if (_searchText.isEmpty) return _receipts;
-    return _receipts.where((r) => r.receiptNo.toLowerCase().contains(_searchText)).toList();
+    return _receipts.where((r) => r.receiptNo.toLowerCase().contains(_searchText) ||
+        (Responsive.isMobile(context) && (_customerLabel(r).toLowerCase().contains(_searchText) ||
+          _locationLabel(r).toLowerCase().contains(_searchText)))).toList();
   }
 
   Future<void> _openNew() async {
@@ -142,7 +155,7 @@ class _CashReceiptListScreenState extends ConsumerState<CashReceiptListScreen>
   String _locationLabel(CashReceiptHeader r) => r.locationName ?? '—';
 
   String _amountLabel(CashReceiptHeader r) {
-    final numberFormat = ref.watch(sessionProvider)?.numberFormat ?? 'INTERNATIONAL';
+    final numberFormat = ref.read(sessionProvider)?.numberFormat ?? 'INTERNATIONAL';
     final local = r.localAmount;
     final base = r.baseAmount;
     final parts = <String>[];
@@ -159,6 +172,27 @@ class _CashReceiptListScreenState extends ConsumerState<CashReceiptListScreen>
     refreshScreenHeader();
     final rows = _filtered;
     final isMobile = Responsive.isMobile(context);
+
+    if (isMobile) {
+      return SalesTransactionList<CashReceiptHeader>(
+        rows: rows, label: 'cash receipt', hint: 'Receipt, customer or location', icon: Icons.payments_outlined,
+        search: _searchCtrl, status: _filterStatus, refresh: _load,
+        tabs: {null: 'All', for (final key in _statusColors.keys) key: _statusLabel(key)},
+        change: (status) {
+          if (status == _filterStatus) return;
+          setState(() => _filterStatus = status);
+          _load();
+        },
+        loading: _loading, failed: _error != null, create: canAdd ? _openNew : null,
+        item: (r) => SalesTransactionCard(
+          title: _customerLabel(r), number: r.receiptNo, date: _displayDate(r.receiptDate),
+          amount: _amountLabel(r),
+          status: _statusLabel(r.status), pending: _pendingIds.contains(r.receiptNo),
+          detail: _locationLabel(r),
+          tap: () => _openEdit(r),
+        ),
+      );
+    }
 
     final statusField = SakalFieldCard(
       label: 'Status',

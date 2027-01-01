@@ -249,26 +249,21 @@ void main() {
       final header = _readHeader(tester, find.byType(SalesReturnEntryScreen));
       expect(header?.title, 'Sales Return · SR-001');
       expect(header?.subtitle, 'Draft');
-      expect(find.text('SR-001'), findsOneWidget); // Return No read-only field
+      expect(header?.title, contains('SR-001')); // The number is in the app bar.
       expect(find.text('20 Jul 2026'), findsOneWidget); // Return Date
       expect(find.text('[CUS01] Customer One'), findsOneWidget); // Customer read-only field
-      expect(find.text('Credit'), findsOneWidget); // Sale Type, resolved from the matched invoice's sale_type
+      expect(find.textContaining('Credit · Invoice dated'), findsOneWidget);
       expect(find.textContaining('SI-001'), findsWidgets); // Invoice picker's own initial text
       expect(find.text('Damaged item'), findsOneWidget);
       expect(find.text('Return remarks'), findsOneWidget);
-
-      // Return line, re-enriched from the invoice's own line data. invoicedQty
-      // (10, from the invoice line's base_qty) minus alreadyReturned (0, no
-      // prior APPROVED returns) leaves remainingReturnable = 10.
       expect(find.textContaining('Widget A'), findsWidgets);
-      expect(find.text('Invoiced 10.00 Piece · Remaining 10.00'), findsOneWidget); // SakalLineItemCard subtitle
-      expect(find.text('Piece'), findsOneWidget);
+      expect(find.textContaining('Invoiced 10.0 · Returned 0.0 · Remaining 10.0'), findsOneWidget);
+      expect(find.textContaining('Piece · Rate 25.00'), findsOneWidget);
       expect(find.text('8.00'), findsOneWidget); // Return Qty Pack — initialQtyPack from saved qty_pack
       expect(find.text('0.00'), findsOneWidget); // Return Qty Loose
-      expect(find.text('25.00'), findsOneWidget); // Rate, AppNumberFormat.amount(25, ...)
       // fraction = returnQty(8) / invoicedQty(10) = 0.8, applied to the
       // invoice line's own fixed gross/tax/final amounts (never re-priced).
-      expect(find.text('232.00'), findsOneWidget); // Amount = finalAmount = 290 * 0.8
+      expect(find.text('232.00'), findsWidgets); // Row and pinned total.
 
       // No batch/serial editor for an untracked (tracking_type: NONE) line.
       expect(find.text('Select Batches to Return'), findsNothing);
@@ -283,7 +278,7 @@ void main() {
       expect(find.text('32.00'), findsOneWidget);
       expect(find.text(' 232.00'), findsOneWidget);
 
-      expect(find.text('Save Draft'), findsOneWidget);
+      expect(find.text('Save draft'), findsOneWidget);
       expect(find.text('Approve'), findsNothing); // canApprove defaults false from the harness's empty menuProvider
       expect(header?.actions.length, 1); // a saved return is printable
     });

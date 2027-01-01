@@ -1,3 +1,4 @@
+import '../../../../core/utils/product_lookup.dart';
 import 'dart:async';
 import '../../domain/repositories/sales_quotation_repository.dart';
 import '../datasources/sales_quotation_remote_ds.dart';
@@ -96,7 +97,8 @@ class SalesQuotationRepositoryImpl implements SalesQuotationRepository {
     required String clientId,
     required String companyId,
     String? search,
-  }) => _remote.getProductsForPicker(clientId: clientId, companyId: companyId, search: search);
+    ProductLookup? lookup,
+  }) => _remote.getProductsForPicker(clientId: clientId, companyId: companyId, search: search, lookup: lookup);
 
   @override
   Future<Map<String, dynamic>?> getProductByBarcode({

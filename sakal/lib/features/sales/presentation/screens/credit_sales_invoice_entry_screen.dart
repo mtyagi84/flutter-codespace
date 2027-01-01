@@ -1,5 +1,10 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show listEquals;
+import 'sales_touch_form.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
+import '../../../../core/widgets/mobile_product_picker.dart';
+import '../../../../core/utils/product_lookup.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/errors/error_presenter.dart';
 import '../../../../core/layout/screen_header.dart';
@@ -24,7 +29,8 @@ import '../../../../core/widgets/sakal_field_row.dart';
 import '../../../../core/widgets/sakal_financial_summary_card.dart';
 import '../../../../core/widgets/sakal_formatted_number_field.dart';
 import '../../../../core/widgets/sakal_header_action_button.dart';
-import '../../../../core/widgets/sakal_line_item_card.dart';
+import '../../../../core/widgets/mobile_document_picker.dart';
+import 'sales_source_search.dart';
 import '../../../../core/widgets/sakal_table_header_bar.dart';
 import '../../../../core/widgets/sakal_scrollable_table.dart';
 import '../../domain/repositories/sales_invoice_repository.dart';
@@ -48,6 +54,7 @@ class _SerialCandidate {
 
 class _InvoiceLineRow {
   String? productId;
+  ProductRow sourceProduct = const {};
   String  productDisplay = '';
   final TextEditingController descCtrl = TextEditingController();
   final TextEditingController barcodeCtrl = TextEditingController();
@@ -181,6 +188,11 @@ class _CreditSalesInvoiceEntryScreenState extends ConsumerState<CreditSalesInvoi
   String get screenName => '/sales/credit-invoices';
 
   @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
+  }
+
+  @override
   ScreenHeaderInfo buildScreenHeader() {
     final subtitleParts = <String>[
       if (_invoiceNo == null) 'Unsaved',
@@ -208,6 +220,7 @@ class _CreditSalesInvoiceEntryScreenState extends ConsumerState<CreditSalesInvoi
     final showCancelNow = !isOffline && _status == 'DRAFT' && canApprove && !_isNew;
     final showDesktopActions = !Responsive.isMobile(context);
     return ScreenHeaderInfo(
+      mobileBackgroundColor: pine,
       title: _invoiceNo != null ? 'Credit Sales Invoice · $_invoiceNo' : 'New Credit Sales Invoice',
       subtitle: subtitleParts.join(' · '),
       badgeText: _invoiceNo != null ? _status : null,
@@ -250,6 +263,28 @@ class _CreditSalesInvoiceEntryScreenState extends ConsumerState<CreditSalesInvoi
   // fields, immediate cash collection). Never toggled here.
   final String _saleType = 'CREDIT';
   String _status = 'DRAFT';
+  List<Object?> _savedValues = const [];
+
+  List<Object?> _formValues() => [
+    _locationId, _invoiceDate, _customerId, _invoiceCurrencyId, _salesPersonId,
+    _rateToBaseCtrl.text, _rateToLocalCtrl.text, _headerDiscountPctCtrl.text,
+    _collectedLocalCtrl.text, _collectedBaseCtrl.text, _remarksCtrl.text,
+    for (final l in _lines) ...[
+      (l.productId, l.uomId, l.matchedBarcode, l.qtyPackCtrl.text, l.qtyLooseCtrl.text,
+       l.rateCtrl.text, l.discountPctCtrl.text, l.taxGroupId, l.overrideReasonCtrl.text,
+       l.priceSource, l.discountGivenBy),
+      for (final b in l.batchCandidates) (b.batchNo, b.qtyCtrl.text),
+      for (final s in l.serialCandidates) (s.serialNo, s.selected),
+    ],
+    for (final c in _charges) (c.chargeId, c.amountOrPercent, c.valueCtrl.text),
+  ];
+
+  bool _checkSavedDraft() {
+    if (listEquals(_savedValues, _formValues())) return true;
+    salesProblem(context, 'Save your changes before approving this draft.');
+    return false;
+  }
+
   bool get _isNew => _invoiceNo == null;
   bool get _isAgainstSource => _invoiceMode != 'DIRECT';
   // Once a Credit Sales Invoice has been saved once, its date is locked
@@ -433,6 +468,10 @@ class _CreditSalesInvoiceEntryScreenState extends ConsumerState<CreditSalesInvoi
   }
 
   void _showSnack(String msg, {required Color color}) {
+    if (mounted && color == AppColors.negative && Responsive.isMobile(context)) {
+      salesProblem(context, msg);
+      return;
+    }
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg), backgroundColor: color));
   }
@@ -678,7 +717,7 @@ class _CreditSalesInvoiceEntryScreenState extends ConsumerState<CreditSalesInvoi
         ? const []
         : await ds.getSplitInvoices(clientId: session.clientId, companyId: session.companyId, splitGroupId: _splitGroupId!);
 
-    if (mounted) setState(() { _loading = false; });
+    if (mounted) setState(() { _savedValues = _formValues(); _loading = false; });
     if (_status == 'APPROVED') unawaited(_loadPostedVoucherLines(ds, session));
   }
 
@@ -832,6 +871,11 @@ class _CreditSalesInvoiceEntryScreenState extends ConsumerState<CreditSalesInvoi
       _showSnack('No quotation is available to invoice — it may already have an Order or Invoice against it.', color: AppColors.secondary);
       return null;
     }
+    if (Responsive.isMobile(context)) {
+      return DocumentPicker<ProductRow>(title: 'Select quotation', rows: quotations,
+        label: (q) => "${q['quotation_no']} · ${q['party_name'] ?? q['customer']?['account_name'] ?? '—'}",
+        detail: (q) => "${q['quotation_date']} · ${q['status']} · ${q['grand_total']}").pick(context);
+    }
     return showDialog<Map<String, dynamic>>(
       context: context,
       builder: (_) => SimpleDialog(
@@ -874,6 +918,11 @@ class _CreditSalesInvoiceEntryScreenState extends ConsumerState<CreditSalesInvoi
       _showSnack('No approved Sales Order is available to invoice.', color: AppColors.secondary);
       return null;
     }
+    if (Responsive.isMobile(context)) {
+      return DocumentPicker<ProductRow>(title: 'Select sales order', rows: orders,
+        label: (o) => "${o['order_no']} · ${o['customer']?['account_name'] ?? '—'}",
+        detail: (o) => "${o['order_date']} · ${o['status']} · ${o['grand_total']}").pick(context);
+    }
     return showDialog<Map<String, dynamic>>(
       context: context,
       builder: (_) => SimpleDialog(
@@ -902,6 +951,7 @@ class _CreditSalesInvoiceEntryScreenState extends ConsumerState<CreditSalesInvoi
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
+        scrollable: Responsive.isMobile(context),
         title: const Text('Switch Invoice Source?'),
         content: const Text('Switching Direct/Against Quotation/Against Order discards the products and details already entered on this invoice. Continue?'),
         actions: [
@@ -973,6 +1023,8 @@ class _CreditSalesInvoiceEntryScreenState extends ConsumerState<CreditSalesInvoi
     _lines = [];
     final ds = ref.read(salesInvoiceRepositoryProvider);
     final session = ref.read(sessionProvider)!;
+    _sourceOrderNo = null;
+    _sourceOrderDate = null;
     _sourceQuotationNo = picked['quotation_no'] as String;
     _sourceQuotationDate = picked['quotation_date'] as String;
     await _loadFromQuotation(_sourceQuotationNo!, _sourceQuotationDate!, ds, session);
@@ -984,6 +1036,8 @@ class _CreditSalesInvoiceEntryScreenState extends ConsumerState<CreditSalesInvoi
     _lines = [];
     final ds = ref.read(salesInvoiceRepositoryProvider);
     final session = ref.read(sessionProvider)!;
+    _sourceQuotationNo = null;
+    _sourceQuotationDate = null;
     _sourceOrderNo = picked['order_no'] as String;
     _sourceOrderDate = picked['order_date'] as String;
     await _loadFromOrder(_sourceOrderNo!, _sourceOrderDate!, ds, session);
@@ -1015,6 +1069,7 @@ class _CreditSalesInvoiceEntryScreenState extends ConsumerState<CreditSalesInvoi
     final taxGroup = m['tax_group'] as Map<String, dynamic>?;
     final discountGiver = m['discount_giver'] as Map<String, dynamic>?;
     final row = _InvoiceLineRow()
+      ..sourceProduct = product ?? const {}
       ..productId = m['product_id'] as String?
       ..productDisplay = product == null ? '' : '[${product['product_code']}] ${product['product_name']}'
       ..trackingType = product?['tracking_type'] as String? ?? 'NONE'
@@ -1114,13 +1169,110 @@ class _CreditSalesInvoiceEntryScreenState extends ConsumerState<CreditSalesInvoi
     });
   }
 
-  Future<void> _onProductSelected(_InvoiceLineRow row, Map<String, dynamic> product) async {
+  bool _resolvingMobile = false;
+
+  Future<void> _mobileSelection(Future<void> Function() select) async {
+    if (_resolvingMobile || _saving || _approving || _cancelling) return;
+    setState(() => _resolvingMobile = true);
+    try {
+      await select();
+    } catch (e, st) {
+      AppLogger.error('CreditInvoiceSelection', e, st);
+      if (mounted) {
+        final message = ErrorPresenter.format(e, action: 'update this invoice');
+        if (_loading) setState(() { _loading = false; _error = message; });
+        salesProblem(context, message);
+      }
+    } finally {
+      if (mounted) setState(() => _resolvingMobile = false);
+    }
+  }
+
+  Future<void> _pickMobileProduct(bool camera) async {
+    if (_isAgainstSource) {
+      final session = ref.read(sessionProvider)!;
+      final found = await SalesSourceItem.locate(context, _lines.map((row) =>
+        SalesSourceItem(row, row.sourceProduct,
+          serial: row.sourceOrderLineSerial ?? row.sourceQuotationLineSerial ?? _lines.indexOf(row) + 1,
+          unitId: row.uomId, unit: row.uomLabel, barcode: row.matchedBarcode)),
+        ProductLookup(barcodes: session.enableBarcode, partNumbers: session.enablePartNumber), camera);
+      if (mounted && found != null && _lines.contains(found)) revealSalesLine(found);
+      return;
+    }
+    if (_customerId == null) {
+      salesProblem(context, 'Choose a customer before adding products.');
+      return;
+    }
+    final session = ref.read(sessionProvider)!;
+    final ds = ref.read(salesInvoiceRepositoryProvider);
+    final product = await MobileProductPicker(
+      lookup: ProductLookup(barcodes: session.enableBarcode, partNumbers: session.enablePartNumber),
+      load: (query, flags) => ds.getProductsForPicker(clientId: session.clientId,
+          companyId: session.companyId, search: query, lookup: flags),
+      startCamera: camera,
+    ).open(context);
+    if (!mounted || product == null || session != ref.read(sessionProvider) ||
+        _status != 'DRAFT' || !(_isNew ? canAdd : canEdit)) {
+      return;
+    }
+    if (_isAgainstSource) return;
+    await _mobileSelection(() async {
+      if (_lines.every((r) => r.productId != null)) _addLine(autoFocus: false);
+      final row = _lines.firstWhere((r) => r.productId == null);
+      try {
+        await _onProductSelected(row, product, fromPicker: true);
+        if (mounted && row.productId != null) revealSalesLine(row);
+      } catch (_) {
+        if (mounted && _lines.contains(row)) _removeLine(row);
+        rethrow;
+      }
+    });
+  }
+
+  Future<void> _reviewMobile({bool approve = false}) async {
+    if (_saving || _approving || _resolvingMobile || _status != 'DRAFT') return;
+    final session = ref.read(sessionProvider)!;
+    if (approve && !_checkSavedDraft()) return;
+    final items = _lines.where((l) => l.productId != null);
+    if (items.isEmpty) {
+      salesProblem(context, 'Add a product before reviewing.');
+      return;
+    }
+    _recompute();
+    final reviewValues = _formValues();
+    final accepted = await salesReview(context, approve ? 'Approve saved invoice' : 'Review credit invoice', [
+      if (approve) const DocumentNote('Approval posts the saved draft. Save any edits before approving.'),
+      DocumentPair('Customer', _customerDisplay),
+      DocumentPair('Date', _displayDate(_fmtDate(_invoiceDate))),
+      DocumentPair('Location', _accessibleLocations.where((l) => l['id'] == _locationId).firstOrNull?['location_name'] as String? ?? _locationName),
+      if (_isAgainstSource) DocumentPair('Source', _sourceOrderNo ?? _sourceQuotationNo ?? '—'),
+      const Divider(),
+      for (final line in items)
+        DocumentPair.amount('${line.productDisplay}\n${line.baseQty} base units × ${line.rateCtrl.text}',
+          '${line.forcedCurrencyCode ?? _invoiceCurrencyCode ?? ''} ${AppNumberFormat.amount(line.finalAmount, session.numberFormat)}'),
+      if (_hasSplit || _splitInvoices.length > 1) _buildSplitBanner(),
+      _buildTotalsCard(),
+    ], approve ? 'Approve saved draft' : 'Confirm & save');
+    if (!mounted || !accepted || ref.read(sessionProvider) != session || _status != 'DRAFT') return;
+    if (!listEquals(reviewValues, _formValues())) {
+      salesProblem(context, 'Invoice details changed. Review the updated amounts before continuing.');
+      return;
+    }
+    if (approve) {
+      if (canApprove && !session.offlineMode && !_isNew && _checkSavedDraft()) await _approveInvoice();
+    } else if (_isNew ? canAdd : canEdit) {
+      await _saveDraft();
+    }
+  }
+
+  Future<void> _onProductSelected(_InvoiceLineRow row, Map<String, dynamic> product, {bool fromPicker = false}) async {
     final ds = ref.read(salesInvoiceRepositoryProvider);
     final session = ref.read(sessionProvider)!;
     if (!await _applyForcedCurrency(row, product['force_invoice_currency_id'] as String?)) {
       if (mounted) setState(() {});
       return;
     }
+    if (!mounted) return;
     row.productId = product['id'] as String;
     row.productDisplay = '[${product['product_code']}] ${product['product_name']}';
     row.trackingType = product['tracking_type'] as String? ?? 'NONE';
@@ -1129,6 +1281,13 @@ class _CreditSalesInvoiceEntryScreenState extends ConsumerState<CreditSalesInvoi
     row.uomId = product['base_uom_id'] as String?;
     row.uomLabel = (product['uom'] as Map<String, dynamic>?)?['description'] as String?;
     row.uomConversionFactor = 1;
+    if (fromPicker) {
+      row.sourceProduct = product;
+      row.matchedBarcode = product['matched_barcode'] as String?;
+      row.uomId = product['matched_uom_id'] as String? ?? row.uomId;
+      row.uomLabel = product['matched_uom_label'] as String? ?? row.uomLabel;
+      row.uomConversionFactor = (product['matched_uom_conversion_factor'] as num? ?? 1).toDouble();
+    }
     row.rateEditedByUser = false; // a fresh product selection starts a new resolution
     if (row.qtyPackCtrl.text == '0' || row.qtyPackCtrl.text.isEmpty) row.qtyPackCtrl.text = '1';
     setState(() {});
@@ -1378,6 +1537,7 @@ class _CreditSalesInvoiceEntryScreenState extends ConsumerState<CreditSalesInvoi
       context: context,
       builder: (dialogContext) => StatefulBuilder(
         builder: (dialogContext, setDialogState) => AlertDialog(
+        scrollable: Responsive.isMobile(context),
           title: const Text('Supervisor Override Required'),
           content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
             Text('A discount of ${requestedPct.toStringAsFixed(1)}% exceeds your authorized limit. '
@@ -1529,6 +1689,7 @@ class _CreditSalesInvoiceEntryScreenState extends ConsumerState<CreditSalesInvoi
     final result = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
+        scrollable: Responsive.isMobile(context),
         title: const Text('Overwrite Authorized Discount(s)?'),
         content: Text(
           '$count line${count == 1 ? '' : 's'} already ${count == 1 ? 'has' : 'have'} a supervisor-'
@@ -1867,6 +2028,7 @@ class _CreditSalesInvoiceEntryScreenState extends ConsumerState<CreditSalesInvoi
     final reason = await showDialog<String>(
       context: context,
       builder: (dialogContext) => AlertDialog(
+        scrollable: Responsive.isMobile(context),
         title: const Text('Cancel Invoice'),
         content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
           const Text('This marks the invoice as cancelled. Continue?'),
@@ -2073,6 +2235,47 @@ class _CreditSalesInvoiceEntryScreenState extends ConsumerState<CreditSalesInvoi
     final canApproveNow = !isOffline && _status == 'DRAFT' && !_isNew && canApprove;
     final showCancel = !isOffline && _status == 'DRAFT' && canApprove && !_isNew;
 
+    if (isMobile) {
+      if (_loading || session == null) return const DocumentLoading();
+      if (_error != null) {
+        return DocumentLoadProblem(_error!, () {
+          setState(() { _loading = true; _error = null; });
+          _init();
+        });
+      }
+      final items = _lines.where((r) => r.productId != null);
+      final totals = [
+        '${_invoiceCurrencyCode ?? ''} ${AppNumberFormat.amount(_grandTotal, session.numberFormat)}'.trim(),
+        if (_hasSplit) '$_splitCurrencyCode ${AppNumberFormat.amount(_splitGrand, session.numberFormat)}',
+      ];
+      return SalesTouchForm(
+        total: _hasSplit ? 'Split invoices' : 'Invoice total', amount: totals.join(' · '),
+        busy: _resolvingMobile || _saving || _approving || _cancelling, message: _actionError,
+        label: 'Review',
+        primary: canSaveDraft ? _reviewMobile : canApproveNow ? () => _reviewMobile(approve: true) : null,
+        more: {
+          if (canApproveNow && canSaveDraft) 'Review approval': () => _reviewMobile(approve: true),
+          if (showCancel) 'Cancel invoice': _cancel,
+        },
+        children: [
+          _buildHeaderCard(!canSaveDraft, true, isOffline),
+          if ((canSaveDraft && !_isAgainstSource) || (_isAgainstSource && items.isNotEmpty))
+            SalesFindItem(find: _pickMobileProduct, barcode: session.enableBarcode, source: _isAgainstSource),
+          if (items.isNotEmpty) DocumentText('Items · ${items.length}', bold: true),
+          for (final row in items)
+            _buildLineTile(row, !canSaveDraft, showLooseQty, session.enableBarcode, true, _showOverrideReasonColumn),
+          if (_hasSplit || _splitInvoices.length > 1) _buildSplitBanner(),
+          if ((canSaveDraft && !_isAgainstSource) || _charges.isNotEmpty)
+            DocumentSection(Icons.add_card_outlined, 'Additional charges', _buildChargesCard(!canSaveDraft, true),
+              note: _charges.isEmpty ? null : '${_charges.length} charges'),
+          if (_collectCash) _buildPaymentCard(!canSaveDraft, true),
+          if (!canSaveDraft && !canApproveNow)
+            DocumentSection(Icons.calculate_outlined, 'Invoice totals', _buildTotalsCard()),
+          if (_status == 'APPROVED') _buildPostedVoucherSection(),
+        ],
+      );
+    }
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -2189,6 +2392,188 @@ class _CreditSalesInvoiceEntryScreenState extends ConsumerState<CreditSalesInvoi
   Widget _buildHeaderCard(bool locked, bool isMobile, bool isOffline) {
     const dec = InputDecoration(border: OutlineInputBorder(), isDense: true, contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 12));
     final fieldTextStyle = SakalFieldCard.valueTextStyle(ref.watch(isCompactDensityProvider));
+    final location = SakalFieldCard(
+              label: 'Location',
+              required: true,
+              editable: !locked,
+              child: DropdownButtonFormField<String>(
+                // Externally set (session default at load, re-set on
+                // mode-switch reset) as well as user-picked — needs a
+                // ValueKey so a value change from OUTSIDE onChanged forces
+                // a clean remount instead of silently keeping the stale
+                // display (this app's own established FormField gotcha).
+                key: ValueKey(_locationId),
+                decoration: SakalFieldCard.bareDecoration,
+                isExpanded: true, isDense: true, itemHeight: null,
+                style: fieldTextStyle,
+                initialValue: _locationId,
+                items: _accessibleLocations
+                    .map((l) => DropdownMenuItem(value: l['id'] as String, child: Text(l['location_name'] as String, overflow: TextOverflow.ellipsis)))
+                    .toList(),
+                onChanged: locked ? null : (v) => setState(() {
+                  _locationId = v;
+                  _locationName = _accessibleLocations.firstWhere((l) => l['id'] == v, orElse: () => const {})['location_name'] as String? ?? '';
+                }),
+              ),
+            );
+    final salesperson = SakalFieldCard(
+              label: 'Sales Person',
+              editable: !locked,
+              child: DropdownButtonFormField<String>(
+                decoration: SakalFieldCard.bareDecoration,
+                isExpanded: true, isDense: true, itemHeight: null,
+                style: fieldTextStyle,
+                initialValue: _salesPersonId,
+                items: [
+                  const DropdownMenuItem(value: null, child: Text('— None —')),
+                  ..._salesExecutives.map((e) => DropdownMenuItem(value: e['id'] as String, child: Text(e['full_name'] as String, overflow: TextOverflow.ellipsis))),
+                ],
+                onChanged: locked ? null : (v) => setState(() {
+                  _salesPersonId = v;
+                  _salesPersonDisplay = _salesExecutives.firstWhere((e) => e['id'] == v, orElse: () => const {})['full_name'] as String? ?? '';
+                }),
+              ),
+            );
+    final date = SakalFieldCard(
+              label: 'Invoice Date',
+              required: true,
+              editable: !locked && !_dateLocked,
+              child: InkWell(
+                onTap: (locked || _dateLocked) ? null : () async {
+                  final picked = await showDatePicker(
+                    context: context, initialDate: _invoiceDate,
+                    firstDate: DateTime(2000), lastDate: DateTime.now(),
+                  );
+                  if (picked != null) setState(() => _invoiceDate = picked);
+                },
+                child: InputDecorator(
+                  decoration: SakalFieldCard.bareDecoration.copyWith(
+                    helperText: _dateLocked ? 'Locked after first save' : null,
+                  ),
+                  child: Text(_displayDate(_fmtDate(_invoiceDate)), style: fieldTextStyle),
+                ),
+              ),
+            );
+    final currency = _isAgainstSource
+                ? SakalFieldCard.readOnly(label: 'Currency', value: _invoiceCurrencyCode ?? '—')
+                : SakalFieldCard(
+                    label: 'Currency',
+                    required: true,
+                    editable: !locked,
+                    child: DropdownButtonFormField<String>(
+                      key: ValueKey(_invoiceCurrencyId),
+                      decoration: SakalFieldCard.bareDecoration,
+                      isExpanded: true, isDense: true, itemHeight: null,
+                      style: fieldTextStyle,
+                      initialValue: _invoiceCurrencyId,
+                      items: _currencies.map((c) => DropdownMenuItem(
+                          value: c['id'] as String, child: Text(c['currency_id'] as String))).toList(),
+                      onChanged: locked ? null : (v) {
+                        if (v == null) return;
+                        final c = _currencies.firstWhere((e) => e['id'] == v);
+                        if (isMobile) {
+                  _mobileSelection(() => _onCurrencySelected(c));
+                } else {
+                  unawaited(_onCurrencySelected(c));
+                }
+                      },
+                    ),
+                  );
+    final rates = <Widget>[
+            if (_invoiceCurrencyCode != null && _invoiceCurrencyCode != _baseCurrency)
+              SakalFieldCard(
+                label: 'Rate to Base ($_baseCurrency)',
+                editable: !locked && _canOverridePrice && !_isAgainstSource,
+                child: TextFormField(
+                  controller: _rateToBaseCtrl, enabled: !locked && _canOverridePrice && !_isAgainstSource,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: SakalFieldCard.bareDecoration,
+                  style: fieldTextStyle,
+                  onChanged: locked ? null : (_) => setState(() {}),
+                ),
+              ),
+            if (_invoiceCurrencyCode != null && _invoiceCurrencyCode != _localCurrency)
+              SakalFieldCard(
+                label: 'Rate to Local ($_localCurrency)',
+                editable: !locked && _canOverridePrice && !_isAgainstSource,
+                child: TextFormField(
+                  controller: _rateToLocalCtrl, enabled: !locked && _canOverridePrice && !_isAgainstSource,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: SakalFieldCard.bareDecoration,
+                  style: fieldTextStyle,
+                  onChanged: locked ? null : (_) => setState(() {}),
+                ),
+              ),
+            if (!_isAgainstSource)
+              SakalFieldCard(
+                label: 'Header Discount %',
+                editable: !locked,
+                child: TextFormField(
+                  controller: _headerDiscountPctCtrl, enabled: !locked,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  decoration: SakalFieldCard.bareDecoration,
+                  style: fieldTextStyle,
+                  onChanged: locked ? null : _applyHeaderDiscount,
+                ),
+              ),
+    ];
+    final remarks = TextFormField(controller: _remarksCtrl, enabled: !locked, decoration: dec.copyWith(labelText: 'Remarks (optional)'), maxLines: 2);
+    Future<void> selectCustomer(Map<String,dynamic> a) async {
+                          _customerId = a['id'] as String;
+                          _customerDisplay = '[${a['account_code']}] ${a['account_name']}';
+                          final session = ref.read(sessionProvider)!;
+                          final ds = ref.read(salesInvoiceRepositoryProvider);
+                          try {
+                            await _resolveCurrencyForCustomer(ds, _customerId!);
+                            // Re-resolve price for any line added before the
+                            // customer was picked — _resolvePrice no-ops
+                            // silently when _customerId is null, so those
+                            // lines would otherwise be stuck unpriced.
+                            for (final l in _lines.where((l) => l.productId != null)) {
+                              await _resolvePrice(l, ds, session);
+                            }
+                          } catch (e, st) {
+                            // Unlike the Cash-sale path (covered by _init()'s
+                            // own try/catch), this callback has no enclosing
+                            // handler — an uncaught error here previously
+                            // surfaced as an unhandled exception with no user
+                            // feedback at all.
+                            AppLogger.error('SalesInvoiceResolveCustomerCurrency', e, st);
+                            if (mounted) _showSnack(ErrorPresenter.format(e, action: 'resolve currency/price for this customer'), color: AppColors.negative);
+                          }
+                          if (mounted) setState(() {});
+    }
+    if (isMobile) {
+      return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        if (_isNew && !locked && (!isOffline || _isAgainstSource)) ...[
+          SegmentedButton<String>(
+          style: salesSegmentStyle,
+            showSelectedIcon: false,
+            segments: [
+              const ButtonSegment(value: 'DIRECT', label: Text('Direct')),
+              if (!isOffline || _invoiceMode == 'AGAINST_QUOTATION')
+                const ButtonSegment(value: 'AGAINST_QUOTATION', label: Text('Quotation')),
+              if (!isOffline || _invoiceMode == 'AGAINST_ORDER')
+                const ButtonSegment(value: 'AGAINST_ORDER', label: Text('Order')),
+            ],
+            selected: {_invoiceMode},
+            onSelectionChanged: (s) => _mobileSelection(() => _onModeSegmentChanged(s.first)),
+          ),
+          if (_isAgainstSource && !isOffline)
+            TextButton(onPressed: () => _mobileSelection(_reselectSource),
+              child: Text('Change source · ${_sourceQuotationNo ?? _sourceOrderNo ?? ''}')),
+          space,
+        ],
+        SalesLookup(title: 'Customer', value: _customerDisplay, locked: locked || _isAgainstSource,
+          label: salesAccountLabel, lookup: (q) => salesCustomers(ref.read(accountsProvider.future), q),
+          choose: (a) => _mobileSelection(() => selectCustomer(a))),
+        space, DocumentPanel(Column(children: [location, space, SalesFields([date, currency])])),
+        space, DocumentSection(Icons.tune, 'Invoice details',
+          Padding(padding: DocumentUi.inset, child: Column(children: [
+            salesperson, space, if (rates.isNotEmpty) ...[SalesFields(rates), space], remarks,
+          ])), note: 'Salesperson, rates, discounts & notes'),
+      ]);
+    }
     return Card(
       elevation: 0,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8), side: const BorderSide(color: AppColors.border)),
@@ -2238,30 +2623,7 @@ class _CreditSalesInvoiceEntryScreenState extends ConsumerState<CreditSalesInvoi
             // (v_user_accessible_locations, migration 127), not the
             // unrestricted full-company list Sales Order's own dropdown
             // uses.
-            SakalFieldCard(
-              label: 'Location',
-              required: true,
-              editable: !locked,
-              child: DropdownButtonFormField<String>(
-                // Externally set (session default at load, re-set on
-                // mode-switch reset) as well as user-picked — needs a
-                // ValueKey so a value change from OUTSIDE onChanged forces
-                // a clean remount instead of silently keeping the stale
-                // display (this app's own established FormField gotcha).
-                key: ValueKey(_locationId),
-                decoration: SakalFieldCard.bareDecoration,
-                isExpanded: true, isDense: true, itemHeight: null,
-                style: fieldTextStyle,
-                initialValue: _locationId,
-                items: _accessibleLocations
-                    .map((l) => DropdownMenuItem(value: l['id'] as String, child: Text(l['location_name'] as String, overflow: TextOverflow.ellipsis)))
-                    .toList(),
-                onChanged: locked ? null : (v) => setState(() {
-                  _locationId = v;
-                  _locationName = _accessibleLocations.firstWhere((l) => l['id'] == v, orElse: () => const {})['location_name'] as String? ?? '';
-                }),
-              ),
-            ),
+              location,
             (!_isAgainstSource)
                 ? SakalFieldCard(
                     label: 'Customer',
@@ -2281,54 +2643,13 @@ class _CreditSalesInvoiceEntryScreenState extends ConsumerState<CreditSalesInvoi
                           if (q.isEmpty) return customers;
                           return customers.where((a) => (a['account_code'] as String).toLowerCase().contains(q) || (a['account_name'] as String).toLowerCase().contains(q));
                         },
-                        onSelected: (a) async {
-                          _customerId = a['id'] as String;
-                          _customerDisplay = '[${a['account_code']}] ${a['account_name']}';
-                          final session = ref.read(sessionProvider)!;
-                          final ds = ref.read(salesInvoiceRepositoryProvider);
-                          try {
-                            await _resolveCurrencyForCustomer(ds, _customerId!);
-                            // Re-resolve price for any line added before the
-                            // customer was picked — _resolvePrice no-ops
-                            // silently when _customerId is null, so those
-                            // lines would otherwise be stuck unpriced.
-                            for (final l in _lines.where((l) => l.productId != null)) {
-                              await _resolvePrice(l, ds, session);
-                            }
-                          } catch (e, st) {
-                            // Unlike the Cash-sale path (covered by _init()'s
-                            // own try/catch), this callback has no enclosing
-                            // handler — an uncaught error here previously
-                            // surfaced as an unhandled exception with no user
-                            // feedback at all.
-                            AppLogger.error('SalesInvoiceResolveCustomerCurrency', e, st);
-                            if (mounted) _showSnack(ErrorPresenter.format(e, action: 'resolve currency/price for this customer'), color: AppColors.negative);
-                          }
-                          if (mounted) setState(() {});
-                        },
+                    onSelected: selectCustomer,
                         decoration: SakalFieldCard.bareDecoration,
                         style: fieldTextStyle,
                       ),
                     )
                 : SakalFieldCard.readOnly(label: 'Customer', value: _customerDisplay.isEmpty ? '—' : _customerDisplay),
-            SakalFieldCard(
-              label: 'Sales Person',
-              editable: !locked,
-              child: DropdownButtonFormField<String>(
-                decoration: SakalFieldCard.bareDecoration,
-                isExpanded: true, isDense: true, itemHeight: null,
-                style: fieldTextStyle,
-                initialValue: _salesPersonId,
-                items: [
-                  const DropdownMenuItem(value: null, child: Text('— None —')),
-                  ..._salesExecutives.map((e) => DropdownMenuItem(value: e['id'] as String, child: Text(e['full_name'] as String, overflow: TextOverflow.ellipsis))),
-                ],
-                onChanged: locked ? null : (v) => setState(() {
-                  _salesPersonId = v;
-                  _salesPersonDisplay = _salesExecutives.firstWhere((e) => e['id'] == v, orElse: () => const {})['full_name'] as String? ?? '';
-                }),
-              ),
-            ),
+              salesperson,
           ]),
           const SizedBox(height: 16),
           // Currency, rate, and header discount together on one line.
@@ -2349,88 +2670,10 @@ class _CreditSalesInvoiceEntryScreenState extends ConsumerState<CreditSalesInvoi
             // INVOICE_DATE_LOCKED_AFTER_FIRST_SAVE guard) — lastDate=today
             // is a client-side UX guard for the new hard server-side
             // FUTURE_DATE_NOT_ALLOWED block.
-            SakalFieldCard(
-              label: 'Invoice Date',
-              required: true,
-              editable: !locked && !_dateLocked,
-              child: InkWell(
-                onTap: (locked || _dateLocked) ? null : () async {
-                  final picked = await showDatePicker(
-                    context: context, initialDate: _invoiceDate,
-                    firstDate: DateTime(2000), lastDate: DateTime.now(),
-                  );
-                  if (picked != null) setState(() => _invoiceDate = picked);
-                },
-                child: InputDecorator(
-                  decoration: SakalFieldCard.bareDecoration.copyWith(
-                    helperText: _dateLocked ? 'Locked after first save' : null,
-                  ),
-                  child: Text(_displayDate(_fmtDate(_invoiceDate)), style: fieldTextStyle),
-                ),
-              ),
-            ),
-            // Freely editable in DIRECT mode — locked when the currency is
-            // inherited from a source Quotation/Order (_isAgainstSource).
-            _isAgainstSource
-                ? SakalFieldCard.readOnly(label: 'Currency', value: _invoiceCurrencyCode ?? '—')
-                : SakalFieldCard(
-                    label: 'Currency',
-                    required: true,
-                    editable: !locked,
-                    child: DropdownButtonFormField<String>(
-                      key: ValueKey(_invoiceCurrencyId),
-                      decoration: SakalFieldCard.bareDecoration,
-                      isExpanded: true, isDense: true, itemHeight: null,
-                      style: fieldTextStyle,
-                      initialValue: _invoiceCurrencyId,
-                      items: _currencies.map((c) => DropdownMenuItem(
-                          value: c['id'] as String, child: Text(c['currency_id'] as String))).toList(),
-                      onChanged: locked ? null : (v) {
-                        if (v == null) return;
-                        final c = _currencies.firstWhere((e) => e['id'] == v);
-                        unawaited(_onCurrencySelected(c));
-                      },
-                    ),
-                  ),
-            if (_invoiceCurrencyCode != null && _invoiceCurrencyCode != _baseCurrency)
-              SakalFieldCard(
-                label: 'Rate to Base ($_baseCurrency)',
-                editable: !locked && _canOverridePrice && !_isAgainstSource,
-                child: TextFormField(
-                  controller: _rateToBaseCtrl, enabled: !locked && _canOverridePrice && !_isAgainstSource,
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                  decoration: SakalFieldCard.bareDecoration,
-                  style: fieldTextStyle,
-                  onChanged: locked ? null : (_) => setState(() {}),
-                ),
-              ),
-            if (_invoiceCurrencyCode != null && _invoiceCurrencyCode != _localCurrency)
-              SakalFieldCard(
-                label: 'Rate to Local ($_localCurrency)',
-                editable: !locked && _canOverridePrice && !_isAgainstSource,
-                child: TextFormField(
-                  controller: _rateToLocalCtrl, enabled: !locked && _canOverridePrice && !_isAgainstSource,
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                  decoration: SakalFieldCard.bareDecoration,
-                  style: fieldTextStyle,
-                  onChanged: locked ? null : (_) => setState(() {}),
-                ),
-              ),
-            if (!_isAgainstSource)
-              SakalFieldCard(
-                label: 'Header Discount %',
-                editable: !locked,
-                child: TextFormField(
-                  controller: _headerDiscountPctCtrl, enabled: !locked,
-                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                  decoration: SakalFieldCard.bareDecoration,
-                  style: fieldTextStyle,
-                  onChanged: locked ? null : _applyHeaderDiscount,
-                ),
-              ),
+              date, currency, ...rates,
           ]),
           const SizedBox(height: 12),
-          TextFormField(controller: _remarksCtrl, enabled: !locked, decoration: dec.copyWith(labelText: 'Remarks (optional)'), maxLines: 2),
+            remarks,
         ]),
       ),
     );
@@ -2562,42 +2805,19 @@ class _CreditSalesInvoiceEntryScreenState extends ConsumerState<CreditSalesInvoi
         : null;
 
     if (isMobile) {
-      // 2-column grid instead of a loose fixed-width list — predictable
-      // pairing (qty+rate, disc+tax, ...) that stretches to fill the
-      // available row width, reusing SakalFieldRow (same pattern as
-      // sales_quotation_entry_screen.dart's own mobile line card).
-      // Chunked rather than hand-paired so it stays correct regardless
-      // of which optional fields (barcode/qty loose) are present.
-      final secondaryFields = <Widget>[
-        if (showBarcode && !rowLocked) barcodeField,
-        qtyPackField,
-        if (showLooseQty) qtyLooseField,
-        rateField,
-        discField,
-        taxField,
-        amountField,
-        if (overrideReasonVisible) overrideReasonField,
-      ];
-      final pairedRows = <Widget>[];
-      for (var i = 0; i < secondaryFields.length; i += 2) {
-        pairedRows.add(SakalFieldRow(
-          isMobile: true,
-          children: secondaryFields.sublist(i, (i + 2).clamp(0, secondaryFields.length)),
-        ));
-        if (i + 2 < secondaryFields.length) pairedRows.add(const SizedBox(height: 8));
-      }
-      return SakalLineItemCard(
-        title: row.productDisplay.isEmpty ? 'New Line' : row.productDisplay,
-        trailingHeaderAction: showActions
-            ? IconButton(focusNode: row.addButtonFocusNode, icon: const Icon(Icons.add_circle_outline, size: 20, color: Colors.white), onPressed: _addLine, tooltip: 'Add line')
-            : null,
-        onDelete: showActions ? () => _removeLine(row) : null,
-        fields: const [],
-        body: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          productField,
-          const SizedBox(height: 8),
-          ...pairedRows,
-          if (extraBody != null) ...[const SizedBox(height: 8), extraBody],
+      final part = row.sourceProduct['part_number'] as String?;
+      final showPart = ref.read(sessionProvider)?.enablePartNumber ?? false;
+      return SalesLineEditor(
+        key: GlobalObjectKey(row), title: row.productDisplay, expanded: !rowLocked && row == _lines.last && _isNew,
+        amount: '${row.forcedCurrencyCode ?? _invoiceCurrencyCode ?? ''} ${AppNumberFormat.amount(row.finalAmount, numberFormat)}',
+        detail: '${row.qtyPackCtrl.text} ${row.uomLabel ?? ''}${showLooseQty && row.qtyLooseCtrl.text != '0' ? ' + ${row.qtyLooseCtrl.text} loose' : ''} × ${row.rateCtrl.text}',
+        remove: showActions ? () => _removeLine(row) : null,
+        editor: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          if (showPart && part != null) DocumentText('Part $part', color: muted),
+          if (showBarcode && row.matchedBarcode != null) DocumentNote(row.matchedBarcode!),
+          SalesFields([qtyPackField, if (showLooseQty) qtyLooseField, rateField, discField, taxField]),
+          if (overrideReasonVisible) ...[space, overrideReasonField],
+          if (extraBody != null) ...[space, extraBody],
         ]),
       );
     }
@@ -2809,12 +3029,14 @@ class _CreditSalesInvoiceEntryScreenState extends ConsumerState<CreditSalesInvoi
   Widget _buildTotalsCard() {
     final mainShare = 1 - _splitChargeFraction;
     final main = SakalFinancialSummaryCard(
+      backgroundColor: Responsive.isMobile(context) ? pine : null,
+      adaptAmounts: Responsive.isMobile(context),
       eyebrow: _hasSplit ? 'INVOICE 1 · ${_invoiceCurrencyCode ?? ''}' : 'FINANCIAL SUMMARY',
       currencyCode: _invoiceCurrencyCode ?? '',
       total: _grandTotal,
       rows: [
         SakalSummaryRow(label: 'Subtotal', value: _grossTotal),
-        SakalSummaryRow(label: 'Discount', value: -_discountTotal, isNegative: true),
+        SakalSummaryRow(label: 'Discount', value: _discountTotal == 0 ? 0 : -_discountTotal, isNegative: _discountTotal != 0),
         SakalSummaryRow(label: 'Tax', value: _taxTotal + _chargeTaxTotal * mainShare),
         SakalSummaryRow(label: 'Charges', value: _chargesTotal * mainShare),
       ],
@@ -2822,12 +3044,14 @@ class _CreditSalesInvoiceEntryScreenState extends ConsumerState<CreditSalesInvoi
     if (!_hasSplit) return main;
     final splitShare = _splitChargeFraction / _splitToMain;
     final split = SakalFinancialSummaryCard(
+      backgroundColor: Responsive.isMobile(context) ? pine : null,
+      adaptAmounts: Responsive.isMobile(context),
       eyebrow: 'INVOICE 2 · ${_splitCurrencyCode ?? ''}',
       currencyCode: _splitCurrencyCode ?? '',
       total: _splitGrand,
       rows: [
         SakalSummaryRow(label: 'Subtotal', value: _splitGross),
-        SakalSummaryRow(label: 'Discount', value: -_splitDiscount, isNegative: true),
+        SakalSummaryRow(label: 'Discount', value: _splitDiscount == 0 ? 0 : -_splitDiscount, isNegative: _splitDiscount != 0),
         SakalSummaryRow(label: 'Tax', value: _splitTax + _chargeTaxTotal * splitShare),
         SakalSummaryRow(label: 'Charges', value: _chargesTotal * splitShare),
       ],
@@ -2892,6 +3116,10 @@ class _CreditSalesInvoiceEntryScreenState extends ConsumerState<CreditSalesInvoi
       for (final l in lines) {
         final amount = (l['trans_amount'] as num? ?? 0).toDouble();
         if (l['trans_nature'] == 'DR') { totalDebit += amount; } else { totalCredit += amount; }
+      }
+      if (Responsive.isMobile(context)) {
+        return SalesVoucher('$label · $voucherNo', lines, numberFormat,
+          debit: totalDebit, credit: totalCredit);
       }
       return Padding(
         padding: const EdgeInsets.only(bottom: 16),

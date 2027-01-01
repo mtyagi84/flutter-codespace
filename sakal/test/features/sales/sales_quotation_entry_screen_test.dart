@@ -128,7 +128,7 @@ void main() {
       ];
 
   group('New (blank) sales quotation', () {
-    testWidgets('renders the blank form with all key fields and one auto-added blank line',
+    testWidgets('mobile quotation keeps the essentials visible and expands contact, terms and charges',
         (tester) async {
       _useMobileViewport(tester);
       await pumpApp(tester, const SalesQuotationEntryScreen(), overrides: overrides(), session: testSession());
@@ -140,45 +140,27 @@ void main() {
       expect(header?.title, 'New Sales Quotation');
       expect(header?.subtitle, 'Unsaved draft');
 
-      expect(_findFieldLabel('QUOTATION NO'), findsOneWidget);
       expect(_findFieldLabel('QUOTATION DATE'), findsOneWidget);
       expect(_findFieldLabel('VALID UNTIL'), findsOneWidget);
-
-      // Customer-type segmented toggle.
-      expect(find.text('Existing Customer'), findsOneWidget);
+      expect(find.text('Customer'), findsWidgets);
+      expect(find.text('Select customer'), findsOneWidget);
       expect(find.text('Prospect'), findsOneWidget);
-      // The "Existing Customer" SegmentedButton label used to also match
-      // here (a plain Text with no maxLines override renders maxLines:
-      // null, not 1) before _findFieldLabel was tightened to maxLines==1 —
-      // now only the Customer field's own single-line label matches.
-      expect(_findFieldLabel('CUSTOMER'), findsOneWidget);
-
       expect(_findFieldLabel('LOCATION'), findsOneWidget);
-      expect(_findFieldLabel('SALES PERSON'), findsOneWidget);
-      expect(_findFieldLabel('PHONE'), findsOneWidget);
-      expect(_findFieldLabel('EMAIL'), findsOneWidget);
-      expect(_findFieldLabel('ADDRESS'), findsOneWidget);
       expect(_findFieldLabel('CURRENCY'), findsOneWidget);
-      expect(_findFieldLabel('PAYMENT TERMS'), findsOneWidget);
-      expect(_findFieldLabel('DELIVERY TERMS'), findsOneWidget);
-      expect(_findFieldLabel('REMARKS'), findsOneWidget);
-
-      // _init() auto-adds one blank line for a brand-new quotation — the
-      // "no lines" empty state is never actually reachable on this screen.
-      expect(find.text('Lines'), findsOneWidget);
-      expect(find.text('No lines yet — add a product.'), findsNothing);
-      expect(find.text('1. New Line'), findsOneWidget);
-      expect(find.text('Add Line'), findsOneWidget);
-
-      // Charges section is always present, even when empty.
+      expect(find.text('Find or add product'), findsOneWidget);
+      expect(find.text('1. New Line'), findsNothing);
+      await tester.tap(find.text('Contact, terms & notes'));
+      await tester.pumpAndSettle();
+      for (final field in ['SALES PERSON', 'PHONE', 'EMAIL', 'ADDRESS', 'PAYMENT TERMS', 'DELIVERY TERMS', 'REMARKS']) {
+        expect(_findFieldLabel(field), findsOneWidget);
+      }
+      await tester.ensureVisible(find.text('Additional charges'));
+      await tester.tap(find.text('Additional charges'));
+      await tester.pumpAndSettle();
       expect(find.text('Charges (optional)'), findsOneWidget);
       expect(find.text('No charges added.'), findsOneWidget);
-      // "Add Charge" is a generic action button, unconditionally shown
-      // whenever the document isn't locked — it isn't gated by whether any
-      // charge-type master data has been configured yet.
       expect(find.text('Add Charge'), findsOneWidget);
-
-      expect(find.text('Save Draft'), findsOneWidget);
+      expect(find.text('Save draft'), findsOneWidget);
       // A brand-new, never-saved quotation has no quotation number yet, so
       // no print button and no approve button (approve requires !_isNew).
       expect(find.byIcon(Icons.print_outlined), findsNothing);
@@ -293,20 +275,23 @@ void main() {
       expect(find.text('[CUS01] Customer One'), findsOneWidget); // Customer autocomplete field text
       expect(find.text('Main Warehouse'), findsOneWidget); // Location dropdown
       expect(find.text('USD'), findsOneWidget); // Currency dropdown — bare currency_id, not "USD — US Dollar"
+      await tester.tap(find.text('Contact, terms & notes'));
+      await tester.pumpAndSettle();
       expect(find.text('123456'), findsOneWidget); // Phone
       expect(find.text('test@example.com'), findsOneWidget); // Email
       expect(find.text('Address 1'), findsOneWidget); // Address
       expect(find.text('Net 30'), findsOneWidget); // Payment Terms
       expect(find.text('FOB'), findsOneWidget); // Delivery Terms
-      expect(find.text('Original remarks'), findsOneWidget); // Remarks — not behind any collapsed section
-
-      // Line — untracked product, single line loaded from the saved draft.
-      expect(find.text('1. [WID-A] Widget A'), findsOneWidget);
-      expect(find.text('Piece'), findsOneWidget);
+      expect(find.text('Original remarks'), findsOneWidget);
+      expect(find.text('[WID-A] Widget A'), findsOneWidget);
+      expect(find.textContaining('Piece'), findsWidgets);
+      await tester.ensureVisible(find.text('Item details'));
+      await tester.tap(find.text('Item details'));
+      await tester.pumpAndSettle();
       expect(find.text('10.0'), findsOneWidget); // qtyPackCtrl set via sl['qty_pack'].toString()
       expect(find.text('25.0'), findsOneWidget); // rateCtrl set via sl['rate'].toString()
 
-      expect(find.text('Save Draft'), findsOneWidget);
+      expect(find.text('Save draft'), findsOneWidget);
       expect(find.text('Approve'), findsNothing); // canApprove defaults false from the harness's empty menuProvider
       // The print button lives in ScreenHeaderInfo.actions (rendered by
       // TopBar, which pumpApp() never mounts) rather than inline in the
@@ -423,8 +408,12 @@ void main() {
 
       expect(find.text('[CUS01] Customer One'), findsOneWidget);
 
-      await tester.tap(find.text('[CUS01] Customer One'));
+      // The desktop autocomplete can paint a wider popup than the field.
+      // Click the visible text at the left, then verify the actual selection.
+      final option = find.text('[CUS01] Customer One');
+      await tester.tapAt(tester.getTopLeft(option) + const Offset(8, 8));
       await tester.pumpAndSettle();
+      verify(() => mockRepo.getCustomerDetails(customerId: 'cust-001')).called(1);
 
       // _onCustomerSelected sets _customerId/_customerDisplay — the field's
       // own displayed value is the simplest observable proof of selection.
@@ -432,11 +421,13 @@ void main() {
     });
 
     testWidgets(
-        'typing into the Product field on the auto-added blank line shows the matching option, and selecting it updates the line title and unit',
+      'mobile product search selects the result with its unit and opens the quantity editor',
         (tester) async {
       when(() => mockRepo.getProductsForPicker(
             clientId: any(named: 'clientId'),
             companyId: any(named: 'companyId'),
+          search: any(named: 'search'),
+          lookup: any(named: 'lookup'),
           )).thenAnswer((_) async => [
             {
               'id': 'prod-001',
@@ -452,28 +443,16 @@ void main() {
       await pumpApp(tester, const SalesQuotationEntryScreen(), overrides: overrides(), session: testSession());
       await tester.pumpAndSettle();
 
-      // _init() auto-adds one blank line for a brand-new quotation — no
-      // "Add Line" tap needed, unlike Sales Order's DIRECT mode.
-      expect(find.text('1. New Line'), findsOneWidget);
-
-      final productField = fieldInCard('Product', () => find.byType(TextFormField));
-      await tester.enterText(productField, 'Widget');
-      await tester.pumpAndSettle();
-
-      expect(find.text('[WID-A] Widget A'), findsOneWidget);
-
-      await tester.tap(find.text('[WID-A] Widget A'));
-      await tester.pumpAndSettle();
-
-      // _onProductSelected sets row.productId/productDisplay (line title, a
-      // plain Text — updates on rebuild, no remount needed) and
-      // row.uomLabel from the product's own nested 'uom' map. Rate is left
-      // unresolved here since _resolvePrice's own _quotationCurrencyCode
-      // == null guard short-circuits before any network call (no currency
-      // picked in this test) — only title/unit are asserted, matching what
-      // this test actually exercises.
-      expect(find.text('1. [WID-A] Widget A'), findsOneWidget);
-      expect(find.text('Piece'), findsOneWidget); // Unit field, readOnly
+        await tester.tap(find.text('Find or add product'));
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byKey(const Key('mobile_product_search')), 'Widget');
+        await tester.pump(const Duration(milliseconds: 500));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Widget A'));
+        await tester.pumpAndSettle();
+        expect(find.text('[WID-A] Widget A'), findsOneWidget);
+        expect(find.textContaining('Piece'), findsWidgets);
+        expect(find.text('Close details'), findsOneWidget);
     });
   });
 }
