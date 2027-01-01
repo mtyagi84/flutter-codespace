@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -23,6 +25,12 @@ import '../../domain/repositories/expense_voucher_repository.dart';
 import '../providers/expense_voucher_providers.dart';
 import '../providers/finance_voucher_providers.dart';
 import '../widgets/finance_account_picker.dart';
+import '../widgets/finance_touch.dart';
+import '../../../../core/widgets/mobile_document_picker.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
+import '../../../../core/widgets/pending_sync_badge.dart';
+
+part 'expense_voucher_touch.dart';
 
 /// One expense line — Account + Amount (always an implicit debit, no
 /// manual Dr/Cr per the user's final direction) + an optional Tax
@@ -69,9 +77,21 @@ class _ExpenseVoucherEntryScreenState extends ConsumerState<ExpenseVoucherEntryS
   String get screenName => RouteNames.expenseVoucherList;
 
   @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
+  }
+
+  @override
   ScreenHeaderInfo buildScreenHeader() {
+    if (Responsive.isMobile(context)) {
+      return ScreenHeaderInfo(
+        title: _transNo == null ? 'New expense' : 'Expense',
+        subtitle: _transNo == null ? 'Unsaved draft' : '${_locked ? 'Posted' : 'Draft'} · $_transNo',
+        mobileBackgroundColor: pine,
+      );
+    }
     // Desktop-only consolidation into the TopBar (see PO/GRN/Sales Order
-    // pilots) — mobile keeps the body-level Wrap row unchanged.
+    // pilots).
     final showDesktopActions = !Responsive.isMobile(context);
     final canSaveNow = !_locked && (_isNew ? canAdd : canEdit);
     final showApproveNow = !_locked && canApprove && !_isNew;
@@ -165,6 +185,13 @@ class _ExpenseVoucherEntryScreenState extends ConsumerState<ExpenseVoucherEntryS
   bool get _isNew => _transNo == null;
   bool get _locked => _status == 'APPROVED';
 
+  // Phone-only state. _savedInput is the form as last saved: a changed
+  // draft must be saved before Approve, which posts the server copy.
+  bool _resolving = false;
+  String? _notice;
+  Timer? _noticeTimer;
+  List<Object?>? _savedInput;
+
   double get _baseRate => double.tryParse(_baseRateCtrl.text) ?? 1;
   double get _localRate => double.tryParse(_localRateCtrl.text) ?? 1;
 
@@ -202,6 +229,7 @@ class _ExpenseVoucherEntryScreenState extends ConsumerState<ExpenseVoucherEntryS
 
   @override
   void dispose() {
+    _noticeTimer?.cancel();
     _baseRateCtrl.dispose();
     _localRateCtrl.dispose();
     _billNoCtrl.dispose();
@@ -294,7 +322,7 @@ class _ExpenseVoucherEntryScreenState extends ConsumerState<ExpenseVoucherEntryS
         }
       }
 
-      if (mounted) setState(() => _loading = false);
+      if (mounted) setState(() { _loading = false; _savedInput = _inputValues(); });
     } catch (e, st) {
       AppLogger.error('ExpenseVoucherLoad', e, st);
       if (mounted) {
@@ -500,6 +528,7 @@ class _ExpenseVoucherEntryScreenState extends ConsumerState<ExpenseVoucherEntryS
           setState(() {
             _transNo = localId;
             _saving = false;
+            _savedInput = _inputValues();
           });
           _showSnack('Saved offline as $localId — will sync when online.', color: AppColors.secondary);
         }
@@ -513,16 +542,19 @@ class _ExpenseVoucherEntryScreenState extends ConsumerState<ExpenseVoucherEntryS
         setState(() {
           _transNo = savedTransNo;
           _saving = false;
+          _savedInput = _inputValues();
         });
         _showSnack('Expense Voucher $savedTransNo saved.', color: AppColors.positive);
       }
       return true;
     } catch (e, st) {
       AppLogger.error('ExpenseVoucherSave', e, st);
+      if (!mounted) return false;
       setState(() {
         _saving = false;
         _actionError = ErrorPresenter.format(e, action: 'save the voucher');
       });
+      if (Responsive.isMobile(context)) _showSnack(_actionError!, color: AppColors.negative);
       return false;
     }
   }
@@ -547,6 +579,7 @@ class _ExpenseVoucherEntryScreenState extends ConsumerState<ExpenseVoucherEntryS
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
+        scrollable: Responsive.isMobile(context),
         title: const Text('Approve Expense Voucher'),
         content: Text('This creates a bill of ${AppNumberFormat.amount(_netPayable, 'INTERNATIONAL')} $_currencyCode against the supplier and posts to the General Ledger. Continue?'),
         actions: [
@@ -570,7 +603,9 @@ class _ExpenseVoucherEntryScreenState extends ConsumerState<ExpenseVoucherEntryS
       }
     } catch (e, st) {
       AppLogger.error('ExpenseVoucherApprove', e, st);
+      if (!mounted) return;
       setState(() => _actionError = ErrorPresenter.format(e, action: 'approve the voucher'));
+      if (Responsive.isMobile(context)) _showSnack(_actionError!, color: AppColors.negative);
     } finally {
       if (mounted) setState(() => _approving = false);
     }
@@ -595,6 +630,7 @@ class _ExpenseVoucherEntryScreenState extends ConsumerState<ExpenseVoucherEntryS
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
+        scrollable: Responsive.isMobile(context),
         title: const Text('Reverse Expense Voucher'),
         content: const Text('This posts a new voucher with every line\'s Debit/Credit flipped, exactly mirroring this one. Continue?'),
         actions: [
@@ -623,7 +659,9 @@ class _ExpenseVoucherEntryScreenState extends ConsumerState<ExpenseVoucherEntryS
       if (mounted) _showSnack('Reversal voucher $res posted.', color: AppColors.positive);
     } catch (e, st) {
       AppLogger.error('ExpenseVoucherReverse', e, st);
+      if (!mounted) return;
       setState(() => _actionError = ErrorPresenter.format(e, action: 'reverse the voucher'));
+      if (Responsive.isMobile(context)) _showSnack(_actionError!, color: AppColors.negative);
     } finally {
       if (mounted) setState(() => _reversing = false);
     }
@@ -707,7 +745,87 @@ class _ExpenseVoucherEntryScreenState extends ConsumerState<ExpenseVoucherEntryS
 
   void _showSnack(String msg, {Color? color}) {
     if (!mounted) return;
+    if (Responsive.isMobile(context)) {
+      if (color == null || color == AppColors.negative) {
+        showDialog<void>(context: context, builder: (_) => DocumentProblemDialog(title: 'Check voucher', message: msg));
+        return;
+      }
+      // A snackbar would cover the pinned Review button.
+      _noticeTimer?.cancel();
+      setState(() => _notice = msg);
+      _noticeTimer = Timer(const Duration(seconds: 4), () {
+        if (mounted) setState(() => _notice = null);
+      });
+      return;
+    }
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg), backgroundColor: color));
+  }
+
+  // ── Phone form ─────────────────────────────────────────────────────────
+
+  List<Object?> _inputValues() => [
+    _transDate, _locationId, _supplierId, _currencyId, _baseRateCtrl.text, _localRateCtrl.text,
+    _billNoCtrl.text, _billDate, _remarksCtrl.text,
+    for (final l in _lines) (l.accountId, l.amountCtrl.text, l.taxGroupId, l.remarksCtrl.text),
+  ];
+
+  void _edit(VoidCallback update) => setState(update);
+
+  void _addTouchLine() => _addLine();
+
+  Future<void> _whileResolving(Future<void> Function() work) async {
+    if (_resolving) return;
+    setState(() => _resolving = true);
+    try {
+      await work();
+    } catch (e, st) {
+      AppLogger.error('ExpenseVoucherTouch', e, st);
+      if (mounted) _showSnack(ErrorPresenter.format(e, action: 'update this voucher'), color: AppColors.negative);
+    } finally {
+      if (mounted) setState(() => _resolving = false);
+    }
+  }
+
+  Future<void> _pickBillDate() async {
+    final d = await showDatePicker(context: context, initialDate: _billDate ?? _transDate, firstDate: DateTime(2020), lastDate: DateTime(2100));
+    if (d != null && mounted) setState(() => _billDate = d);
+  }
+
+  Future<void> _reviewTouch(_TouchExpense view) async {
+    if (_saving || _approving || _printing || _reversing || _resolving) return;
+    FocusScope.of(context).unfocus();
+    for (var i = 0; i < _lines.length; i++) {
+      final l = _lines[i];
+      final text = l.amountCtrl.text.trim();
+      if (text.isNotEmpty && (double.tryParse(text) == null || l.amount < 0)) {
+        _showSnack('Check the amount on line ${i + 1}.', color: AppColors.negative);
+        return;
+      }
+      if (view.canSave && l.accountId == null && l.amount > 0) {
+        _showSnack('Select an expense account on line ${i + 1}.', color: AppColors.negative);
+        return;
+      }
+    }
+    final online = ref.read(sessionProvider)?.offlineMode == false;
+    final changed = !_locked && _transNo != null && !listEquals(_savedInput, _inputValues());
+    final action = await drawer<_ExpenseAction>(context, 'Review expense',
+        (_) => _ExpenseReview(view, changed: changed, online: online));
+    if (action == null || !mounted || _saving || _approving || _printing || _reversing) return;
+    final canSaveNow = !_locked && (_isNew ? canAdd : canEdit);
+    switch (action) {
+      case _ExpenseAction.save:
+        if (canSaveNow) await _saveDraft();
+      case _ExpenseAction.approve:
+        if (!canApprove || _locked || ref.read(sessionProvider)?.offlineMode != false) return;
+        if (_isNew ? !canAdd : !listEquals(_savedInput, _inputValues())) return;
+        await _approve();
+      case _ExpenseAction.print:
+        if (_transNo != null) await _print();
+      case _ExpenseAction.copy:
+        if (!_locked && !_isNew && canAdd) _applyCopy();
+      case _ExpenseAction.reverse:
+        if (_locked && canApprove && _postedVoucherNo != null) await _reverse();
+    }
   }
 
   Future<void> _pickDate() async {
@@ -729,7 +847,6 @@ class _ExpenseVoucherEntryScreenState extends ConsumerState<ExpenseVoucherEntryS
   Widget build(BuildContext context) {
     final isMobile = Responsive.isMobile(context);
     final canSave = !_locked && (_isNew ? canAdd : canEdit);
-    final showApprove = !_locked && canApprove && !_isNew;
     final showReverse = _locked && canApprove && _postedVoucherNo != null;
     final showCopy = !_locked && !_isNew;
 
@@ -739,14 +856,17 @@ class _ExpenseVoucherEntryScreenState extends ConsumerState<ExpenseVoucherEntryS
     // never moved into TopBar.actions).
     refreshScreenHeader();
 
+    if (isMobile) {
+      if (_loading) return const DocumentLoading();
+      if (_error != null) return DocumentLoadProblem(_error!, _init);
+      return _TouchExpense(this,
+          format: ref.read(sessionProvider)?.numberFormat ?? 'INTERNATIONAL',
+          canSave: canSave, canApprove: canApprove, canCopy: showCopy && canAdd, canReverse: showReverse);
+    }
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (isMobile && (canSave || showApprove || showReverse || showCopy))
-          Padding(
-            padding: const EdgeInsets.fromLTRB(24, 16, 24, 8),
-            child: Wrap(spacing: 8, runSpacing: 8, children: _buildActionButtons(canSave, showApprove, showReverse)),
-          ),
         Expanded(
           child: _loading
               ? const Center(child: CircularProgressIndicator())
@@ -777,15 +897,6 @@ class _ExpenseVoucherEntryScreenState extends ConsumerState<ExpenseVoucherEntryS
       onPressed: _printing ? null : _print,
     ),
   );
-
-  List<Widget> _buildActionButtons(bool canSave, bool showApprove, bool showReverse) {
-    return [
-      if (!_locked && !_isNew) OutlinedButton.icon(onPressed: _applyCopy, icon: const Icon(Icons.copy_outlined, size: 16), label: const Text('Copy')),
-      if (showReverse) OutlinedButton.icon(onPressed: _reversing ? null : _reverse, icon: _reversing ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.undo, size: 16), label: const Text('Reverse')),
-      if (canSave) FilledButton.icon(onPressed: _saving ? null : () => _saveDraft(), icon: _saving ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)) : const Icon(Icons.save_outlined), label: const Text('Save Draft')),
-      if (showApprove) FilledButton.icon(onPressed: _approving ? null : _approve, style: FilledButton.styleFrom(backgroundColor: AppColors.positive), icon: _approving ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)) : const Icon(Icons.check_circle_outline), label: const Text('Approve')),
-    ];
-  }
 
   Widget _buildHeaderSection(bool isMobile) {
     final voucherNoField = SakalFieldCard.readOnly(label: 'Voucher No', value: _transNo ?? '—');

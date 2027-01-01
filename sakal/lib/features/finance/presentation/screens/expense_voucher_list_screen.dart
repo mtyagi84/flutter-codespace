@@ -16,6 +16,8 @@ import '../../../../core/widgets/pending_sync_badge.dart';
 import '../../../../core/widgets/sakal_adaptive_list.dart';
 import '../../../../core/widgets/sakal_field_card.dart';
 import '../../data/models/expense_voucher_model.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
+import '../widgets/finance_touch.dart';
 import '../providers/expense_voucher_providers.dart';
 
 /// Reference implementation for scroll-triggered pagination — see
@@ -35,9 +37,15 @@ class _ExpenseVoucherListScreenState extends ConsumerState<ExpenseVoucherListScr
   String get screenName => RouteNames.expenseVoucherList;
 
   @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
+  }
+
+  @override
   ScreenHeaderInfo buildScreenHeader() => ScreenHeaderInfo(
         title: 'Expense Voucher',
-        actions: canAdd
+        mobileBackgroundColor: pine,
+        actions: canAdd && !Responsive.isMobile(context)
             ? [
                 Padding(
                   padding: const EdgeInsets.only(right: 8),
@@ -56,6 +64,7 @@ class _ExpenseVoucherListScreenState extends ConsumerState<ExpenseVoucherListScr
   final _searchCtrl = TextEditingController();
   String _searchText = '';
   Timer? _searchDebounce;
+  bool _moreFailed = false;
 
   @override
   void initState() {
@@ -132,12 +141,15 @@ class _ExpenseVoucherListScreenState extends ConsumerState<ExpenseVoucherListScr
   }
 
   Future<void> _loadMore() async {
+    setState(() => _moreFailed = false);
     try {
       await _controller.loadMore();
       if (mounted) setState(() {});
     } catch (e, st) {
       AppLogger.error('ExpenseVoucherListLoadMore', e, st);
-      if (mounted) {
+      if (mounted && Responsive.isMobile(context)) {
+        setState(() => _moreFailed = true);
+      } else if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(content: Text(ErrorPresenter.format(e, action: 'load more vouchers')), backgroundColor: AppColors.negative),
         );
@@ -173,10 +185,56 @@ class _ExpenseVoucherListScreenState extends ConsumerState<ExpenseVoucherListScr
     );
   }
 
+  Widget _buildRegister() {
+    final rows = _controller.items;
+    return FinanceRegister<ExpenseVoucherHeader>(
+      search: _searchCtrl,
+      rows: rows,
+      hint: 'Voucher, bill or supplier',
+      newLabel: 'New expense',
+      empty: 'No matching expense vouchers',
+      summary: '${rows.length}${_controller.hasMore ? '+' : ''} loaded',
+      status: _filterStatus == 'APPROVED' ? 'POSTED' : _filterStatus,
+      onStatus: (s) {
+        setState(() => _filterStatus = s == 'POSTED' ? 'APPROVED' : s);
+        _load();
+      },
+      reset: () {
+        _searchCtrl.clear();
+        _searchDebounce?.cancel();
+        setState(() {
+          _searchText = '';
+          _filterStatus = null;
+        });
+        _load();
+      },
+      loading: _loading,
+      error: _error,
+      refresh: _load,
+      create: canAdd ? _openNew : null,
+      footer: FinanceLoadMore(hasMore: _controller.hasMore, loading: _controller.isLoadingMore,
+          failed: _moreFailed, load: _loadMore),
+      item: (v) => FinanceVoucherCard(
+          title: v.transNo,
+          subtitle: v.supplierName.isEmpty ? null : v.supplierName,
+          date: _displayDate(v.transDate),
+          posted: v.status == 'APPROVED',
+          icon: Icons.receipt_outlined,
+          details: v.billNo.isEmpty ? '' : 'Bill ${v.billNo}',
+          remarks: v.remarks,
+          pending: _pendingIds.contains(v.transNo),
+          open: () => _openEdit(v)),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final rows = _controller.items;
     final isMobile = Responsive.isMobile(context);
+    if (isMobile) {
+      refreshScreenHeader();
+      return _buildRegister();
+    }
 
     final statusField = SakalFieldCard(
       label: 'Status', editable: true,

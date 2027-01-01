@@ -19,7 +19,7 @@ class FinanceRegister<T> extends StatelessWidget {
       required this.status,
       required this.onStatus,
       this.onFilters,
-      required this.filtered,
+      this.filtered = false,
       required this.reset,
       required this.create,
       this.hint = 'Number or remarks',

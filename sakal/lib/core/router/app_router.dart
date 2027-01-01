@@ -310,6 +310,7 @@ final appRouter = GoRouter(
             path == RouteNames.voucherList || path == RouteNames.paymentReceipt ||
             path == RouteNames.journalEntry || path == RouteNames.journalVoucherEntry ||
             path == RouteNames.contraVoucherList || path == RouteNames.contraVoucherEntry ||
+            path == RouteNames.expenseVoucherList || path == RouteNames.expenseVoucherEntry ||
             path == RouteNames.salesQuotations || path == RouteNames.salesQuotationEntry ||
             path == RouteNames.creditSalesInvoices || path == RouteNames.creditSalesInvoiceEntry ||
             path == RouteNames.salesReturns || path == RouteNames.salesReturnEntry ||
