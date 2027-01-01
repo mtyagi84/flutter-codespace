@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -22,6 +23,12 @@ import '../../domain/contra_voucher_math.dart';
 import '../../domain/repositories/finance_voucher_repository.dart';
 import '../providers/finance_voucher_providers.dart';
 import '../widgets/finance_account_picker.dart';
+import '../widgets/finance_touch.dart';
+import '../../../../core/widgets/mobile_document_picker.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
+import '../../../../core/widgets/pending_sync_badge.dart';
+
+part 'contra_voucher_touch.dart';
 
 /// Contra Voucher — Cash↔Cash, Bank↔Bank, Cash→Bank (deposit),
 /// Bank→Cash (withdrawal). A two-block From/To transfer, never a
@@ -45,9 +52,21 @@ class _ContraVoucherEntryScreenState extends ConsumerState<ContraVoucherEntryScr
   String get screenName => RouteNames.contraVoucherList;
 
   @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
+  }
+
+  @override
   ScreenHeaderInfo buildScreenHeader() {
+    if (Responsive.isMobile(context)) {
+      return ScreenHeaderInfo(
+        title: _transNo == null ? 'New contra' : 'Contra',
+        subtitle: _transNo == null ? 'Unsaved draft' : '${_isPosted ? 'Posted' : 'Draft'} · $_transNo',
+        mobileBackgroundColor: pine,
+      );
+    }
     // Desktop-only consolidation into the TopBar (see PO/GRN/Sales Order
-    // pilots) — mobile keeps the body-level Wrap row unchanged.
+    // pilots).
     final showDesktopActions = !Responsive.isMobile(context);
     final canSaveNow = !_locked && (_isNew ? canAdd : canEdit);
     final showApproveNow = !_locked && canApprove && !_isNew;
@@ -165,6 +184,13 @@ class _ContraVoucherEntryScreenState extends ConsumerState<ContraVoucherEntryScr
   bool get _isNew => _transNo == null;
   bool get _locked => _isPosted;
 
+  // Phone-only state. _savedInput is the form as last saved: a changed
+  // draft must be saved before Approve, which posts the server copy.
+  bool _resolving = false;
+  String? _notice;
+  Timer? _noticeTimer;
+  List<Object?>? _savedInput;
+
   double get _fromAmount => double.tryParse(_fromAmountCtrl.text) ?? 0;
   double get _toAmountEntered => double.tryParse(_toAmountCtrl.text) ?? 0;
   double get _baseRate => double.tryParse(_baseRateCtrl.text) ?? 1;
@@ -232,6 +258,7 @@ class _ContraVoucherEntryScreenState extends ConsumerState<ContraVoucherEntryScr
 
   @override
   void dispose() {
+    _noticeTimer?.cancel();
     _fromAmountCtrl.dispose();
     _baseRateCtrl.dispose();
     _localRateCtrl.dispose();
@@ -320,7 +347,7 @@ class _ContraVoucherEntryScreenState extends ConsumerState<ContraVoucherEntryScr
         }
       }
 
-      if (mounted) setState(() => _loading = false);
+      if (mounted) setState(() { _loading = false; _savedInput = _inputValues(); });
     } catch (e, st) {
       AppLogger.error('ContraVoucherLoad', e, st);
       if (mounted) {
@@ -610,6 +637,7 @@ class _ContraVoucherEntryScreenState extends ConsumerState<ContraVoucherEntryScr
           setState(() {
             _transNo = localId;
             _saving = false;
+            _savedInput = _inputValues();
           });
           _showSnack('Saved offline as $localId — will sync when online.', color: AppColors.secondary);
         }
@@ -623,16 +651,19 @@ class _ContraVoucherEntryScreenState extends ConsumerState<ContraVoucherEntryScr
         setState(() {
           _transNo = savedTransNo;
           _saving = false;
+          _savedInput = _inputValues();
         });
         _showSnack('Contra Voucher $savedTransNo saved.', color: AppColors.positive);
       }
       return true;
     } catch (e, st) {
       AppLogger.error('ContraVoucherSave', e, st);
+      if (!mounted) return false;
       setState(() {
         _saving = false;
         _actionError = ErrorPresenter.format(e, action: 'save the voucher');
       });
+      if (Responsive.isMobile(context)) _showSnack(_actionError!, color: AppColors.negative);
       return false;
     }
   }
@@ -657,6 +688,7 @@ class _ContraVoucherEntryScreenState extends ConsumerState<ContraVoucherEntryScr
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
+        scrollable: Responsive.isMobile(context),
         title: const Text('Approve Contra Voucher'),
         content: const Text('Once approved, this voucher posts to the General Ledger and can no longer be edited. Continue?'),
         actions: [
@@ -680,7 +712,9 @@ class _ContraVoucherEntryScreenState extends ConsumerState<ContraVoucherEntryScr
       }
     } catch (e, st) {
       AppLogger.error('ContraVoucherApprove', e, st);
+      if (!mounted) return;
       setState(() => _actionError = ErrorPresenter.format(e, action: 'approve the voucher'));
+      if (Responsive.isMobile(context)) _showSnack(_actionError!, color: AppColors.negative);
     } finally {
       if (mounted) setState(() => _approving = false);
     }
@@ -713,6 +747,7 @@ class _ContraVoucherEntryScreenState extends ConsumerState<ContraVoucherEntryScr
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
+        scrollable: Responsive.isMobile(context),
         title: const Text('Reverse Contra Voucher'),
         content: const Text(
             'Loads this voucher into a new unsaved draft with From/To swapped. Edit the date, amounts, or remarks as needed, then Save Draft / Approve whenever you\'re ready. Continue?'),
@@ -814,7 +849,79 @@ class _ContraVoucherEntryScreenState extends ConsumerState<ContraVoucherEntryScr
 
   void _showSnack(String msg, {Color? color}) {
     if (!mounted) return;
+    if (Responsive.isMobile(context)) {
+      if (color == null || color == AppColors.negative) {
+        showDialog<void>(context: context, builder: (_) => DocumentProblemDialog(title: 'Check voucher', message: msg));
+        return;
+      }
+      // A snackbar would cover the pinned Review button.
+      _noticeTimer?.cancel();
+      setState(() => _notice = msg);
+      _noticeTimer = Timer(const Duration(seconds: 4), () {
+        if (mounted) setState(() => _notice = null);
+      });
+      return;
+    }
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg), backgroundColor: color));
+  }
+
+  // ── Phone form ─────────────────────────────────────────────────────────
+
+  List<Object?> _inputValues() => [
+    _transDate, _locationId, _refNoCtrl.text, _refDate, _remarksCtrl.text,
+    _fromAccountId, _fromAmountCtrl.text, _toAccountId, _toAmountCtrl.text, _chargeAccountId,
+  ];
+
+  void _edit(VoidCallback update) => setState(update);
+
+  Future<void> _whileResolving(Future<void> Function() work) async {
+    if (_resolving) return;
+    setState(() => _resolving = true);
+    try {
+      await work();
+    } catch (e, st) {
+      AppLogger.error('ContraVoucherTouch', e, st);
+      if (mounted) _showSnack(ErrorPresenter.format(e, action: 'update this voucher'), color: AppColors.negative);
+    } finally {
+      if (mounted) setState(() => _resolving = false);
+    }
+  }
+
+  Future<void> _pickRefDate() async {
+    final d = await showDatePicker(context: context, initialDate: _refDate ?? DateTime.now(), firstDate: DateTime(2020), lastDate: DateTime(2100));
+    if (d != null && mounted) setState(() => _refDate = d);
+  }
+
+  Future<void> _reviewTouch(_TouchContra view) async {
+    if (_saving || _approving || _printing || _resolving) return;
+    FocusScope.of(context).unfocus();
+    for (final (label, ctrl) in [('paid', _fromAmountCtrl), ('received', _toAmountCtrl)]) {
+      final text = ctrl.text.trim();
+      if (text.isNotEmpty && (double.tryParse(text) == null || double.parse(text) < 0)) {
+        _showSnack('Check the amount $label.', color: AppColors.negative);
+        return;
+      }
+    }
+    final online = ref.read(sessionProvider)?.offlineMode == false;
+    final changed = !_isPosted && _transNo != null && !listEquals(_savedInput, _inputValues());
+    final action = await drawer<_ContraAction>(context, 'Review contra',
+        (_) => _ContraReview(view, changed: changed, online: online));
+    if (action == null || !mounted || _saving || _approving || _printing) return;
+    final canSaveNow = !_locked && (_isNew ? canAdd : canEdit);
+    switch (action) {
+      case _ContraAction.save:
+        if (canSaveNow) await _saveDraft();
+      case _ContraAction.approve:
+        if (!canApprove || _locked || ref.read(sessionProvider)?.offlineMode != false) return;
+        if (_isNew ? !canAdd : !listEquals(_savedInput, _inputValues())) return;
+        await _approve();
+      case _ContraAction.print:
+        if (_transNo != null) await _print();
+      case _ContraAction.copy:
+        if (!_locked && !_isNew && canAdd) _applyCopy();
+      case _ContraAction.reverse:
+        if (_locked && canApprove) await _reverse();
+    }
   }
 
   Future<void> _pickDate() async {
@@ -834,8 +941,6 @@ class _ContraVoucherEntryScreenState extends ConsumerState<ContraVoucherEntryScr
   Widget build(BuildContext context) {
     final isMobile = Responsive.isMobile(context);
     final canSave = !_locked && (_isNew ? canAdd : canEdit);
-    final showApprove = !_locked && canApprove && !_isNew;
-    final showReverse = _locked && canApprove;
     final showCopy = !_locked && !_isNew;
 
     // Title/subtitle/status-badge/Print now live in the shared TopBar via
@@ -844,14 +949,17 @@ class _ContraVoucherEntryScreenState extends ConsumerState<ContraVoucherEntryScr
     // never moved into TopBar.actions).
     refreshScreenHeader();
 
+    if (isMobile) {
+      if (_loading) return const DocumentLoading();
+      if (_error != null) return DocumentLoadProblem(_error!, _init);
+      return _TouchContra(this,
+          format: ref.read(sessionProvider)?.numberFormat ?? 'INTERNATIONAL',
+          canSave: canSave, canApprove: canApprove, canCopy: showCopy && canAdd);
+    }
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (isMobile && (canSave || showApprove || showReverse || showCopy))
-          Padding(
-            padding: const EdgeInsets.fromLTRB(24, 16, 24, 8),
-            child: Wrap(spacing: 8, runSpacing: 8, children: _buildActionButtons(canSave, showApprove, showReverse)),
-          ),
         Expanded(
           child: _loading
               ? const Center(child: CircularProgressIndicator())
@@ -886,15 +994,6 @@ class _ContraVoucherEntryScreenState extends ConsumerState<ContraVoucherEntryScr
       onPressed: _printing ? null : _print,
     ),
   );
-
-  List<Widget> _buildActionButtons(bool canSave, bool showApprove, bool showReverse) {
-    return [
-      if (!_locked && !_isNew) OutlinedButton.icon(onPressed: _applyCopy, icon: const Icon(Icons.copy_outlined, size: 16), label: const Text('Copy')),
-      if (showReverse) OutlinedButton.icon(onPressed: _reversing ? null : _reverse, icon: _reversing ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.undo, size: 16), label: const Text('Reverse')),
-      if (canSave) FilledButton.icon(onPressed: _saving ? null : () => _saveDraft(), icon: _saving ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)) : const Icon(Icons.save_outlined), label: const Text('Save Draft')),
-      if (showApprove) FilledButton.icon(onPressed: _approving ? null : _approve, style: FilledButton.styleFrom(backgroundColor: AppColors.positive), icon: _approving ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)) : const Icon(Icons.check_circle_outline), label: const Text('Approve')),
-    ];
-  }
 
   Widget _buildHeaderMeta(bool isMobile) {
     final voucherNoField = SakalFieldCard.readOnly(label: 'Voucher No', value: _transNo ?? '—');

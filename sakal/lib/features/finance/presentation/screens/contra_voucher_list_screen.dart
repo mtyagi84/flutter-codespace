@@ -14,6 +14,8 @@ import '../../../../core/widgets/pending_sync_badge.dart';
 import '../../../../core/widgets/sakal_adaptive_list.dart';
 import '../../../../core/widgets/sakal_field_card.dart';
 import '../../data/models/finance_voucher_model.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
+import '../widgets/finance_touch.dart';
 import '../providers/finance_voucher_providers.dart';
 
 class ContraVoucherListScreen extends ConsumerStatefulWidget {
@@ -29,9 +31,15 @@ class _ContraVoucherListScreenState extends ConsumerState<ContraVoucherListScree
   String get screenName => RouteNames.contraVoucherList;
 
   @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
+  }
+
+  @override
   ScreenHeaderInfo buildScreenHeader() => ScreenHeaderInfo(
         title: 'Contra Voucher',
-        actions: canAdd
+        mobileBackgroundColor: pine,
+        actions: canAdd && !Responsive.isMobile(context)
             ? [
                 Padding(
                   padding: const EdgeInsets.only(right: 8),
@@ -46,8 +54,11 @@ class _ContraVoucherListScreenState extends ConsumerState<ContraVoucherListScree
   bool _loading = true;
   String? _error;
   bool? _filterPosted;
-  final DateTime _fromDate = DateTime.now().subtract(const Duration(days: 90));
-  final DateTime _toDate = DateTime.now();
+  static final DateTime _defaultFrom = DateUtils.dateOnly(DateTime.now().subtract(const Duration(days: 90)));
+  static final DateTime _defaultTo = DateUtils.dateOnly(DateTime.now());
+  DateTime _fromDate = _defaultFrom;
+  DateTime _toDate = _defaultTo;
+  int _loadVersion = 0;
   final _searchCtrl = TextEditingController();
   String _searchText = '';
 
@@ -66,6 +77,7 @@ class _ContraVoucherListScreenState extends ConsumerState<ContraVoucherListScree
 
   Future<void> _load() async {
     final session = ref.read(sessionProvider)!;
+    final version = ++_loadVersion;
     setState(() {
       _loading = true;
       _error = null;
@@ -83,7 +95,7 @@ class _ContraVoucherListScreenState extends ConsumerState<ContraVoucherListScree
             ),
         ref.read(syncEngineProvider).pendingDocumentIds('FINANCE_VOUCHER'),
       ]);
-      if (mounted) {
+      if (mounted && version == _loadVersion) {
         setState(() {
           _vouchers = results[0] as List<FinanceVoucherHeader>;
           _pendingIds = results[1] as Set<String>;
@@ -92,7 +104,7 @@ class _ContraVoucherListScreenState extends ConsumerState<ContraVoucherListScree
       }
     } catch (e, st) {
       AppLogger.error('ContraVoucherListLoad', e, st);
-      if (mounted) {
+      if (mounted && version == _loadVersion) {
         setState(() {
           _loading = false;
           _error = ErrorPresenter.format(e, action: 'load contra vouchers');
@@ -137,8 +149,65 @@ class _ContraVoucherListScreenState extends ConsumerState<ContraVoucherListScree
     );
   }
 
+  Future<void> _showDates() async {
+    final range = await drawer<DateTimeRange>(context, 'Filter vouchers', (_) => FinanceDateFilter(
+        initial: DateTimeRange(start: _fromDate, end: _toDate),
+        defaults: DateTimeRange(start: _defaultFrom, end: _defaultTo),
+        display: (d) => _displayDate(_fmtDate(d))));
+    if (!mounted || range == null) return;
+    setState(() {
+      _fromDate = range.start;
+      _toDate = range.end;
+    });
+    _load();
+  }
+
+  Widget _buildRegister() {
+    final rows = _filtered;
+    return FinanceRegister<FinanceVoucherHeader>(
+      search: _searchCtrl,
+      rows: rows,
+      hint: 'Voucher number or remarks',
+      newLabel: 'New contra',
+      empty: 'No matching contra vouchers',
+      summary: [
+        _searchText.isEmpty ? '${rows.length} loaded' : '${rows.length} of ${_vouchers.length} loaded',
+        '${_displayDate(_fmtDate(_fromDate))} – ${_displayDate(_fmtDate(_toDate))}',
+      ].join(' · '),
+      status: _filterPosted == null ? null : _filterPosted! ? 'POSTED' : 'DRAFT',
+      onStatus: (s) {
+        setState(() => _filterPosted = s == null ? null : s == 'POSTED');
+        _load();
+      },
+      filtered: _fromDate != _defaultFrom || _toDate != _defaultTo,
+      onFilters: _showDates,
+      reset: () {
+        _searchCtrl.clear();
+        setState(() {
+          _filterPosted = null;
+          _fromDate = _defaultFrom;
+          _toDate = _defaultTo;
+        });
+        _load();
+      },
+      loading: _loading,
+      error: _error,
+      refresh: _load,
+      create: canAdd ? _openNew : null,
+      item: (v) => FinanceVoucherCard(
+          title: v.transNo, date: _displayDate(v.transDate), posted: v.isPosted,
+          icon: Icons.swap_horiz,
+          details: v.referenceNo.isEmpty ? '' : 'Ref ${v.referenceNo}', remarks: v.remarks,
+          pending: _pendingIds.contains(v.transNo), open: () => _openEdit(v)),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    if (Responsive.isMobile(context)) {
+      refreshScreenHeader();
+      return _buildRegister();
+    }
     final rows = _filtered;
 
     // Title + New Contra Voucher button live in the shared TopBar via
