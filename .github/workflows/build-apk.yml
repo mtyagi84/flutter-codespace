@@ -1,10 +1,13 @@
 name: Build Android APK
 
-# Manual-only, like ci.yml, so it never spends Actions minutes on a push.
 # Run it from the Actions tab (Build Android APK -> Run workflow), then
-# download the APK from the run's Artifacts section.
+# download the APK from the run's Artifacts section. It also runs when this
+# workflow file itself changes, never on ordinary pushes.
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/build-apk.yml']
 
 jobs:
   apk:
@@ -35,7 +38,21 @@ jobs:
       # Release build signed with the debug key (android/app/build.gradle.kts):
       # installable by hand on test phones, not publishable to the Play Store.
       - name: Build APK
-        run: flutter build apk --release
+        run: |
+          set -o pipefail
+          flutter build apk --release 2>&1 | tee build.log
+
+      # Job logs need repository admin rights to download; annotations do not.
+      - name: Report build failure
+        if: failure()
+        run: |
+          {
+            grep -nE "What went wrong|error:|Error:|FAILURE|Exception|> " build.log | tail -40
+            echo "----- last lines -----"
+            tail -40 build.log
+          } > tail.txt
+          msg=$(sed -e 's/%/%25/g' tail.txt | sed -e ':a;N;$!ba;s/\r//g;s/\n/%0A/g')
+          echo "::error title=APK build log::${msg}"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
