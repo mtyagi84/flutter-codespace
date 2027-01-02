@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -10,12 +12,17 @@ import '../../../../core/theme/theme_presets.dart';
 import '../../../../core/utils/app_logger.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
+import '../../../../core/widgets/mobile_document_list.dart';
+import '../../../../core/widgets/mobile_document_picker.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
 import '../../../../core/widgets/offline_banner.dart';
 import '../../../../core/widgets/sakal_autocomplete.dart';
 import '../../../../core/widgets/sakal_field_card.dart';
 import '../../data/models/common_master_model.dart';
 import '../../data/models/common_master_type_model.dart';
 import '../providers/common_masters_providers.dart';
+
+part 'common_masters_phone.dart';
 
 // ── Inline edit state for a single row ────────────────────────────────────────
 
@@ -41,6 +48,14 @@ class _EditState {
   }
 
   bool get isValid => descCtrl.text.trim().isNotEmpty;
+
+  /// True once the user typed anything worth keeping.
+  bool changedFrom(CommonMasterModel? m) => m == null
+      ? descCtrl.text.trim().isNotEmpty || shortNameCtrl.text.trim().isNotEmpty
+      : descCtrl.text.trim() != m.description ||
+          shortNameCtrl.text.trim() != (m.shortName ?? '') ||
+          sortOrderCtrl.text.trim() != m.sortOrder.toString() ||
+          isActive != m.isActive;
 }
 
 // ── Screen ─────────────────────────────────────────────────────────────────────
@@ -58,10 +73,29 @@ class _CommonMastersScreenState extends ConsumerState<CommonMastersScreen>
   @override String get screenName => RouteNames.commonMasters;
 
   @override
-  ScreenHeaderInfo buildScreenHeader() => const ScreenHeaderInfo(
-        title: 'Common Masters',
-        helpText: 'Shared lookup values used in various screens',
-      );
+  ScreenHeaderInfo buildScreenHeader() => Responsive.isMobile(context)
+      ? ScreenHeaderInfo(
+          title: 'Common masters',
+          subtitle: _selectedTypeId == null ? 'Shared lookup values' : _selectedTypeName,
+          mobileBackgroundColor: pine,
+        )
+      : const ScreenHeaderInfo(
+          title: 'Common Masters',
+          helpText: 'Shared lookup values used in various screens',
+        );
+
+  @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
+  }
+
+  // Newest masters request; an older reply (previous type or search) is dropped.
+  int _mastersVersion = 0;
+  // Bumped to remount the desktop type field after a cancelled change.
+  int _typeFieldGen = 0;
+  final _searchCtrl = TextEditingController();
+  // Phone editor state outlives its sheet's closing animation.
+  final _retired = <_EditState>[];
 
   List<CommonMasterTypeModel> _types   = [];
   List<CommonMasterModel>     _masters = [];
@@ -88,6 +122,9 @@ class _CommonMastersScreenState extends ConsumerState<CommonMastersScreen>
   @override
   void initState() {
     super.initState();
+    _searchCtrl.addListener(() {
+      if (_searchCtrl.text != _search) _onSearchChanged(_searchCtrl.text);
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) => _loadTypes());
   }
 
@@ -95,6 +132,8 @@ class _CommonMastersScreenState extends ConsumerState<CommonMastersScreen>
   void dispose() {
     _addState?.dispose();
     for (final s in _editStates.values) { s.dispose(); }
+    for (final s in _retired) { s.dispose(); }
+    _searchCtrl.dispose();
     _searchDebounce.dispose();
     super.dispose();
   }
@@ -112,8 +151,9 @@ class _CommonMastersScreenState extends ConsumerState<CommonMastersScreen>
         _selectedTypeId = types.isNotEmpty ? types.first.id : null;
       });
       if (_selectedTypeId != null) await _loadMasters(reset: true);
-    } catch (e) {
-      if (mounted) setState(() { _loadingTypes = false; _error = 'Could not load types: $e'; });
+    } catch (e, st) {
+      AppLogger.error('CommonMastersTypes', e, st);
+      if (mounted) setState(() { _loadingTypes = false; _error = ErrorPresenter.format(e, action: 'load the master types'); });
     }
   }
 
@@ -122,6 +162,8 @@ class _CommonMastersScreenState extends ConsumerState<CommonMastersScreen>
   Future<void> _loadMasters({bool reset = false}) async {
     if (_selectedTypeId == null) return;
     final session = ref.read(sessionProvider)!;
+    final version = ++_mastersVersion;
+    final typeId = _selectedTypeId!;
 
     if (reset) {
       setState(() { _offset = 0; _hasMore = true; _masters = []; });
@@ -132,12 +174,12 @@ class _CommonMastersScreenState extends ConsumerState<CommonMastersScreen>
       final results = await ref.read(commonMastersRepositoryProvider).getMasters(
         clientId:  session.clientId,
         companyId: session.companyId,
-        typeId:    _selectedTypeId!,
+        typeId:    typeId,
         search:    _search.isEmpty ? null : _search,
         limit:     _pageSize,
         offset:    _offset,
       );
-      if (!mounted) return;
+      if (!mounted || version != _mastersVersion) return;
       setState(() {
         if (reset) {
           _masters = results;
@@ -148,8 +190,11 @@ class _CommonMastersScreenState extends ConsumerState<CommonMastersScreen>
         _offset         = _masters.length;
         _loadingMasters = false;
       });
-    } catch (e) {
-      if (mounted) setState(() { _loadingMasters = false; _error = 'Could not load data: $e'; });
+    } catch (e, st) {
+      AppLogger.error('CommonMastersLoad', e, st);
+      if (mounted && version == _mastersVersion) {
+        setState(() { _loadingMasters = false; _error = ErrorPresenter.format(e, action: 'load the records'); });
+      }
     }
   }
 
@@ -270,6 +315,77 @@ class _CommonMastersScreenState extends ConsumerState<CommonMastersScreen>
     });
   }
 
+  bool get _hasPendingEdits =>
+      (_addState?.changedFrom(null) ?? false) ||
+      _editStates.entries.any((e) => e.value.changedFrom(_masters.where((m) => m.id == e.key).firstOrNull));
+
+  /// Switches the master type, asking first when an open edit would be lost.
+  Future<void> _selectType(String typeId) async {
+    if (typeId == _selectedTypeId) return;
+    if (_hasPendingEdits) {
+      final discard = await showDialog<bool>(
+        context: context,
+        builder: (c) => AlertDialog(
+          title: const Text('Discard unsaved changes?'),
+          content: Text('The $_selectedTypeName record you are editing has not been saved.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(c, rootNavigator: true).pop(false), child: const Text('Keep editing')),
+            TextButton(onPressed: () => Navigator.of(c, rootNavigator: true).pop(true), child: const Text('Discard')),
+          ],
+        ),
+      );
+      if (discard != true || !mounted) {
+        if (mounted) setState(() => _typeFieldGen++);
+        return;
+      }
+    }
+    _cancelAdd();
+    for (final id in _editStates.keys.toList()) { _cancelEdit(id); }
+    setState(() => _selectedTypeId = typeId);
+    await _loadMasters(reset: true);
+  }
+
+  /// Saves one record for [typeId]; returns the problem, or null on success.
+  Future<String?> _saveRecord(_EditState state, CommonMasterModel? master, String typeId) async {
+    if (!state.isValid) return 'Enter a description.';
+    final session = ref.read(sessionProvider)!;
+    setState(() => _saving = true);
+    try {
+      final shortName = state.shortNameCtrl.text.trim();
+      await ref.read(commonMastersRepositoryProvider).saveMaster(master == null
+          ? {
+              'client_id':   session.clientId,
+              'company_id':  session.companyId,
+              'type_id':     typeId,
+              'description': state.descCtrl.text.trim(),
+              if (shortName.isNotEmpty) 'short_name': shortName,
+              'sort_order':  int.tryParse(state.sortOrderCtrl.text) ?? 0,
+              'is_active':   state.isActive,
+              'created_by':  session.userId,
+              'updated_by':  session.userId,
+            }
+          : {
+              'id':          master.id,
+              'client_id':   master.clientId,
+              'company_id':  master.companyId,
+              'type_id':     master.typeId,
+              'description': state.descCtrl.text.trim(),
+              'short_name':  shortName.isEmpty ? null : shortName,
+              'sort_order':  int.tryParse(state.sortOrderCtrl.text) ?? 0,
+              'is_active':   state.isActive,
+              'updated_by':  session.userId,
+              'updated_at':  DateTime.now().toIso8601String(),
+            });
+      if (mounted) setState(() => _saving = false);
+      if (mounted && typeId == _selectedTypeId) unawaited(_loadMasters(reset: true));
+      return null;
+    } catch (e, st) {
+      AppLogger.error('CommonMastersPhoneSave', e, st);
+      if (mounted) setState(() => _saving = false);
+      return ErrorPresenter.format(e, action: master == null ? 'save this record' : 'update this record');
+    }
+  }
+
   // ── Selected type name ─────────────────────────────────────────────────────
 
   String get _selectedTypeName {
@@ -289,6 +405,7 @@ class _CommonMastersScreenState extends ConsumerState<CommonMastersScreen>
     final session   = ref.watch(sessionProvider);
     final isOffline = session?.offlineMode ?? false;
     final isMobile  = Responsive.isMobile(context);
+    if (isMobile) return _CommonMastersPhone(this);
 
     final canAddNow  = canAdd  && !isOffline;
     final canEditNow = canEdit && !isOffline;
@@ -433,7 +550,7 @@ class _CommonMastersScreenState extends ConsumerState<CommonMastersScreen>
           border: OutlineInputBorder(),
           isDense: true,
           contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-          hintText: 'No types — run migration 022',
+          hintText: 'No master types are set up',
         ),
         initialValue: null,
         items: null,
@@ -444,7 +561,7 @@ class _CommonMastersScreenState extends ConsumerState<CommonMastersScreen>
     final selectedRows = _types.where((t) => t.id == _selectedTypeId).toList();
     final selectedDisplay = selectedRows.isNotEmpty ? selectedRows.first.typeName : '';
     return SakalAutocomplete<CommonMasterTypeModel>(
-      key: ValueKey(_selectedTypeId),
+      key: ValueKey('$_selectedTypeId#$_typeFieldGen'),
       initialValue: TextEditingValue(text: selectedDisplay),
       displayStringForOption: (t) => t.typeName,
       optionsBuilder: (v) {
@@ -453,13 +570,7 @@ class _CommonMastersScreenState extends ConsumerState<CommonMastersScreen>
             ? _types
             : _types.where((t) => t.typeName.toLowerCase().contains(q));
       },
-      onSelected: (t) {
-        if (t.id == _selectedTypeId) return;
-        _cancelAdd();
-        for (final id in _editStates.keys.toList()) { _cancelEdit(id); }
-        setState(() => _selectedTypeId = t.id);
-        _loadMasters(reset: true);
-      },
+      onSelected: (t) => _selectType(t.id),
       decoration: const InputDecoration(
         labelText: 'Master Type',
         border: OutlineInputBorder(),
@@ -474,13 +585,13 @@ class _CommonMastersScreenState extends ConsumerState<CommonMastersScreen>
       label: 'Search',
       editable: true,
       child: TextFormField(
+        controller: _searchCtrl,
         style: SakalFieldCard.valueTextStyle(ref.watch(isCompactDensityProvider)),
         decoration: SakalFieldCard.bareDecoration.copyWith(
           hintText: 'Search…',
           hintStyle: const TextStyle(fontSize: 12, color: AppColors.textDisabled, fontWeight: FontWeight.normal),
           prefixIcon: const Icon(Icons.search, size: 16),
         ),
-        onChanged: _onSearchChanged,
       ),
     );
   }
