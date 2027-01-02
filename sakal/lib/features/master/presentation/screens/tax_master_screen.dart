@@ -8,6 +8,8 @@ import '../../../../core/theme/theme_presets.dart';
 import '../../../../core/utils/app_logger.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
+import '../../../../core/widgets/master_touch.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
 import '../../../../core/widgets/sakal_autocomplete.dart';
 import '../../../../core/widgets/sakal_field_card.dart';
 import '../../../../core/widgets/sakal_field_row.dart';
@@ -15,6 +17,8 @@ import '../../data/datasources/tax_master_remote_ds.dart';
 import '../../data/models/tax_model.dart';
 import '../../data/models/tax_rate_model.dart';
 import '../../data/models/tax_type_model.dart';
+
+part 'tax_master_phone.dart';
 class TaxMasterScreen extends ConsumerStatefulWidget {
   const TaxMasterScreen({super.key});
   @override
@@ -30,7 +34,20 @@ class _TaxMasterScreenState extends ConsumerState<TaxMasterScreen>
   // remove. A plain static title here is still better than TopBar's blank
   // fallback.
   @override
-  ScreenHeaderInfo buildScreenHeader() => const ScreenHeaderInfo(title: 'Tax Master');
+  ScreenHeaderInfo buildScreenHeader() => Responsive.isMobile(context) && _panelMode == 'none'
+      ? ScreenHeaderInfo(title: 'Taxes', subtitle: '${_taxes.length} taxes', mobileBackgroundColor: pine)
+      : const ScreenHeaderInfo(title: 'Tax Master');
+
+  @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
+  }
+
+  // Compound sources of the open tax as loaded; false after a failed load,
+  // when saving must not replace them.
+  bool _sourcesLoaded = true;
+  String? _createdCode;
+  final _searchCtrl = TextEditingController();
 
   // Data
   List<TaxTypeModel>         _taxTypes    = [];
@@ -77,6 +94,9 @@ class _TaxMasterScreenState extends ConsumerState<TaxMasterScreen>
   @override
   void initState() {
     super.initState();
+    _searchCtrl.addListener(() {
+      if (mounted) setState(() => _search = _searchCtrl.text.trim().toLowerCase());
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _ds = TaxMasterRemoteDs();
       _load();
@@ -85,6 +105,7 @@ class _TaxMasterScreenState extends ConsumerState<TaxMasterScreen>
 
   @override
   void dispose() {
+    _searchCtrl.dispose();
     _codeCtrl.dispose(); _nameCtrl.dispose(); _sortCtrl.dispose();
     _rateCtrl.dispose(); _rateFromCtrl.dispose(); _rateToCtrl.dispose();
     super.dispose();
@@ -109,10 +130,11 @@ class _TaxMasterScreenState extends ConsumerState<TaxMasterScreen>
       _taxes    = results[1] as List<TaxModel>;
       _allRates = results[2] as List<TaxRateModel>;
       _accounts = results[3] as List<Map<String, String>>;
-    } catch (e) {
-      setState(() => _error = 'Failed to load: $e');
+    } catch (e, st) {
+      AppLogger.error('TaxMasterLoad', e, st);
+      if (mounted) setState(() => _error = ErrorPresenter.format(e, action: 'load the taxes'));
     } finally {
-      setState(() => _loading = false);
+      if (mounted) setState(() => _loading = false);
       logPermissions();
     }
   }
@@ -150,6 +172,8 @@ class _TaxMasterScreenState extends ConsumerState<TaxMasterScreen>
     _inAccountId       = null;
     _expAccountId      = null;
     _compoundSourceIds = [];
+    _sourcesLoaded     = true;
+    _createdCode       = null;
     _showRateForm      = false;
     _editingRate       = null;
     setState(() => _panelMode = 'add');
@@ -171,24 +195,46 @@ class _TaxMasterScreenState extends ConsumerState<TaxMasterScreen>
     _expAccountId      = tax.glExpenseAccountId;
     _showRateForm      = false;
     _editingRate       = null;
+    _sourcesLoaded     = true;
     if (tax.calculationType == 'COMPOUND' && tax.id != null) {
       try {
         _compoundSourceIds = await _ds.getCompoundSourceIds(tax.id!);
-      } catch (_) {
+      } catch (e, st) {
+        AppLogger.error('TaxMasterSources', e, st);
         _compoundSourceIds = [];
+        _sourcesLoaded = false;
       }
     } else {
       _compoundSourceIds = [];
     }
+    if (!mounted || _editing != tax) return;
     setState(() => _panelMode = 'edit');
+    if (!_sourcesLoaded) {
+      _showMsg('The compound sources of ${tax.taxCode} could not be loaded. Close and reopen the tax before saving it.');
+    }
   }
 
   void _closePanel() => setState(() { _panelMode = 'none'; _showRateForm = false; });
 
   // ── Save / Delete ────────────────────────────────────────────────────────────
 
+  void _showMsg(String message) {
+    if (!mounted) return;
+    if (Responsive.isMobile(context)) {
+      showMasterProblem(context, 'Check tax', message);
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(message), backgroundColor: AppColors.negative));
+    }
+  }
+
   Future<void> _saveTax() async {
+    if (_saving) return;
     if (!_formKey.currentState!.validate()) return;
+    if (_selCalcType == 'COMPOUND' && !_sourcesLoaded) {
+      _showMsg('The compound sources could not be loaded, so saving could lose them. Close and reopen this tax.');
+      return;
+    }
     final s = ref.read(sessionProvider)!;
     setState(() => _saving = true);
     try {
@@ -214,14 +260,23 @@ class _TaxMasterScreenState extends ConsumerState<TaxMasterScreen>
         'updated_at':  DateTime.now().toIso8601String(),
         if (!isEdit) 'created_by': s.userId,
       };
-      await _ds.saveTax(payload);
+      final code = _codeCtrl.text.trim().toUpperCase();
+      // A retry after a later step failed must not insert the tax again.
+      if (isEdit || _createdCode != code) {
+        await _ds.saveTax(payload);
+        if (!isEdit) _createdCode = code;
+      }
       // Replace compound sources if COMPOUND type
       if (_selCalcType == 'COMPOUND') {
-        // Need the new ID — reload and find by code
+        // Need the new ID — reload and find by code. Never fall back to
+        // another tax: its compound sources would be replaced.
         final freshTaxes = await _ds.getTaxes(clientId: s.clientId, companyId: s.companyId);
-        final saved = freshTaxes.firstWhere(
-          (t) => t.taxCode == _codeCtrl.text.trim().toUpperCase(), orElse: () => freshTaxes.first);
-        if (saved.id != null && _compoundSourceIds.isNotEmpty) {
+        final saved = freshTaxes.where((t) => t.taxCode == code).firstOrNull;
+        if (saved == null) {
+          throw StateError('The tax was saved but could not be found again. Reopen it from the list to set its sources.');
+        }
+        _editing = saved;
+        if (saved.id != null && (isEdit || _compoundSourceIds.isNotEmpty)) {
           await _ds.replaceCompoundSources(
             compoundTaxId: saved.id!,
             clientId:  s.clientId,
@@ -233,20 +288,25 @@ class _TaxMasterScreenState extends ConsumerState<TaxMasterScreen>
       }
       _closePanel();
       await _load();
+      if (mounted && Responsive.isMobile(context)) showMasterSaved(context, '$code saved.');
     } catch (e, st) {
       AppLogger.error('TaxMasterSave', e, st);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(ErrorPresenter.format(e, action: 'save this tax')), backgroundColor: AppColors.negative));
-      }
+      _showMsg(e is StateError ? e.message : ErrorPresenter.format(e, action: 'save this tax'));
     } finally {
-      setState(() => _saving = false);
+      if (mounted) setState(() => _saving = false);
     }
   }
 
   Future<void> _deleteTax(TaxModel tax) async {
     if (tax.id == null) return;
-    final usageCount = await _ds.countGroupsUsingTax(tax.id!);
+    final int usageCount;
+    try {
+      usageCount = await _ds.countGroupsUsingTax(tax.id!);
+    } catch (e, st) {
+      AppLogger.error('TaxMasterDeleteCheck', e, st);
+      _showMsg(ErrorPresenter.format(e, action: 'check this tax before deleting it'));
+      return;
+    }
     if (usageCount > 0) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
@@ -273,7 +333,13 @@ class _TaxMasterScreenState extends ConsumerState<TaxMasterScreen>
     );
     if (confirm != true) return;
     final s = ref.read(sessionProvider)!;
-    await _ds.softDeleteTax(id: tax.id!, userId: s.userId);
+    try {
+      await _ds.softDeleteTax(id: tax.id!, userId: s.userId);
+    } catch (e, st) {
+      AppLogger.error('TaxMasterDelete', e, st);
+      _showMsg(ErrorPresenter.format(e, action: 'delete this tax'));
+      return;
+    }
     if (_panelMode == 'edit' && _editing?.id == tax.id) _closePanel();
     await _load();
   }
@@ -304,10 +370,21 @@ class _TaxMasterScreenState extends ConsumerState<TaxMasterScreen>
   Future<void> _saveRate() async {
     if (_editing?.id == null) return;
     final s = ref.read(sessionProvider)!;
-    final rate = double.tryParse(_rateCtrl.text);
-    if (rate == null) return;
-    final from = DateTime.tryParse(_rateFromCtrl.text);
-    if (from == null) return;
+    if (_saving) return;
+    final rate = double.tryParse(_rateCtrl.text.trim());
+    if (rate == null || rate < 0) {
+      _showMsg('Enter the rate as a number, for example 16.');
+      return;
+    }
+    final from = DateTime.tryParse(_rateFromCtrl.text.trim());
+    if (from == null) {
+      _showMsg('Enter Effective From as a date, for example 2027-01-01.');
+      return;
+    }
+    if (_rateToCtrl.text.trim().isNotEmpty && DateTime.tryParse(_rateToCtrl.text.trim()) == null) {
+      _showMsg('Enter Effective To as a date, for example 2027-12-31, or leave it blank.');
+      return;
+    }
     final to = _rateToCtrl.text.isNotEmpty ? DateTime.tryParse(_rateToCtrl.text) : null;
     if (to != null && !to.isAfter(from)) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -334,15 +411,12 @@ class _TaxMasterScreenState extends ConsumerState<TaxMasterScreen>
       setState(() { _showRateForm = false; _editingRate = null; });
       // Reload just the rates
       final rates = await _ds.getAllRates(clientId: s.clientId, companyId: s.companyId);
-      setState(() => _allRates = rates);
+      if (mounted) setState(() => _allRates = rates);
     } catch (e, st) {
       AppLogger.error('TaxMasterRateSave', e, st);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(ErrorPresenter.format(e, action: 'save this tax rate')), backgroundColor: AppColors.negative));
-      }
+      _showMsg(ErrorPresenter.format(e, action: 'save this tax rate'));
     } finally {
-      setState(() => _saving = false);
+      if (mounted) setState(() => _saving = false);
     }
   }
 
@@ -390,7 +464,7 @@ class _TaxMasterScreenState extends ConsumerState<TaxMasterScreen>
     // Static title lives in the shared TopBar via ScreenHeaderMixin.
     refreshScreenHeader();
     if (Responsive.isMobile(context)) {
-      return _panelMode == 'none' ? _listPanel() : _formPanel();
+      return _panelMode == 'none' ? _TaxListPhone(this) : _formPanel();
     }
     return Row(children: [
       SizedBox(width: 440, child: _listPanel()),
