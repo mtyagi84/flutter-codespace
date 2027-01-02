@@ -33,6 +33,22 @@ mixin ScreenPermissionMixin<T extends ConsumerStatefulWidget> on ConsumerState<T
     return null;
   }
 
+  /// Rights on ANOTHER screen (e.g. booking a journal from reconciliation).
+  /// Null when the user's menu has no such feature — callers treat that as
+  /// no rights, unlike [canAdd]/[canEdit]'s permissive fallback.
+  ({bool add, bool edit, bool approve})? rightsFor(String route) {
+    for (final m in ref.read(menuProvider)) {
+      for (final g in m.groups) {
+        for (final item in g.features) {
+          if (item.screenName == route) {
+            return (add: item.addAllowed, edit: item.editAllowed, approve: item.approveAllowed);
+          }
+        }
+      }
+    }
+    return null;
+  }
+
   bool get canAdd     => (_findFeature()?['can_add']     as bool?) ?? true;
   bool get canEdit    => (_findFeature()?['can_edit']    as bool?) ?? true;
   bool get canApprove => (_findFeature()?['can_approve'] as bool?) ?? false;

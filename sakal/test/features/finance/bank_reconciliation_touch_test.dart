@@ -3,8 +3,11 @@ import 'dart:convert';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sakal/core/models/menu_models.dart';
 import 'package:sakal/core/network/dio_client.dart';
+import 'package:sakal/core/providers/session_provider.dart';
 import 'package:sakal/core/router/route_names.dart';
 import 'package:sakal/features/finance/presentation/screens/bank_reconciliation_matching_screen.dart';
 
@@ -96,9 +99,27 @@ void main() {
     await _settle(t);
   }
 
-  Future<void> loaded(WidgetTester t, {bool add = true, bool edit = true}) async {
-    await startTouch(t, const BankReconciliationMatchingScreen(),
-        [touchMenu(RouteNames.bankStatements, add: add, edit: edit)]);
+  MenuFeature feature(String route, {bool add = true, bool edit = true, bool approve = false}) => MenuFeature(
+        featureCode: route, featureName: route, screenName: route, serialNo: 1,
+        addAllowed: add, editAllowed: edit, approveAllowed: approve,
+        copyAllowed: false, excelUploadAllowed: false,
+      );
+
+  Override menu(List<MenuFeature> features) => menuProvider.overrideWith((ref) => [
+        MenuModule(moduleCode: 'FIN', moduleName: 'Finance', serialNo: 1, groups: [
+          MenuGroup(groupCode: 'BANK', groupName: 'Bank', serialNo: 1, features: features),
+        ]),
+      ]);
+
+  Future<void> loaded(WidgetTester t,
+      {bool add = true, bool edit = true, bool journal = true, List<MenuFeature>? features}) async {
+    await startTouch(t, const BankReconciliationMatchingScreen(), [
+      menu(features ??
+          [
+            feature(RouteNames.bankReconciliation, add: add, edit: edit),
+            if (journal) feature(RouteNames.journalEntry, approve: true),
+          ]),
+    ]);
     await _settle(t);
     await tap(t, find.text('Select bank account'));
     await tap(t, find.text('Rawbank'));
@@ -164,5 +185,47 @@ void main() {
     await loaded(t);
     await tap(t, find.text('Auto-match'));
     expect((posts('/rpc/fn_auto_match_bank_statement').single.data as Map)['p_bank_account_id'], 'ba-1');
+  });
+
+  Future<List<int>> actionCounts(WidgetTester t) async {
+    final autoMatch = find.text('Auto-match').evaluate().length;
+    await tap(t, find.text('Bank · 2'));
+    return [autoMatch, find.text('Book this').evaluate().length];
+  }
+
+  testWidgets('statement edits do not grant reconciliation actions', (t) async {
+    await loaded(t, features: [
+      feature(RouteNames.bankStatements),
+      feature(RouteNames.bankReconciliation, add: false, edit: false),
+      feature(RouteNames.journalEntry, approve: true),
+    ]);
+    expect(await actionCounts(t), [0, 0], reason: 'reconciliation is read-only even for a statement editor');
+  });
+
+  testWidgets('a reconciler without statement rights can match and book', (t) async {
+    await loaded(t, features: [
+      feature(RouteNames.bankStatements, add: false, edit: false),
+      feature(RouteNames.bankReconciliation),
+      feature(RouteNames.journalEntry, approve: true),
+    ]);
+    expect(await actionCounts(t), [1, 2]);
+  });
+
+  testWidgets('matching without journal rights hides Book this', (t) async {
+    await loaded(t, journal: false);
+    expect(await actionCounts(t), [1, 0]);
+  });
+
+  testWidgets('journal add rights without approve cannot book', (t) async {
+    await loaded(t, features: [
+      feature(RouteNames.bankReconciliation),
+      feature(RouteNames.journalEntry),
+    ]);
+    expect(await actionCounts(t), [1, 0], reason: 'posting a journal needs approve rights on the server');
+  });
+
+  testWidgets('a missing reconciliation feature grants nothing', (t) async {
+    await loaded(t, features: [feature(RouteNames.journalEntry, approve: true)]);
+    expect(await actionCounts(t), [0, 0]);
   });
 }

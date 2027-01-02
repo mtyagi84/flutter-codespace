@@ -71,7 +71,7 @@ class BankReconciliationMatchingScreen extends ConsumerStatefulWidget {
 
 class _BankReconciliationMatchingScreenState extends ConsumerState<BankReconciliationMatchingScreen>
     with ScreenPermissionMixin<BankReconciliationMatchingScreen>, ScreenHeaderMixin<BankReconciliationMatchingScreen> {
-  @override String get screenName => RouteNames.bankStatements;
+  @override String get screenName => RouteNames.bankReconciliation;
 
   @override
   ScreenHeaderInfo buildScreenHeader() =>
@@ -82,8 +82,19 @@ class _BankReconciliationMatchingScreenState extends ConsumerState<BankReconcili
     if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
   }
 
-  // Matching changes reconciliation records, so it needs add or edit rights.
-  bool get _mayMatch => canAdd || canEdit;
+  // Matching changes reconciliation records, so it needs add or edit rights on
+  // Bank Reconciliation itself. A missing feature grants nothing here.
+  bool get _mayMatch {
+    final r = rightsFor(RouteNames.bankReconciliation);
+    return r != null && (r.add || r.edit);
+  }
+
+  // Book this posts a Journal Voucher, which the server only allows with
+  // Journal add rights and approve rights (fn_post_finance_voucher, FN-JRN).
+  bool get _mayBook {
+    final j = rightsFor(RouteNames.journalEntry);
+    return _mayMatch && j != null && j.add && j.approve;
+  }
   bool _showBank = false;
   String? _loadedBankId;
   int _loadVersion = 0;
@@ -235,6 +246,7 @@ class _BankReconciliationMatchingScreenState extends ConsumerState<BankReconcili
   bool get _canMatch => _hasSelection && (_selectedBookTotal - _selectedStatementTotal).abs() < 0.01;
 
   Future<void> _match() async {
+    if (!_mayMatch || _matching) return;
     final session = ref.read(sessionProvider)!;
     setState(() => _matching = true);
     try {
@@ -256,6 +268,7 @@ class _BankReconciliationMatchingScreenState extends ConsumerState<BankReconcili
   }
 
   Future<void> _autoMatch() async {
+    if (!_mayMatch || _matching) return;
     final session = ref.read(sessionProvider)!;
     setState(() => _matching = true);
     try {
@@ -278,7 +291,7 @@ class _BankReconciliationMatchingScreenState extends ConsumerState<BankReconcili
   }
 
   Future<void> _quickEntry(_StatementLine line) async {
-    if (!canAdd) return;
+    if (!_mayBook) return;
     final session = ref.read(sessionProvider)!;
     List<Map<String, dynamic>> accounts;
     try {
@@ -368,7 +381,7 @@ class _BankReconciliationMatchingScreenState extends ConsumerState<BankReconcili
       if (_loadingAccounts) return const DocumentLoading();
       if (_bankAccounts.isEmpty && _error != null) return DocumentLoadProblem(_error!, _initAccounts);
       return _TouchReconciliation(this,
-          format: ref.read(sessionProvider)?.numberFormat ?? 'INTERNATIONAL', canMatch: _mayMatch, canBook: canAdd);
+          format: ref.read(sessionProvider)?.numberFormat ?? 'INTERNATIONAL', canMatch: _mayMatch, canBook: _mayBook);
     }
     if (_loadingAccounts) return const Center(child: CircularProgressIndicator());
 
@@ -475,7 +488,7 @@ class _BankReconciliationMatchingScreenState extends ConsumerState<BankReconcili
             onChanged: (v) => setState(() => l.selected = v ?? false),
             title: Text('${l.txnNo.isEmpty ? l.statementNo : l.txnNo} · ${l.txnDate}', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
             subtitle: Text('${l.debitAmount > 0 ? 'Dr' : 'Cr'} ${l.amount.toStringAsFixed(2)}${l.remarks.isNotEmpty ? ' · ${l.remarks}' : ''}', style: const TextStyle(fontSize: 11)),
-            secondary: canAdd
+            secondary: _mayBook
                 ? IconButton(icon: const Icon(Icons.add_business_outlined, size: 18), tooltip: 'Book This', onPressed: () => _quickEntry(l))
                 : null,
           )),
