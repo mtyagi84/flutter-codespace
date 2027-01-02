@@ -14,9 +14,13 @@ import '../../../../core/theme/theme_presets.dart';
 import '../../../../core/utils/app_logger.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
+import '../../../../core/widgets/master_touch.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
 import '../../../../core/widgets/sakal_field_card.dart';
 import '../../../../core/widgets/sakal_field_row.dart';
 import '../../../../core/widgets/sakal_formatted_number_field.dart';
+
+part 'chart_of_accounts_phone.dart';
 
 // ── Constants ────────────────────────────────────────────────────────────────
 
@@ -52,7 +56,19 @@ class _ChartOfAccountsScreenState
   // functional panel headers, not a duplicated page title. Registering a
   // plain static title here is still better than TopBar's blank fallback.
   @override
-  ScreenHeaderInfo buildScreenHeader() => const ScreenHeaderInfo(title: 'Chart of Accounts');
+  ScreenHeaderInfo buildScreenHeader() => Responsive.isMobile(context) && _panelMode == 'none'
+      ? ScreenHeaderInfo(title: 'Chart of accounts', subtitle: '${_accounts.length} accounts', mobileBackgroundColor: pine)
+      : const ScreenHeaderInfo(title: 'Chart of Accounts');
+
+  @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
+  }
+
+  // Phone: the group being browsed (null = top level).
+  String? _branchId;
+  final _searchCtrl = TextEditingController();
+  void _updatePhone(VoidCallback update) => setState(update);
 
   // Data
   List<Map<String, dynamic>> _accounts   = [];
@@ -115,6 +131,9 @@ class _ChartOfAccountsScreenState
   @override
   void initState() {
     super.initState();
+    _searchCtrl.addListener(() {
+      if (mounted) setState(() {});
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) => _load());
   }
 
@@ -122,7 +141,7 @@ class _ChartOfAccountsScreenState
   void dispose() {
     for (final c in [_nameCtrl, _codeCtrl, _contactCtrl, _phoneCtrl,
         _emailCtrl, _addr1Ctrl, _addr2Ctrl, _taxIdCtrl,
-        _limitCtrl, _daysCtrl]) {
+        _limitCtrl, _daysCtrl, _searchCtrl]) {
       c.dispose();
     }
     super.dispose();
@@ -136,14 +155,27 @@ class _ChartOfAccountsScreenState
     try {
       // Accounts are screen-specific; currencies + countries come from the
       // shared session-scoped cache (fetched once, reused across all screens).
-      final accountsFuture   = DioClient.instance.get('/rim_accounts', queryParameters: {
-        'client_id':  'eq.${session.clientId}',
-        'company_id': 'eq.${session.companyId}',
-        'is_deleted': 'eq.false',
-        'select':     '*',
-        'order':      'account_code.asc',
-        'limit':      '500',
-      });
+      // Every account, in pages: customers and suppliers are accounts too,
+      // so a single 500-row request used to drop part of the tree.
+      Future<List<Map<String, dynamic>>> allAccounts() async {
+        const page = 1000;
+        final rows = <Map<String, dynamic>>[];
+        while (true) {
+          final res = await DioClient.instance.get('/rim_accounts', queryParameters: {
+            'client_id':  'eq.${session.clientId}',
+            'company_id': 'eq.${session.companyId}',
+            'is_deleted': 'eq.false',
+            'select':     '*',
+            'order':      'account_code.asc,id.asc',
+            'limit':      '$page',
+            'offset':     '${rows.length}',
+          });
+          final batch = List<Map<String, dynamic>>.from(res.data as List);
+          rows.addAll(batch);
+          if (batch.length < page) return rows;
+        }
+      }
+      final accountsFuture   = allAccounts();
       final currenciesFuture = ref.read(currenciesProvider.future);
       final countriesFuture  = ref.read(countriesProvider.future);
       final taxGroupsFuture  = ref.read(taxGroupsProvider.future);
@@ -155,7 +187,7 @@ class _ChartOfAccountsScreenState
 
       if (mounted) {
         setState(() {
-          _accounts   = List<Map<String, dynamic>>.from(accountsRes.data as List);
+          _accounts   = accountsRes;
           _currencies = currencies;
           _countries  = countries;
           _taxGroups  = taxGroups;
@@ -164,8 +196,9 @@ class _ChartOfAccountsScreenState
         _buildTree();
         _autoExpandRoots();
       }
-    } on DioException {
-      if (mounted) setState(() { _loading = false; _error = 'Could not load accounts.'; });
+    } catch (e, st) {
+      AppLogger.error('ChartOfAccountsLoad', e, st);
+      if (mounted) setState(() { _loading = false; _error = ErrorPresenter.format(e, action: 'load the chart of accounts'); });
     }
   }
 
@@ -535,12 +568,24 @@ class _ChartOfAccountsScreenState
       ),
     );
     if (ok != true) return;
-    await DioClient.instance.patch(
-      '/rim_accounts',
-      queryParameters: {'id': 'eq.$id'},
-      data: {'is_deleted': true, 'updated_by': session.userId},
-    );
+    try {
+      await DioClient.instance.patch(
+        '/rim_accounts',
+        queryParameters: {'id': 'eq.$id'},
+        data: {'is_deleted': true, 'updated_by': session.userId},
+      );
+    } catch (e, st) {
+      AppLogger.error('ChartOfAccountsDelete', e, st);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(ErrorPresenter.format(e, action: 'delete this account')),
+          backgroundColor: AppColors.negative,
+        ));
+      }
+      return;
+    }
     ref.invalidate(accountsProvider);
+    if (!mounted) return;
     setState(() { _panelMode = 'none'; _editNode = null; });
     await _load();
   }
@@ -551,15 +596,14 @@ class _ChartOfAccountsScreenState
   Widget build(BuildContext context) {
     // Static title lives in the shared TopBar via ScreenHeaderMixin.
     refreshScreenHeader();
-    if (_loading) return const Center(child: CircularProgressIndicator());
-    if (_error != null) { return Center(
-        child: Text(_error!, style: const TextStyle(color: AppColors.negative))); }
-
     if (Responsive.isMobile(context)) {
       // On mobile: list OR form, never side by side
       if (_panelMode == 'add' || _panelMode == 'edit') return _rightPanel();
-      return _leftPanel();
+      return _CoaPhone(this);
     }
+    if (_loading) return const Center(child: CircularProgressIndicator());
+    if (_error != null) { return Center(
+        child: Text(_error!, style: const TextStyle(color: AppColors.negative))); }
 
     return Row(children: [
       SizedBox(width: _leftWidth, child: _leftPanel()),
@@ -654,24 +698,26 @@ class _ChartOfAccountsScreenState
             child: OutlinedButton.icon(
               icon: const Icon(Icons.add, size: 16),
               label: const Text('Add Root Group', style: TextStyle(fontSize: 13)),
-              onPressed: () => setState(() {
-                _panelMode      = 'add';
-                _addParent      = null;
-                _editNode       = null;
-                _postingAllowed = false;
-                _nature         = 'General';
-                _isAutoCode     = false;
-                _partyExpanded  = false;
-                _isActive       = true;
-                _saveError      = null;
-                _clearForm();
-              }),
+              onPressed: _openAddRoot,
             ),
           ),
         ),
       ],
     ]);
   }
+
+  void _openAddRoot() => setState(() {
+        _panelMode      = 'add';
+        _addParent      = null;
+        _editNode       = null;
+        _postingAllowed = false;
+        _nature         = 'General';
+        _isAutoCode     = false;
+        _partyExpanded  = false;
+        _isActive       = true;
+        _saveError      = null;
+        _clearForm();
+      });
 
   // ── Right panel ───────────────────────────────────────────────────────────
 
