@@ -1,2 +1,3 @@
 # Keep the regression diff usable with git apply on Windows checkouts.
 Finance-regressions-db67631.patch text eol=lf
+Masters-review-a6808ee/Masters-regressions-a6808ee.patch text eol=lf

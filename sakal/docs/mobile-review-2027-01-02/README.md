@@ -1,10 +1,25 @@
 # LiteLink ERP · Finance feedback and Masters handoff
 
+## Start here · Masters review at a6808ee
+
+**2 January 2027** · [Findings and reproduction steps](Masters-review-a6808ee/README.md) · [47 screenshots and source links](Masters-review-a6808ee/SCREENS.md) · [Route matrix](Masters-review-a6808ee/coverage.csv) · [Nine additional tests](Masters-review-a6808ee/Masters-regressions-a6808ee.patch)
+
+Of the 47 screens, 24 have the main touch layout, two imports have only the new header and 21 still need the mobile layout. The 242 selected existing tests passed. Nine additional tests reproduced failures. Use the [Masters test instructions](Masters-review-a6808ee/README.md#developer-retest) on a clean branch. Open `Masters-review-a6808ee/index.html` locally after pulling for the searchable gallery.
+
+1. **M1** · Block offline writes when editing Customers or Suppliers and creating Sales Executives.
+2. **M2–M4** · Respect the pack barcode setting, protect Product flag edits and fix the pack dialog and section controls.
+3. **M5** · Restore multiple manual rows on both import screens. Check interrupted file uploads separately.
+4. Return the tested revision, role, settings and results. Record real-device checks separately. Then continue the pending Setup, administration, POS and print screens.
+
+The [developer response](RESPONSE_db67631.md) records the Finance F1 and F2 Flutter fixes. Their regression tests passed. The earlier Finance patch is already incorporated. Server-side reconciliation checks and F3 journal settlement remain open.
+
+## Original handoff at db67631
+
 Reviewed on 2 January 2027 against [db67631](https://github.com/mtyagi84/flutter-codespace/commit/db676313a6f623eb91e61b28b9bd41cd01008673). This handoff covers the existing Flutter ERP. The examples use synthetic records.
 
 [Finance findings](FINANCE_REVIEW_db67631.md) · [18 Finance screenshots](Finance-review-db67631/README.md) · [Masters plan and 47 routes](MASTERS_MOBILE_PLAN.md) · [Existing Finance UI guide](../mobile_finance_ui.md)
 
-## Start here
+### Original Finance priorities
 
 **Resolve F1 and F2 first.** Both were reproduced with Flutter tests. The existing Finance and shared paging suite passed 206 tests before adding these two cases. Keep Finance sign-off open until the fixes and F3 settlement behavior have been verified.
 
@@ -16,7 +31,7 @@ Reviewed on 2 January 2027 against [db67631](https://github.com/mtyagi84/flutter
 
 F3 is a source-level concern. The deployed SQL and end-to-end balances were not verified. Keep any proposed database or business-rule change separate for review. Do not run migrations as part of these checks.
 
-## Reproduce F1 and F2
+### Reproduce F1 and F2 on db67631 only
 
 The [optional patch](Finance-regressions-db67631.patch) adds two regression tests to existing test files. Pulling the handoff leaves the active suite unchanged. Use a clean working branch or worktree with the project's Flutter dependencies. From the **Git root**, check the patch first. Apply it once if the check succeeds. If the test files have moved, port the two cases to their current fixtures.
 
@@ -34,7 +49,7 @@ dart analyze lib/features/finance lib/core/router/app_router.dart lib/core/widge
 flutter --no-version-check test --no-pub --concurrency=2 test/features/finance test/core/utils/paged_list_controller_test.dart
 ```
 
-## Masters design
+### Original Masters design
 
 Open **`Masters-mobile.html`** locally after pulling. It contains five interactive examples. Use Products → Options to compare barcode and part number settings. The camera result and saves are simulated. Open **`REVIEW-db67631.html`** for the combined browser report. Keep the folder together so the gallery and patch links work.
 

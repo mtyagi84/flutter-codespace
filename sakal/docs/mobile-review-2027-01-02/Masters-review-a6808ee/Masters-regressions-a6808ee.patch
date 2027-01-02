@@ -1,0 +1,249 @@
+--- a/sakal/test/features/master/customer_master_touch_test.dart
++++ b/sakal/test/features/master/customer_master_touch_test.dart
+@@ -246,4 +246,27 @@
+     expect(patch.path, '/rim_customer_delivery_locations');
+     expect((patch.data as Map<String, dynamic>)['is_deleted'], true);
+   });
+-}
++
++  testWidgets('audit: offline customer edits cannot send a live write',
++      (t) async {
++    _phone(t);
++    await pumpApp(t, const CustomerMasterScreen(),
++        overrides: overrides(), session: testSession(offlineMode: true));
++    await _settle(t);
++    if (find.text('Kivu Traders').evaluate().isEmpty) {
++      expect(find.byKey(const Key('save_customer')), findsNothing);
++      return;
++    }
++    await t.tap(find.text('Kivu Traders'));
++    await _settle(t);
++    final action = find.byKey(const Key('save_customer'));
++    if (action.evaluate().isNotEmpty) {
++      await t.scrollUntilVisible(find.byKey(const Key('customer_phone')), 200,
++          scrollable: find.byType(Scrollable).first);
++      await t.enterText(find.byKey(const Key('customer_phone')), '0999');
++      await t.tap(action);
++      await _settle(t);
++    }
++    expect(writes('PATCH'), isEmpty);
++  });
++}
+--- /dev/null
++++ b/sakal/test/features/master/master_import_manual_rows_test.dart
+@@ -0,0 +1,68 @@
++import '../../test_helpers/pump_app.dart';
++import 'package:flutter/material.dart';
++import 'package:sakal/core/utils/responsive.dart';
++import 'package:sakal/core/theme/mobile_document_theme.dart';
++import '../../test_helpers/fake_dio.dart';
++import '../finance/finance_touch_helpers.dart';
++import 'package:sakal/core/providers/master_cache_providers.dart';
++import 'package:flutter_test/flutter_test.dart';
++import 'package:sakal/features/master/presentation/screens/coa_import_screen.dart'
++    show CoaImportScreen;
++import 'package:sakal/features/master/presentation/screens/bulk_upload_products_screen.dart'
++    show BulkUploadProductsScreen;
++
++void main() {
++  testWidgets('audit: CoaImportScreen can add a second manual row', (t) async {
++    phoneView(t, size: const Size(390, 844));
++    installFakeDio((o) => null);
++    await pumpApp(
++        t,
++        TouchLayoutScope(
++            enabled: true,
++            child:
++                MobileDocumentTheme(enabled: true, child: CoaImportScreen())),
++        session: testSession(),
++        overrides: [
++          touchMenu('/master/coa-import'),
++          currenciesProvider.overrideWith((ref) async => [
++                {
++                  'id': 'usd',
++                  'currency_id': 'USD',
++                  'currency_name': 'US Dollar'
++                }
++              ]),
++          baseCurrencyProvider.overrideWith((ref) async => 'USD'),
++          accountsProvider.overrideWith((ref) async => []),
++        ]);
++    await settle(t);
++    await tapOn(t, find.text('Or add a row manually'));
++    expect(find.text('Add Row'), findsOneWidget);
++  });
++  testWidgets('audit: BulkUploadProductsScreen can add a second manual row',
++      (t) async {
++    phoneView(t, size: const Size(390, 844));
++    installFakeDio((o) => null);
++    await pumpApp(
++        t,
++        TouchLayoutScope(
++            enabled: true,
++            child: MobileDocumentTheme(
++                enabled: true, child: BulkUploadProductsScreen())),
++        session: testSession(),
++        overrides: [
++          touchMenu('/master/bulk-upload-products'),
++          currenciesProvider.overrideWith((ref) async => [
++                {
++                  'id': 'usd',
++                  'currency_id': 'USD',
++                  'currency_name': 'US Dollar'
++                }
++              ]),
++          baseCurrencyProvider.overrideWith((ref) async => 'USD'),
++          accountsProvider.overrideWith((ref) async => []),
++        ]);
++    await settle(t);
++    await tapOn(t, find.text('Or add a row manually'));
++    expect(find.text('Add Row'), findsOneWidget);
++  });
++}
+--- a/sakal/test/features/master/product_entry_screen_test.dart
++++ b/sakal/test/features/master/product_entry_screen_test.dart
+@@ -430,5 +430,85 @@
+       }
+       expect(tester.takeException(), isNull);
+     });
++
++    Future<void> focusIt(WidgetTester t, Finder f) async {
++      await Scrollable.ensureVisible(t.element(f), alignment: .35);
++      await _pumpBriefly(t);
++    }
++
++    Future<void> press(WidgetTester t, Finder f) async {
++      await focusIt(t, f);
++      await t.tap(f);
++      await _pumpBriefly(t, times: 12);
++    }
++
++    testWidgets('audit: pack barcode off', (t) async {
++      await openPhone(t, size: const Size(440, 956));
++      await press(
++          t,
++          find.byKey(
++              const ValueKey('product_section_UOM Levels (Pack Sizes)')));
++      await press(t, find.text('Add UOM Level'));
++      final offered = find
++          .widgetWithText(TextFormField, 'Barcode (optional)')
++          .evaluate()
++          .length;
++      expect(offered, 0);
++    });
++    testWidgets('audit: pack size landscape keyboard', (t) async {
++      await openPhone(t, size: const Size(440, 956));
++      await press(
++          t,
++          find.byKey(
++              const ValueKey('product_section_UOM Levels (Pack Sizes)')));
++      await press(t, find.text('Add UOM Level'));
++      expect(find.byType(AlertDialog), findsOneWidget);
++      t.view.physicalSize = const Size(844, 390);
++      t.view.viewInsets = const FakeViewPadding(bottom: 160);
++      await _pumpBriefly(t);
++      expect(t.takeException(), isNull);
++    });
++    testWidgets('audit: collapse after failed validation', (t) async {
++      await openPhone(t);
++      await t.tap(find.byKey(const Key('master-save')));
++      await _pumpBriefly(t);
++      Navigator.of(t.element(find.text('Check product'))).pop();
++      await _pumpBriefly(t);
++      final title =
++          find.byKey(const ValueKey('product_section_UOM Levels (Pack Sizes)'));
++      expect(find.text('Add UOM Level'), findsOneWidget);
++      await press(t, title);
++      expect(find.text('Add UOM Level'), findsNothing);
++    });
++    testWidgets('audit: flag only discard', (t) async {
++      when(() =>
++              mockRepo.getFlagTypes(
++                  clientId: any(named: 'clientId'),
++                  companyId: any(named: 'companyId')))
++          .thenAnswer((_) async => const [
++                ProductFlagTypeModel(
++                    id: 'id1',
++                    clientId: 'client-001',
++                    companyId: 'company-001',
++                    flagKey: 'is_saleable',
++                    flagLabel: 'Can be sold',
++                    defaultValue: true,
++                    sortOrder: 1,
++                    isActive: true)
++              ]);
++      await openPhone(t);
++      await press(
++          t, find.byKey(const ValueKey('product_section_Product Flags')));
++      await press(t, find.text('Can be sold'));
++      expect(
++          t
++              .widget<SwitchListTile>(
++                  find.widgetWithText(SwitchListTile, 'Can be sold'))
++              .value,
++          isFalse);
++      await t.tap(find.byKey(const Key('product_close')));
++      await _pumpBriefly(t, times: 10);
++      expect(find.text('Discard changes?'), findsOneWidget);
++    });
+   });
+ }
+--- a/sakal/test/features/master/sales_executive_touch_test.dart
++++ b/sakal/test/features/master/sales_executive_touch_test.dart
+@@ -148,4 +148,25 @@
+     expect(find.text('Edit Sales Executive'), findsOneWidget);
+     expect(find.text('Grace M (inactive)'), findsOneWidget);
+   });
++
++  testWidgets('audit: offline executive creation cannot send a live write',
++      (t) async {
++    _phone(t);
++    await pumpApp(t, const SalesExecutiveMasterScreen(),
++        session: testSession(offlineMode: true));
++    await _settle(t);
++    final add = find.byKey(const Key('new_executive'));
++    if (add.evaluate().isNotEmpty) {
++      await t.tap(add);
++      await _settle(t);
++      if (find.byKey(const Key('executive_code')).evaluate().isNotEmpty) {
++        await t.enterText(find.byKey(const Key('executive_code')), 'E03');
++        await t.enterText(
++            find.byKey(const Key('executive_name')), 'Test Executive');
++        await t.tap(find.byKey(const Key('executive_save')));
++        await _settle(t);
++      }
++    }
++    expect(writes('POST'), isEmpty);
++  });
+ }
+--- a/sakal/test/features/master/supplier_master_touch_test.dart
++++ b/sakal/test/features/master/supplier_master_touch_test.dart
+@@ -263,4 +263,27 @@
+     expect(find.textContaining('Delivery locations'), findsNothing);
+     expect(t.takeException(), isNull);
+   });
+-}
++
++  testWidgets('audit: offline supplier edits cannot send a live write',
++      (t) async {
++    _phone(t);
++    await pumpApp(t, const SupplierMasterScreen(),
++        overrides: overrides(), session: testSession(offlineMode: true));
++    await _settle(t);
++    if (find.text('Kinshasa Wholesale').evaluate().isEmpty) {
++      expect(find.byKey(const Key('save_supplier')), findsNothing);
++      return;
++    }
++    await t.tap(find.text('Kinshasa Wholesale'));
++    await _settle(t);
++    final action = find.byKey(const Key('save_supplier'));
++    if (action.evaluate().isNotEmpty) {
++      await t.scrollUntilVisible(find.byKey(const Key('supplier_phone')), 200,
++          scrollable: find.byType(Scrollable).first);
++      await t.enterText(find.byKey(const Key('supplier_phone')), '0999');
++      await t.tap(action);
++      await _settle(t);
++    }
++    expect(writes('PATCH'), isEmpty);
++  });
++}
