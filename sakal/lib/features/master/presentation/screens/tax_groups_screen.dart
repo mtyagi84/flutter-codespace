@@ -8,12 +8,17 @@ import '../../../../core/theme/theme_presets.dart';
 import '../../../../core/utils/app_logger.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
+import '../../../../core/widgets/master_touch.dart';
+import '../../../../core/widgets/mobile_document_picker.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
 import '../../../../core/widgets/sakal_field_card.dart';
 import '../../../../core/widgets/sakal_field_row.dart';
 import '../../data/datasources/tax_master_remote_ds.dart';
 import '../../data/models/tax_group_member_model.dart';
 import '../../data/models/tax_group_model.dart';
 import '../../data/models/tax_model.dart';
+
+part 'tax_groups_phone.dart';
 
 class TaxGroupsScreen extends ConsumerStatefulWidget {
   const TaxGroupsScreen({super.key});
@@ -30,7 +35,32 @@ class _TaxGroupsScreenState extends ConsumerState<TaxGroupsScreen>
   // headers ("Tax Groups" list header, "New/Edit Tax Group" form header).
   // A plain static title here is still better than TopBar's blank fallback.
   @override
-  ScreenHeaderInfo buildScreenHeader() => const ScreenHeaderInfo(title: 'Tax Groups');
+  ScreenHeaderInfo buildScreenHeader() => Responsive.isMobile(context)
+      ? ScreenHeaderInfo(
+          title: _panelMode == 'add'
+              ? 'New tax group'
+              : _panelMode == 'edit'
+                  ? (_editing?.groupName ?? 'Tax group')
+                  : 'Tax groups',
+          subtitle: _panelMode == 'none' ? '${_groups.length} groups' : _editing?.groupCode,
+          mobileBackgroundColor: pine)
+      : const ScreenHeaderInfo(title: 'Tax Groups');
+
+  @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
+  }
+
+  // Members of the open group as loaded; null while loading or after a
+  // failed load, when saving must not touch the members.
+  List<TaxGroupMemberModel>? _loadedMembers;
+  String? _membersError;
+  bool _dirty = false;
+  // Code of a new group already inserted this session, so a retry after a
+  // later step failed does not insert it again.
+  String? _createdCode;
+  final _searchCtrl = TextEditingController();
+  void _updatePhone(VoidCallback update) => setState(update);
 
   List<TaxGroupModel>  _groups  = [];
   List<TaxModel>       _allTaxes = [];
@@ -58,6 +88,9 @@ class _TaxGroupsScreenState extends ConsumerState<TaxGroupsScreen>
   @override
   void initState() {
     super.initState();
+    _searchCtrl.addListener(() {
+      if (mounted) setState(() => _search = _searchCtrl.text.trim().toLowerCase());
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _ds = TaxMasterRemoteDs();
       _load();
@@ -66,6 +99,7 @@ class _TaxGroupsScreenState extends ConsumerState<TaxGroupsScreen>
 
   @override
   void dispose() {
+    _searchCtrl.dispose();
     _codeCtrl.dispose(); _nameCtrl.dispose();
     _descCtrl.dispose(); _sortCtrl.dispose();
     super.dispose();
@@ -86,10 +120,11 @@ class _TaxGroupsScreenState extends ConsumerState<TaxGroupsScreen>
       ]);
       _groups   = results[0] as List<TaxGroupModel>;
       _allTaxes = results[1] as List<TaxModel>;
-    } catch (e) {
-      setState(() => _error = 'Failed to load: $e');
+    } catch (e, st) {
+      AppLogger.error('TaxGroupsLoad', e, st);
+      if (mounted) setState(() => _error = ErrorPresenter.format(e, action: 'load the tax groups'));
     } finally {
-      setState(() => _loading = false);
+      if (mounted) setState(() => _loading = false);
       logPermissions();
     }
   }
@@ -103,6 +138,10 @@ class _TaxGroupsScreenState extends ConsumerState<TaxGroupsScreen>
   void _openAdd() {
     _editing      = null;
     _members      = [];
+    _loadedMembers = const [];
+    _membersError = null;
+    _dirty        = false;
+    _createdCode  = null;
     _codeCtrl.clear();
     _nameCtrl.clear();
     _descCtrl.clear();
@@ -120,18 +159,28 @@ class _TaxGroupsScreenState extends ConsumerState<TaxGroupsScreen>
     _sortCtrl.text  = group.sortOrder.toString();
     _selApplicable  = group.applicableOn;
     _formActive     = group.isActive;
-    setState(() { _panelMode = 'edit'; _members = []; });
-    // Load members
-    if (group.id != null) {
-      try {
-        final raw = await _ds.getMembersForGroup(group.id!);
-        // Resolve display names from loaded taxes
-        _members = raw.map((m) {
-          final t = _taxById(m.taxId);
-          return m.withDisplay(code: t?.taxCode ?? '?', name: t?.taxName ?? '?');
-        }).toList();
-        setState(() {});
-      } catch (_) {}
+    setState(() { _panelMode = 'edit'; _members = []; _loadedMembers = null; _membersError = null; _dirty = false; });
+    await _loadMembers(group);
+  }
+
+  Future<void> _loadMembers(TaxGroupModel group) async {
+    if (group.id == null) return;
+    setState(() { _membersError = null; _loadedMembers = null; });
+    try {
+      final raw = await _ds.getMembersForGroup(group.id!);
+      // Another group may have been opened while these loaded.
+      if (!mounted || _editing?.id != group.id) return;
+      // Resolve display names from loaded taxes
+      final members = raw.map((m) {
+        final t = _taxById(m.taxId);
+        return m.withDisplay(code: t?.taxCode ?? '?', name: t?.taxName ?? '?');
+      }).toList();
+      setState(() { _members = [...members]; _loadedMembers = members; });
+    } catch (e, st) {
+      AppLogger.error('TaxGroupsMembers', e, st);
+      if (mounted && _editing?.id == group.id) {
+        setState(() => _membersError = ErrorPresenter.format(e, action: 'load this group\'s taxes'));
+      }
     }
   }
 
@@ -139,8 +188,38 @@ class _TaxGroupsScreenState extends ConsumerState<TaxGroupsScreen>
 
   // ── Save ─────────────────────────────────────────────────────────────────────
 
+  String? _phoneProblem() {
+    if (_codeCtrl.text.trim().isEmpty) return 'Enter a group code.';
+    if (_nameCtrl.text.trim().isEmpty) return 'Enter a group name.';
+    return null;
+  }
+
+  void _showProblem(String message) {
+    if (!mounted) return;
+    if (Responsive.isMobile(context)) {
+      showMasterProblem(context, 'Check tax group', message);
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(message), backgroundColor: AppColors.negative));
+    }
+  }
+
   Future<void> _saveGroup() async {
-    if (!_formKey.currentState!.validate()) return;
+    if (_saving) return;
+    final form = _formKey.currentState;
+    if (form != null) {
+      if (!form.validate()) return;
+    } else {
+      final problem = _phoneProblem();
+      if (problem != null) {
+        _showProblem(problem);
+        return;
+      }
+    }
+    if (_loadedMembers == null) {
+      _showProblem(_membersError ?? 'This group\'s taxes are still loading. Try again in a moment.');
+      return;
+    }
     final s = ref.read(sessionProvider)!;
     setState(() => _saving = true);
     try {
@@ -160,20 +239,31 @@ class _TaxGroupsScreenState extends ConsumerState<TaxGroupsScreen>
         'updated_at':   DateTime.now().toIso8601String(),
         if (!isEdit) 'created_by': s.userId,
       };
-      await _ds.saveTaxGroup(payload);
+      final code = _codeCtrl.text.trim().toUpperCase();
+      if (isEdit || _createdCode != code) {
+        await _ds.saveTaxGroup(payload);
+        if (!isEdit) _createdCode = code;
+      }
 
       // For edit: save updated members via atomic RPC.
       // For add: we need the new group ID first — reload and find by code.
       String? groupId = _editing?.id;
       if (!isEdit) {
         final freshGroups = await _ds.getTaxGroups(clientId: s.clientId, companyId: s.companyId);
-        final saved = freshGroups.firstWhere(
-          (g) => g.groupCode == _codeCtrl.text.trim().toUpperCase(),
-          orElse: () => freshGroups.first,
-        );
+        // Never fall back to another group: its members would be replaced.
+        final saved = freshGroups
+            .where((g) => g.groupCode == _codeCtrl.text.trim().toUpperCase())
+            .firstOrNull;
+        if (saved == null) {
+          throw StateError('The new tax group was saved but could not be found again. '
+              'Reopen it from the list to add its taxes.');
+        }
         groupId = saved.id;
+        // A retry after a failed member save now updates this group.
+        _editing = saved;
       }
-      if (groupId != null && _members.isNotEmpty) {
+      // An edit always sends the list, so removing every tax really removes them.
+      if (groupId != null && (isEdit || _members.isNotEmpty)) {
         await _ds.replaceGroupMembers(
           groupId:   groupId,
           clientId:  s.clientId,
@@ -182,16 +272,16 @@ class _TaxGroupsScreenState extends ConsumerState<TaxGroupsScreen>
           userId:    s.userId,
         );
       }
+      final savedName = _nameCtrl.text.trim();
+      _dirty = false;
       _closePanel();
       await _load();
+      if (mounted && Responsive.isMobile(context)) showMasterSaved(context, '$savedName saved.');
     } catch (e, st) {
       AppLogger.error('TaxGroupsSave', e, st);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(ErrorPresenter.format(e, action: 'save this tax group')), backgroundColor: AppColors.negative));
-      }
+      _showProblem(e is StateError ? e.message : ErrorPresenter.format(e, action: 'save this tax group'));
     } finally {
-      setState(() => _saving = false);
+      if (mounted) setState(() => _saving = false);
     }
   }
 
@@ -213,7 +303,13 @@ class _TaxGroupsScreenState extends ConsumerState<TaxGroupsScreen>
     );
     if (confirm != true) return;
     final s = ref.read(sessionProvider)!;
-    await _ds.softDeleteTaxGroup(id: group.id!, userId: s.userId);
+    try {
+      await _ds.softDeleteTaxGroup(id: group.id!, userId: s.userId);
+    } catch (e, st) {
+      AppLogger.error('TaxGroupsDelete', e, st);
+      _showProblem(ErrorPresenter.format(e, action: 'delete this tax group'));
+      return;
+    }
     if (_panelMode == 'edit' && _editing?.id == group.id) _closePanel();
     await _load();
   }
@@ -301,6 +397,8 @@ class _TaxGroupsScreenState extends ConsumerState<TaxGroupsScreen>
   @override
   Widget build(BuildContext context) {
     final showPanel = _panelMode != 'none';
+    refreshScreenHeader();
+    if (Responsive.isMobile(context)) return _TaxGroupsPhone(this);
 
     // Same isMobile-only split-panel convention as the converted Customer/
     // Supplier Master screens — AppShell already supplies Scaffold/TopBar/
@@ -624,7 +722,12 @@ class _TaxGroupsScreenState extends ConsumerState<TaxGroupsScreen>
       Text('Drag to reorder. Compound taxes must appear after their source taxes.',
           style: TextStyle(fontSize: 11, color: Colors.grey.shade600)),
       const SizedBox(height: 10),
-      if (_members.isEmpty)
+      if (_membersError != null)
+        Row(children: [
+          Expanded(child: Text(_membersError!, style: const TextStyle(color: AppColors.negative, fontSize: 13))),
+          TextButton(onPressed: () => _loadMembers(_editing!), child: const Text('Retry')),
+        ])
+      else if (_members.isEmpty && _loadedMembers != null)
         const Padding(
           padding: EdgeInsets.symmetric(vertical: 16),
           child: Text('No members yet. Add taxes to this group.'),
