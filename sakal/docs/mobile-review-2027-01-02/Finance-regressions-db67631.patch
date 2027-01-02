@@ -1,0 +1,78 @@
+--- a/sakal/test/features/finance/bank_reconciliation_touch_test.dart
++++ b/sakal/test/features/finance/bank_reconciliation_touch_test.dart
+@@ -9,6 +9,8 @@
+ import 'package:sakal/features/finance/presentation/screens/bank_reconciliation_matching_screen.dart';
+
+ import 'finance_touch_helpers.dart';
++import 'package:sakal/core/models/menu_models.dart';
++import 'package:sakal/core/providers/session_provider.dart';
+
+ const _secureStorage = MethodChannel('plugins.it_nomads.com/flutter_secure_storage');
+
+@@ -165,4 +167,30 @@
+     await tap(t, find.text('Auto-match'));
+     expect((posts('/rpc/fn_auto_match_bank_statement').single.data as Map)['p_bank_account_id'], 'ba-1');
+   });
++
++  testWidgets('statement edits do not grant reconciliation actions', (t) async {
++    final feature = (String route, bool edit) => MenuFeature(
++      featureCode: route, featureName: route, screenName: route, serialNo: 1,
++      addAllowed: edit, editAllowed: edit, approveAllowed: false,
++      copyAllowed: false, excelUploadAllowed: false,
++    );
++    await startTouch(t, const BankReconciliationMatchingScreen(), [
++      menuProvider.overrideWith((ref) => [
++        MenuModule(moduleCode: 'FIN', moduleName: 'Finance', serialNo: 1, groups: [
++          MenuGroup(groupCode: 'BANK', groupName: 'Bank', serialNo: 1, features: [
++            feature(RouteNames.bankStatements, true),
++            feature(RouteNames.bankReconciliation, false),
++          ]),
++        ]),
++      ]),
++    ]);
++    await _settle(t);
++    await tap(t, find.text('Select bank account'));
++    await tap(t, find.text('Rawbank'));
++    await tap(t, find.text('Load entries'));
++    final autoMatch = find.text('Auto-match').evaluate().length;
++    await tap(t, find.text('Bank · 2'));
++    expect([autoMatch, find.text('Book this').evaluate().length], [0, 0],
++        reason: 'reconciliation is read-only even for a statement editor');
++  });
+ }
+--- a/sakal/test/features/finance/exchange_rate_touch_test.dart
++++ b/sakal/test/features/finance/exchange_rate_touch_test.dart
+@@ -27,12 +27,14 @@
+   List<ExchangeRateModel> today = [];
+   List<Map<String, dynamic>>? saved;
+   int copies = 0;
++  String? failedLocation;
+   final locationsLoaded = <String>[];
+
+   @override
+   Future<List<ExchangeRateModel>> getRates(
+       {required String clientId, required String companyId, required String locationId, required String rateDate}) async {
+     locationsLoaded.add(locationId);
++    if (locationId == failedLocation) throw Exception('Simulated store outage');
+     return today;
+   }
+
+@@ -157,4 +159,18 @@
+     expect(find.text('Review'), findsNothing);
+     expect(find.text('Copy previous date'), findsNothing);
+   });
++
++  testWidgets('a failed store switch cannot write old rates to a new store', (t) async {
++    final repo = _Repo()
++      ..today = [_rate('CDF', 2800)]
++      ..failedLocation = 'loc-002';
++    await startTouch(t, const ExchangeRateScreen(), _fixtures(repo));
++    await _tap(t, 'Central store', last: false);
++    await _tap(t, 'East store');
++    expect(repo.locationsLoaded.last, 'loc-002');
++    if (find.text('Review').evaluate().isNotEmpty) await _tap(t, 'Review');
++    if (find.text('Save rates').evaluate().isNotEmpty) await _tap(t, 'Save rates');
++    expect(repo.saved?.any((row) => row['location_id'] == 'loc-002') ?? false,
++        isFalse, reason: 'East store never loaded');
++  });
+ }

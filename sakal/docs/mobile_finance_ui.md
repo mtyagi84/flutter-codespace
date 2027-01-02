@@ -1,5 +1,7 @@
 # Mobile Finance in LiteLink ERP
 
+[2 January developer handoff](mobile-review-2027-01-02/README.md) · [Finance findings and retests](mobile-review-2027-01-02/FINANCE_REVIEW_db67631.md) · [Masters plan](mobile-review-2027-01-02/MASTERS_MOBILE_PLAN.md)
+
 ## Visual reference
 
 Use these Flutter renders to compare spacing, alignment and the order of actions. They use sample records and Roboto. Select a screenshot for a full-size view.
