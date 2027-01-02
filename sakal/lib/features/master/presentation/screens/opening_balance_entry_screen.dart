@@ -15,6 +15,8 @@ import '../../../../core/utils/app_logger.dart';
 import '../../../../core/utils/deferred_row_disposal.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
+import '../../../../core/widgets/master_touch.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
 import '../../../../core/widgets/sakal_field_card.dart';
 import '../../../../core/widgets/sakal_field_row.dart';
 import '../../../../core/widgets/sakal_header_action_button.dart';
@@ -255,6 +257,7 @@ class _OpeningBalanceEntryScreenState extends ConsumerState<OpeningBalanceEntryS
   }
 
   Future<void> _save() async {
+    if (_saving) return;
     if (!_isEditableFy) {
       _showSnack('Only the earliest financial year can be edited.', color: AppColors.negative);
       return;
@@ -312,6 +315,7 @@ class _OpeningBalanceEntryScreenState extends ConsumerState<OpeningBalanceEntryS
           _saving = false;
           _actionError = ErrorPresenter.format(e, action: 'save opening balances');
         });
+        if (Responsive.isMobile(context)) showMasterProblem(context, 'Opening balances', _actionError!);
       }
     }
   }
@@ -573,12 +577,33 @@ class _OpeningBalanceEntryScreenState extends ConsumerState<OpeningBalanceEntryS
 
   void _showSnack(String msg, {Color color = AppColors.positive}) {
     if (!mounted) return;
+    if (Responsive.isMobile(context)) {
+      if (color == AppColors.negative) {
+        showMasterProblem(context, 'Opening balances', msg);
+      } else {
+        showMasterSaved(context, msg);
+      }
+      return;
+    }
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg), backgroundColor: color));
+  }
+
+  @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
   }
 
   @override
   ScreenHeaderInfo buildScreenHeader() {
     final showDesktopActions = !Responsive.isMobile(context);
+    if (!showDesktopActions) {
+      final fy = _financialYears.where((y) => y['id'] == _fyId).firstOrNull;
+      return ScreenHeaderInfo(
+        title: 'Opening balances',
+        subtitle: fy == null ? null : '${fy['fy_name'] ?? fy['fy_start_date']}${_isEditableFy ? '' : ' · view only'}',
+        mobileBackgroundColor: pine,
+      );
+    }
     return ScreenHeaderInfo(
       title: 'Opening Balance',
       helpText: 'Enter each account\'s opening balance for a financial year — one or more rows per account, '
@@ -615,21 +640,21 @@ class _OpeningBalanceEntryScreenState extends ConsumerState<OpeningBalanceEntryS
     const bare = SakalFieldCard.bareDecoration;
     final style = SakalFieldCard.valueTextStyle(isCompact);
 
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+    final pad = isMobile ? DocumentUi.edge : 24.0;
+    final body = Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (isMobile && _editable)
+        if (isMobile && _editable && canExcelUpload)
           Padding(
-            padding: const EdgeInsets.fromLTRB(24, 16, 24, 8),
+            padding: EdgeInsets.fromLTRB(pad, 12, pad, 0),
             child: Wrap(spacing: 8, runSpacing: 8, children: [
-              if (canExcelUpload) OutlinedButton.icon(onPressed: _downloadTemplate, icon: const Icon(Icons.download_outlined, size: 16), label: const Text('Template')),
-              if (canExcelUpload) OutlinedButton.icon(onPressed: _uploadingExcel ? null : _uploadExcel, icon: const Icon(Icons.upload_file_outlined, size: 16), label: const Text('Upload Excel')),
-              FilledButton.icon(onPressed: _saving ? null : _save, icon: _saving ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white)) : const Icon(Icons.save_outlined), label: const Text('Save')),
+              TextButton.icon(onPressed: _downloadTemplate, icon: const Icon(Icons.download_outlined, size: 18), label: const Text('Template')),
+              TextButton.icon(onPressed: _uploadingExcel ? null : _uploadExcel, icon: const Icon(Icons.upload_file_outlined, size: 18), label: Text(_uploadingExcel ? 'Reading file…' : 'Upload Excel')),
             ]),
           ),
         if (!_isEditableFy && !_loading)
           Padding(
-            padding: const EdgeInsets.fromLTRB(24, 16, 24, 0),
+            padding: EdgeInsets.fromLTRB(pad, 16, pad, 0),
             child: Container(
               padding: const EdgeInsets.all(10),
               decoration: BoxDecoration(color: AppColors.secondary.withValues(alpha: 0.1), borderRadius: BorderRadius.circular(6)),
@@ -647,7 +672,8 @@ class _OpeningBalanceEntryScreenState extends ConsumerState<OpeningBalanceEntryS
           child: _loading
               ? const Center(child: CircularProgressIndicator())
               : SingleChildScrollView(
-                  padding: const EdgeInsets.fromLTRB(24, 0, 24, 40),
+                  keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+                  padding: EdgeInsets.fromLTRB(pad, isMobile ? 12 : 0, pad, 40),
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                     if (_error != null) Padding(padding: const EdgeInsets.only(bottom: 12), child: Text(_error!, style: const TextStyle(color: AppColors.negative))),
                     if (_actionError != null) Padding(padding: const EdgeInsets.only(bottom: 12), child: Text(_actionError!, style: const TextStyle(color: AppColors.negative))),
@@ -657,8 +683,12 @@ class _OpeningBalanceEntryScreenState extends ConsumerState<OpeningBalanceEntryS
                   ]),
                 ),
         ),
+        if (isMobile && _editable && !_loading)
+          DocumentBottom(DocumentAction(_saving ? 'Saving…' : 'Save opening balances', _saving ? null : _save,
+              key: const Key('master-save'), icon: Icons.save_outlined, bright: true)),
       ],
     );
+    return isMobile ? DocumentWorkspace(child: body) : body;
   }
 
   Widget _buildHeaderCard(bool isMobile, TextStyle style, InputDecoration bare) {

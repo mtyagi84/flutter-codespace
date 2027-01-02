@@ -327,6 +327,7 @@ final appRouter = GoRouter(
             path == RouteNames.purchaseReturns || path == RouteNames.purchaseReturnEntry ||
             path == RouteNames.customerMaster ||
             path == RouteNames.supplierMaster || path == RouteNames.commonMasters ||
+            path == RouteNames.openingBalances ||
             path == RouteNames.chartOfAccounts ||
             path == RouteNames.accountLinkSetup || path == RouteNames.accountLinkConfigure || path == RouteNames.itemAccountLinks ||
             path == RouteNames.taxMaster ||
