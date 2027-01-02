@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../../core/config/master_type_keys.dart';
+import '../../../../core/errors/error_presenter.dart';
 import '../../../../core/layout/screen_header.dart';
 import '../../../../core/network/dio_client.dart';
 import '../../../../core/providers/master_cache_providers.dart';
@@ -10,13 +13,20 @@ import '../../../../core/router/route_names.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/theme_presets.dart';
 import '../../../../core/utils/account_transaction_check.dart';
+import '../../../../core/utils/app_logger.dart';
+import '../../../../core/utils/quantity_text.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
+import '../../../../core/widgets/mobile_document_list.dart';
+import '../../../../core/widgets/mobile_document_picker.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
 import '../../../../core/widgets/sakal_header_action_button.dart';
 import '../../../../core/widgets/sakal_autocomplete.dart';
 import '../../../../core/widgets/sakal_field_card.dart';
 import '../../../../core/widgets/sakal_field_row.dart';
 import '../../../../core/widgets/sakal_formatted_number_field.dart';
+
+part 'supplier_master_phone.dart';
 
 const _partyTypes = ['Individual', 'Company', 'Partnership', 'Government'];
 
@@ -46,6 +56,15 @@ class _SupplierMasterScreenState extends ConsumerState<SupplierMasterScreen>
     // Desktop: the open record's Save sits in the TopBar like every entry
     // screen; phones keep it in the form panel's own header.
     final showSave = showPanel && !offline && (_isAdd ? canAdd : canEdit) && !Responsive.isMobile(context);
+    if (Responsive.isMobile(context)) {
+      final code = _selected?['account_code'] as String?;
+      return ScreenHeaderInfo(
+        title: !showPanel ? 'Suppliers' : (_isAdd ? 'New supplier' : (_selected?['account_name'] as String? ?? 'Supplier')),
+        subtitle: !showPanel ? ref.read(sessionProvider)?.companyName : (code == null ? 'Supplier' : 'Supplier · $code'),
+        mobileBackgroundColor: pine,
+        actions: const [],
+      );
+    }
     return ScreenHeaderInfo(
       title: 'Suppliers',
       actions: showSave
@@ -116,6 +135,18 @@ class _SupplierMasterScreenState extends ConsumerState<SupplierMasterScreen>
   bool    _isActive      = true;
   bool    _partyExpanded = true;
 
+  // Phone state. _dirty: the open form changed since it was opened.
+  bool _dirty = false;
+  bool _alertOpen = false;
+  String? _statusTab; // null = all, 'ACTIVE', 'INACTIVE'
+  int _loadVersion = 0;
+  void _updatePhone(VoidCallback update) => setState(update);
+
+  @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
+  }
+
   static const int _pageSize = 25;
   int  _totalCount = 0;
   bool _showAll    = false;
@@ -138,6 +169,7 @@ class _SupplierMasterScreenState extends ConsumerState<SupplierMasterScreen>
   }
 
   Future<void> _load() async {
+    final version = ++_loadVersion;
     final session = ref.read(sessionProvider)!;
     setState(() { _loading = true; _error = null; });
     try {
@@ -181,7 +213,7 @@ class _SupplierMasterScreenState extends ConsumerState<SupplierMasterScreen>
       final categories  = await categoriesFuture;
       final baseCurrencyCode = await baseCurrencyFuture;
 
-      if (mounted) {
+      if (mounted && version == _loadVersion) {
         final groups = List<Map<String, dynamic>>.from(groupRes.data as List);
         final baseCurrencyRow = currencies.where((c) => c['currency_id'] == baseCurrencyCode).firstOrNull;
         setState(() {
@@ -196,8 +228,11 @@ class _SupplierMasterScreenState extends ConsumerState<SupplierMasterScreen>
         });
         _applyFilter();
       }
-    } on DioException {
-      if (mounted) setState(() { _loading = false; _error = 'Could not load suppliers.'; });
+    } catch (e, st) {
+      AppLogger.error('SupplierMasterLoad', e, st);
+      if (mounted && version == _loadVersion) {
+        setState(() { _loading = false; _error = ErrorPresenter.format(e, action: 'load suppliers'); });
+      }
     }
   }
 
@@ -318,10 +353,15 @@ class _SupplierMasterScreenState extends ConsumerState<SupplierMasterScreen>
       _load();
       return;
     }
+    bool status(Map<String, dynamic> s) => switch (_statusTab) {
+          'ACTIVE' => s['is_active'] as bool? ?? true,
+          'INACTIVE' => !(s['is_active'] as bool? ?? true),
+          _ => true,
+        };
     setState(() {
       _filtered = q.isEmpty
-          ? List.from(_suppliers)
-          : _suppliers.where((s) =>
+          ? _suppliers.where(status).toList()
+          : _suppliers.where(status).where((s) =>
               (s['account_name'] as String).toLowerCase().contains(q) ||
               (s['account_code'] as String).toLowerCase().contains(q) ||
               (s['phone'] as String? ?? '').toLowerCase().contains(q) ||
@@ -333,7 +373,7 @@ class _SupplierMasterScreenState extends ConsumerState<SupplierMasterScreen>
 
   void _openAdd() {
     setState(() {
-      _isAdd = true; _selected = null; _saveError = null;
+      _isAdd = true; _selected = null; _saveError = null; _dirty = false;
       _partyExpanded = true;
       _clearForm(); _daysCtrl.text = '30';
     });
@@ -341,7 +381,7 @@ class _SupplierMasterScreenState extends ConsumerState<SupplierMasterScreen>
 
   void _openEdit(Map<String, dynamic> row) {
     setState(() {
-      _isAdd = false; _selected = row; _saveError = null;
+      _isAdd = false; _selected = row; _saveError = null; _dirty = false;
       _partyExpanded = false;
       _nameCtrl.text    = row['account_name']   as String? ?? '';
       _contactCtrl.text = row['contact_person'] as String? ?? '';
@@ -373,8 +413,10 @@ class _SupplierMasterScreenState extends ConsumerState<SupplierMasterScreen>
       // until we see which city was already picked) -- once loaded, back-
       // fill the Division dropdown from the selected city's own
       // division_id purely for display; the City list itself stays as-is.
+      final openedId = row['id'];
       _loadCities().then((_) {
-        if (!mounted || _cityId == null) return;
+        // Another supplier may have been opened while the cities loaded.
+        if (!mounted || _cityId == null || _selected?['id'] != openedId) return;
         final city = _cities.firstWhere((c) => c['id'] == _cityId, orElse: () => const {});
         final divId = city['division_id'] as String?;
         if (divId != null) setState(() => _divisionId = divId);
@@ -403,19 +445,53 @@ class _SupplierMasterScreenState extends ConsumerState<SupplierMasterScreen>
     _groupDisplay     = _groupDisplayFor(_supplierGroupId);
   }
 
+  /// The first problem with the form, or null.
+  String? _formProblem() {
+    if (_nameCtrl.text.trim().isEmpty) return 'Supplier name is required.';
+    final days = _daysCtrl.text.trim();
+    if (days.isNotEmpty && (int.tryParse(days) == null || int.parse(days) < 0)) {
+      return 'Credit days must be a whole number of days, for example 30.';
+    }
+    final limit = _limitCtrl.text.trim();
+    if (limit.isNotEmpty && QuantityText.parse(limit) == null) {
+      return 'Credit limit "$limit" is not a number. Use digits and a point for decimals.';
+    }
+    final email = _emailCtrl.text.trim();
+    if (email.isNotEmpty && !RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(email)) {
+      return 'Email "$email" does not look like an email address.';
+    }
+    return null;
+  }
+
   Future<void> _save() async {
+    if (_saving) return;
     final name = _nameCtrl.text.trim();
-    if (name.isEmpty) { setState(() => _saveError = 'Supplier name is required.'); return; }
+    final problem = _formProblem();
+    if (problem != null) {
+      setState(() => _saveError = problem);
+      if (Responsive.isMobile(context)) unawaited(_problem(problem));
+      return;
+    }
 
     final session = ref.read(sessionProvider)!;
     setState(() { _saving = true; _saveError = null; });
     try {
       if (_isAdd) {
         if (_supplierGroupId == null) {
-          setState(() { _saveError = 'Supplier group not found. Please seed the Chart of Accounts first.'; _saving = false; });
+          const message = 'Supplier group not found. Please seed the Chart of Accounts first.';
+          setState(() => _saveError = message);
+          if (Responsive.isMobile(context)) unawaited(_problem(message));
           return;
         }
         final code = await _fetchNextCode(_supplierGroupId!);
+        if (code == null) {
+          const message = 'Could not get the next supplier code. Check your connection and try again.';
+          if (mounted) {
+            setState(() => _saveError = message);
+            if (Responsive.isMobile(context)) unawaited(_problem(message));
+          }
+          return;
+        }
         final accountingStd = await ref.read(accountingStdProvider.future);
         await DioClient.instance.post('/rim_accounts',
             data: _buildPayload(session, name, code: code, accountingStd: accountingStd));
@@ -431,12 +507,25 @@ class _SupplierMasterScreenState extends ConsumerState<SupplierMasterScreen>
       // elsewhere (Purchase, GRN, Finance Voucher, ...) without a
       // logout/login.
       ref.invalidate(accountsProvider);
+      final wasAdd = _isAdd;
       await _load();
-      if (mounted) setState(() { _isAdd = false; _selected = null; });
-    } on DioException catch (e) {
-      if (mounted) { setState(() {
-        _saveError = e.response?.data?['message'] ?? 'Save failed.';
-      }); }
+      if (mounted) {
+        setState(() { _isAdd = false; _selected = null; _dirty = false; });
+        if (Responsive.isMobile(context)) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(wasAdd ? '$name added.' : '$name saved.'),
+            backgroundColor: pine,
+            behavior: SnackBarBehavior.floating,
+          ));
+        }
+      }
+    } catch (e, st) {
+      AppLogger.error('SupplierMasterSave', e, st);
+      if (mounted) {
+        final message = ErrorPresenter.format(e, action: 'save this supplier');
+        setState(() => _saveError = message);
+        if (Responsive.isMobile(context)) unawaited(_problem(message));
+      }
     } finally {
       if (mounted) { setState(() => _saving = false); }
     }
@@ -462,7 +551,7 @@ class _SupplierMasterScreenState extends ConsumerState<SupplierMasterScreen>
     'tax_id':            _taxIdCtrl.text.trim().nullIfEmpty,
     'party_category_id':    _category,
     'credit_limit':      _limitCtrl.text.trim().isEmpty
-        ? null : double.tryParse(_limitCtrl.text.trim()),
+        ? null : QuantityText.parse(_limitCtrl.text.trim()),
     'credit_days':       int.tryParse(_daysCtrl.text.trim()) ?? 30,
     'is_credit_blocked': _creditBlocked,
     'is_active':         _isActive,
@@ -470,7 +559,7 @@ class _SupplierMasterScreenState extends ConsumerState<SupplierMasterScreen>
     'company_id':        session.companyId,
     'updated_by':        session.userId,
     if (code != null) ...{
-      'accounting_std': 'OHADA',
+      'accounting_std': accountingStd ?? 'OHADA', // company's standard; was always 'OHADA'
       'created_by':     session.userId,
     },
   };
@@ -479,18 +568,13 @@ class _SupplierMasterScreenState extends ConsumerState<SupplierMasterScreen>
   Widget build(BuildContext context) {
     // Static title lives in the shared TopBar via ScreenHeaderMixin.
     refreshScreenHeader();
+    final showPanel = _isAdd || _selected != null;
+    // Phone: list OR form, never side by side.
+    if (Responsive.isMobile(context)) return _SupplierPhone(page: this, form: showPanel);
     if (_loading) return const Center(child: CircularProgressIndicator());
     if (_error != null) { return Center(
         child: Text(_error!, style: const TextStyle(color: AppColors.negative))); }
-
-    final showPanel = _isAdd || _selected != null;
-    final mobile = Responsive.isMobile(context);
-
-    if (mobile) {
-      // On mobile: list OR form, never side by side
-      if (showPanel) return _formPanel(mobile);
-      return _listPanel();
-    }
+    const mobile = false;
 
     return Row(children: [
       SizedBox(width: 320, child: _listPanel()),
