@@ -15,6 +15,9 @@ abstract class ProductsRepository {
     bool?   isActive,
     int     limit,
     int     offset,
+    // Also match the product barcode / part number (when the company uses them).
+    bool    matchBarcode,
+    bool    matchPartNumber,
   });
 
   Future<ProductModel?> getProduct(String id);
@@ -22,7 +25,7 @@ abstract class ProductsRepository {
   Future<String>        generateProductCode({required String clientId, required String companyId});
 
   Future<List<ProductUomModel>> getProductUoms(String productId);
-  Future<void>                  saveProductUom(Map<String, dynamic> payload);
+  Future<void>                  saveProductUom(Map<String, dynamic> payload, {bool isNew});
   Future<void>                  deleteProductUom(String id);
 
   Future<List<ProductMediaModel>> getProductMedia(String productId);

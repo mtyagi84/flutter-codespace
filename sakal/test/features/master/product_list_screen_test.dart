@@ -48,6 +48,8 @@ void main() {
           isActive: any(named: 'isActive'),
           limit: any(named: 'limit'),
           offset: any(named: 'offset'),
+          matchBarcode: any(named: 'matchBarcode'),
+          matchPartNumber: any(named: 'matchPartNumber'),
         )).thenAnswer((_) => Completer<List<ProductModel>>().future);
 
     await pumpApp(tester, const ProductListScreen(), overrides: overrides(), session: testSession());
@@ -65,6 +67,8 @@ void main() {
           isActive: any(named: 'isActive'),
           limit: any(named: 'limit'),
           offset: any(named: 'offset'),
+          matchBarcode: any(named: 'matchBarcode'),
+          matchPartNumber: any(named: 'matchPartNumber'),
         )).thenAnswer((_) async => [
           ProductModel.fromJson(const {
             'id': 'prod-1',
@@ -111,6 +115,8 @@ void main() {
           isActive: any(named: 'isActive'),
           limit: any(named: 'limit'),
           offset: any(named: 'offset'),
+          matchBarcode: any(named: 'matchBarcode'),
+          matchPartNumber: any(named: 'matchPartNumber'),
         )).thenAnswer((_) async => []);
 
     await pumpApp(tester, const ProductListScreen(), overrides: overrides(), session: testSession());
@@ -128,6 +134,8 @@ void main() {
           isActive: any(named: 'isActive'),
           limit: any(named: 'limit'),
           offset: any(named: 'offset'),
+          matchBarcode: any(named: 'matchBarcode'),
+          matchPartNumber: any(named: 'matchPartNumber'),
         )).thenThrow(DioException(requestOptions: RequestOptions(path: '/rim_products')));
 
     await pumpApp(tester, const ProductListScreen(), overrides: overrides(), session: testSession());
@@ -137,6 +145,6 @@ void main() {
     // text is shown (see product_list_screen.dart's `on DioException` catch
     // block: `e.response?.data?['message'] as String? ?? 'Failed to load
     // products.'`).
-    expect(find.text('Failed to load products.'), findsOneWidget);
+    expect(find.text('Unable to load products. Please try again.'), findsOneWidget);
   });
 }

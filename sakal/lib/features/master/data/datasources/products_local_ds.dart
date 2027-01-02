@@ -14,6 +14,8 @@ class ProductsLocalDs {
     bool?   isActive,
     int     limit  = 50,
     int     offset = 0,
+    bool    matchBarcode    = false,
+    bool    matchPartNumber = false,
   }) async {
     final q = _db.select(_db.productsCache)
       ..where((t) =>
@@ -24,15 +26,22 @@ class ProductsLocalDs {
       q.where((t) => t.isActive.equals(isActive));
     }
     q.orderBy([(t) => OrderingTerm.asc(t.productCode)]);
-    q.limit(limit, offset: offset);
+    final searching = search != null && search.isNotEmpty;
+    // Page in SQL only when not searching: a search must see every row
+    // before it is paged, or matches beyond the first page are missed.
+    if (!searching) q.limit(limit, offset: offset);
     final rows = await q.get();
     // Client-side search — offline list is small enough
-    if (search != null && search.isNotEmpty) {
+    if (searching) {
       final lower = search.toLowerCase();
       return rows
           .where((r) =>
               r.productCode.toLowerCase().contains(lower) ||
-              r.productName.toLowerCase().contains(lower))
+              r.productName.toLowerCase().contains(lower) ||
+              (matchBarcode && (r.barcode ?? '').toLowerCase().contains(lower)) ||
+              (matchPartNumber && (r.partNumber ?? '').toLowerCase().contains(lower)))
+          .skip(offset)
+          .take(limit)
           .map(_toModel)
           .toList();
     }

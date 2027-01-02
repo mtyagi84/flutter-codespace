@@ -4,14 +4,18 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:uuid/uuid.dart';
+import '../../../../core/errors/error_presenter.dart';
 import '../../../../core/layout/screen_header.dart';
 import '../../../../core/providers/session_provider.dart';
 import '../../../../core/router/route_names.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/theme_presets.dart';
+import '../../../../core/utils/app_logger.dart';
 import '../../../../core/utils/app_number_format.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
+import '../../../../core/widgets/master_touch.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
 import '../../../../core/widgets/offline_banner.dart';
 import '../../../../core/widgets/sakal_header_action_button.dart';
 import '../../../../core/widgets/sakal_autocomplete.dart';
@@ -27,6 +31,8 @@ import '../../data/models/product_uom_model.dart';
 import '../../data/models/tax_group_model.dart';
 import '../../domain/repositories/products_repository.dart';
 import '../providers/products_providers.dart';
+
+part 'product_entry_phone.dart';
 
 // ── Entry point ───────────────────────────────────────────────────────────────
 
@@ -53,6 +59,13 @@ class _ProductEntryScreenState extends ConsumerState<ProductEntryScreen>
     // entry screens). Mobile keeps it in the body — no spare AppBar width.
     final offline = ref.read(sessionProvider)?.offlineMode ?? false;
     final canSave = !offline && (_isNew ? canAdd : canEdit);
+    if (Responsive.isMobile(context)) {
+      return ScreenHeaderInfo(
+        title: _isNew ? 'New product' : (_nameCtrl.text.isNotEmpty ? _nameCtrl.text : 'Product'),
+        subtitle: _isNew ? 'Product master' : _codeCtrl.text,
+        mobileBackgroundColor: pine,
+      );
+    }
     return ScreenHeaderInfo(
       title: _isNew ? 'New Product' : _nameCtrl.text.isNotEmpty ? _nameCtrl.text : 'Edit Product',
       subtitle: 'Product Master',
@@ -149,7 +162,21 @@ class _ProductEntryScreenState extends ConsumerState<ProductEntryScreen>
   String? _error;
   String? _successMsg;
 
-  bool get _isNew => widget.productId == null;
+  // A new product keeps one id from its first save attempt, so a retry or a
+  // second Save updates that product instead of creating another one.
+  late final String _newProductId = const Uuid().v4();
+  // Phone: unsaved changes, and whether a failed save opened every section.
+  bool _dirty = false;
+  bool _openAllSections = false;
+  void _updatePhone(VoidCallback update) => setState(update);
+
+  @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
+  }
+  bool _productCreated = false;
+  bool get _isNew => widget.productId == null && !_productCreated;
+  String get _productId => widget.productId ?? _newProductId;
 
   @override
   void initState() {
@@ -350,6 +377,11 @@ class _ProductEntryScreenState extends ConsumerState<ProductEntryScreen>
 
   Future<void> _save() async {
     if (!_formKey.currentState!.validate()) {
+      if (Responsive.isMobile(context)) {
+        setState(() => _openAllSections = true);
+        showMasterProblem(context, 'Check product', 'Please fill in all required fields. They are marked in red.');
+        return;
+      }
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text('Please fill in all required fields.'),
@@ -358,11 +390,13 @@ class _ProductEntryScreenState extends ConsumerState<ProductEntryScreen>
       );
       return;
     }
+    if (_saving) return;
     final session = ref.read(sessionProvider)!;
     setState(() { _saving = true; _error = null; _successMsg = null; });
+    var step = 'save this product';
 
     try {
-      final productId = widget.productId ?? const Uuid().v4();
+      final productId = _productId;
       final now       = DateTime.now().toUtc().toIso8601String();
 
       final payload = <String, dynamic>{
@@ -413,30 +447,33 @@ class _ProductEntryScreenState extends ConsumerState<ProductEntryScreen>
       };
 
       await _repo.saveProduct(payload, isNew: _isNew);
+      if (widget.productId == null) _productCreated = true;
+      step = 'save the pack sizes (the product itself was saved)';
       await _saveUoms(productId, session);
+      step = 'save the images (the product and pack sizes were saved)';
       await _saveMedia(productId, session);
 
       if (!mounted) return;
       setState(() {
         _saving     = false;
+        _dirty      = false;
         _successMsg = 'Product saved successfully.';
       });
       ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Product saved.'),
-              backgroundColor: AppColors.positive));
-    } on DioException catch (e) {
+          SnackBar(content: const Text('Product saved.'),
+              backgroundColor: Responsive.isMobile(context) ? pine : AppColors.positive,
+              behavior: Responsive.isMobile(context) ? SnackBarBehavior.floating : null));
+    } catch (e, st) {
+      AppLogger.error('ProductEntrySave', e, st);
       if (mounted) {
+        final message = ErrorPresenter.format(e, action: step);
         setState(() {
           _saving = false;
-          _error  = e.response?.data?['message'] as String? ?? 'Save failed. Please try again.';
+          _error  = message;
         });
-      }
-    } catch (e) {
-      if (mounted) {
-        setState(() {
-          _saving = false;
-          _error  = 'Unexpected error: $e';
-        });
+        if (Responsive.isMobile(context)) {
+          showMasterProblem(context, 'Check product', message);
+        }
       }
     }
   }
@@ -445,11 +482,14 @@ class _ProductEntryScreenState extends ConsumerState<ProductEntryScreen>
     for (int i = 0; i < _uomRows.length; i++) {
       final row = _uomRows[i];
       if (row.id == null && row.uomId.isEmpty) continue; // skip empty placeholders
-      final payload = row.copyWith(productId: productId, sortOrder: i)
-          .toJson()
+      final isNewRow = row.id == null;
+      final saved = row.copyWith(id: row.id ?? const Uuid().v4(), productId: productId, sortOrder: i);
+      final payload = saved.toJson()
         ..['client_id']  = session.clientId
         ..['company_id'] = session.companyId;
-      await _repo.saveProductUom(payload);
+      await _repo.saveProductUom(payload, isNew: isNewRow);
+      // Remember the id at once, so a later failure does not re-insert it.
+      _uomRows[i] = saved;
     }
   }
 
@@ -458,11 +498,13 @@ class _ProductEntryScreenState extends ConsumerState<ProductEntryScreen>
       final m = _mediaItems[i];
       if (m.toDelete && m.id != null) {
         await _repo.deleteProductMedia(m.id!);
+        _mediaItems[i] = m.copyWith(deleted: true);
         continue;
       }
       if (m.isNew && m.base64Data.isNotEmpty) {
+        final mediaId = const Uuid().v4();
         await _repo.saveProductMedia({
-          'id':         const Uuid().v4(),
+          'id':         mediaId,
           'client_id':  session.clientId,
           'company_id': session.companyId,
           'product_id': productId,
@@ -473,6 +515,7 @@ class _ProductEntryScreenState extends ConsumerState<ProductEntryScreen>
           'sort_order': i,
           'created_by': session.userId,
         });
+        _mediaItems[i] = m.copyWith(savedId: mediaId);
       }
     }
   }
@@ -585,6 +628,7 @@ class _ProductEntryScreenState extends ConsumerState<ProductEntryScreen>
     final offline = session?.offlineMode ?? false;
     final canSave = !offline && (_isNew ? canAdd : canEdit);
 
+    if (Responsive.isMobile(context)) return _ProductPhone(this, canSave: canSave);
     if (_loadingRefs || _loadingProd) {
       return const Center(child: CircularProgressIndicator());
     }
@@ -1822,12 +1866,14 @@ class _MediaEntry {
     this.toDelete  = false,
   });
 
-  _MediaEntry copyWith({bool? isPrimary, bool? toDelete}) => _MediaEntry(
-        id:         id,
+  /// [savedId]: the row was inserted with this id. [deleted]: the server
+  /// row is gone, so nothing is left to delete on the next save.
+  _MediaEntry copyWith({bool? isPrimary, bool? toDelete, String? savedId, bool deleted = false}) => _MediaEntry(
+        id:         deleted ? null : (savedId ?? id),
         base64Data: base64Data,
         caption:    caption,
         isPrimary:  isPrimary  ?? this.isPrimary,
-        isNew:      isNew,
+        isNew:      savedId == null && !deleted && isNew,
         toDelete:   toDelete   ?? this.toDelete,
       );
 }
@@ -1852,6 +1898,9 @@ class _SectionCard extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    if (Responsive.isMobile(context)) {
+      return _PhoneSection(title: title, icon: icon, subtitle: subtitle, children: children);
+    }
     final accent = ThemePresetConfig.all[ref.watch(themePresetProvider)]!.primary;
     return Card(
       elevation: 0,
@@ -1866,11 +1915,15 @@ class _SectionCard extends ConsumerWidget {
             Row(children: [
               Icon(icon, size: 18, color: accent),
               const SizedBox(width: 8),
-              Text(title,
-                  style: const TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w700,
-                      color: AppColors.textPrimary)),
+              // Expanded: a long title (or large text) wraps instead of
+              // overflowing the card at narrow widths.
+              Expanded(
+                child: Text(title,
+                    style: const TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w700,
+                        color: AppColors.textPrimary)),
+              ),
             ]),
             if (subtitle != null) ...[
               const SizedBox(height: 4),

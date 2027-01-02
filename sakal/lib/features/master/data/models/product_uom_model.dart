@@ -63,6 +63,7 @@ class ProductUomModel {
       };
 
   ProductUomModel copyWith({
+    String? id,
     String? productId,
     String? uomId,
     String? uomName,
@@ -74,7 +75,7 @@ class ProductUomModel {
     int?    sortOrder,
   }) =>
       ProductUomModel(
-        id:               id,
+        id:               id ?? this.id,
         clientId:         clientId,
         companyId:        companyId,
         productId:        productId        ?? this.productId,

@@ -345,4 +345,91 @@ void main() {
       expect(find.text('Beverages'), findsOneWidget);
     });
   });
+
+  group('Phone', () {
+    Future<void> openPhone(WidgetTester tester, {Size size = const Size(390, 844), double text = 1}) async {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      tester.platformDispatcher.textScaleFactorTestValue = text;
+      addTearDown(tester.view.reset);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      await pumpApp(tester, const ProductEntryScreen(), overrides: overrides(), session: testSession());
+      await _pumpBriefly(tester, times: 10);
+    }
+
+    Future<void> fillEssentials(WidgetTester tester) async {
+      await tester.enterText(find.byType(TextFormField).at(0), 'PRD-9');
+      await tester.enterText(find.byType(TextFormField).at(1), 'Sugar 1kg');
+      final uom = find.descendant(
+          of: find.ancestor(of: _findFieldLabel('BASE UOM'), matching: find.byType(SakalFieldCard)),
+          matching: find.byType(DropdownButtonFormField<String?>));
+      await tester.ensureVisible(uom);
+      await _pumpBriefly(tester);
+      await tester.tap(uom);
+      await _pumpBriefly(tester);
+      await tester.tap(find.text('Piece').last);
+      await _pumpBriefly(tester);
+    }
+
+    testWidgets('saving twice updates the same new product instead of creating another', (tester) async {
+      when(() => mockRepo.saveProduct(any(), isNew: any(named: 'isNew'))).thenAnswer((_) async {});
+      await openPhone(tester);
+      expect(find.text('Basic Details'), findsOneWidget);
+      await fillEssentials(tester);
+      await tester.tap(find.byKey(const Key('master-save')));
+      await _pumpBriefly(tester, times: 10);
+      await tester.pump(const Duration(seconds: 5)); // let the "saved" message clear the button
+      await _pumpBriefly(tester);
+      await tester.tap(find.byKey(const Key('master-save')));
+      await _pumpBriefly(tester, times: 10);
+
+      final calls = verify(() => mockRepo.saveProduct(captureAny(), isNew: captureAny(named: 'isNew'))).captured;
+      // captured alternates payload, isNew.
+      expect(calls.length, 4);
+      expect(calls[1], true);
+      expect(calls[3], false, reason: 'the second save must update, not insert');
+      expect((calls[0] as Map)['id'], (calls[2] as Map)['id']);
+    });
+
+    testWidgets('a retry after a failed save keeps the same product id', (tester) async {
+      var attempt = 0;
+      when(() => mockRepo.saveProduct(any(), isNew: any(named: 'isNew'))).thenAnswer((_) async {
+        if (attempt++ == 0) throw Exception('timeout');
+      });
+      await openPhone(tester);
+      await fillEssentials(tester);
+      await tester.tap(find.byKey(const Key('master-save')));
+      await _pumpBriefly(tester, times: 10);
+      expect(find.text('Check product'), findsOneWidget);
+      await tester.tap(find.text('Close').last);
+      await _pumpBriefly(tester);
+      await tester.tap(find.byKey(const Key('master-save')));
+      await _pumpBriefly(tester, times: 10);
+      final calls = verify(() => mockRepo.saveProduct(captureAny(), isNew: captureAny(named: 'isNew'))).captured;
+      expect((calls[0] as Map)['id'], (calls[2] as Map)['id']);
+      expect(calls[3], true, reason: 'the first attempt never reached the server');
+    });
+
+    testWidgets('a missing required field opens every section and explains', (tester) async {
+      await openPhone(tester);
+      expect(find.text('Sort order').hitTestable(), findsNothing);
+      await tester.tap(find.byKey(const Key('master-save')));
+      await _pumpBriefly(tester);
+      expect(find.text('Check product'), findsOneWidget);
+      verifyNever(() => mockRepo.saveProduct(any(), isNew: any(named: 'isNew')));
+    });
+
+    testWidgets('section headings fit 320 wide with large text', (tester) async {
+      await openPhone(tester, size: const Size(320, 640), text: 1.4);
+      for (final title in ['Identifiers & Codes', 'UOM Levels (Pack Sizes)', 'Product Images']) {
+        final f = find.byKey(ValueKey('product_section_$title'));
+        await tester.ensureVisible(f);
+        await _pumpBriefly(tester);
+        await tester.tap(f);
+        await _pumpBriefly(tester);
+      }
+      expect(tester.takeException(), isNull);
+    });
+  });
 }
+

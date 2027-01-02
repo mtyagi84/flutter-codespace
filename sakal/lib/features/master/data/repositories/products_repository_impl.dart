@@ -31,6 +31,8 @@ class ProductsRepositoryImpl implements ProductsRepository {
     bool?   isActive,
     int     limit  = 50,
     int     offset = 0,
+    bool    matchBarcode    = false,
+    bool    matchPartNumber = false,
   }) async {
     if (_offlineMode) {
       return _local!.getProducts(
@@ -40,6 +42,8 @@ class ProductsRepositoryImpl implements ProductsRepository {
         isActive:  isActive,
         limit:     limit,
         offset:    offset,
+        matchBarcode:    matchBarcode,
+        matchPartNumber: matchPartNumber,
       );
     }
     final products = await _remote.getProducts(
@@ -50,6 +54,8 @@ class ProductsRepositoryImpl implements ProductsRepository {
       isActive:  isActive,
       limit:     limit,
       offset:    offset,
+      matchBarcode:    matchBarcode,
+      matchPartNumber: matchPartNumber,
     );
     // Cache first-page, no-search, no-filter results for offline
     if (offset == 0 && search == null && nature == null && isActive == null) {
@@ -80,8 +86,8 @@ class ProductsRepositoryImpl implements ProductsRepository {
       _remote.getProductUoms(productId);
 
   @override
-  Future<void> saveProductUom(Map<String, dynamic> payload) =>
-      _remote.saveProductUom(payload);
+  Future<void> saveProductUom(Map<String, dynamic> payload, {bool isNew = false}) =>
+      _remote.saveProductUom(payload, isNew: isNew);
 
   @override
   Future<void> deleteProductUom(String id) => _remote.deleteProductUom(id);

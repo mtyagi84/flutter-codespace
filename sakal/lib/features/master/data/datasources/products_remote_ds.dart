@@ -22,6 +22,8 @@ class ProductsRemoteDs {
     bool?   isActive,
     int     limit  = 50,
     int     offset = 0,
+    bool    matchBarcode    = false,
+    bool    matchPartNumber = false,
   }) async {
     final params = <String, dynamic>{
       'client_id':  'eq.$clientId',
@@ -34,8 +36,15 @@ class ProductsRemoteDs {
       'limit':      '$limit',
       'offset':     '$offset',
     };
-    if (search != null && search.isNotEmpty) {
-      params['or'] = '(product_code.ilike.*$search*,product_name.ilike.*$search*)';
+    // Commas and brackets would break PostgREST's or=(...) list.
+    final term = search?.replaceAll(RegExp(r'[,()*]'), ' ').trim();
+    if (term != null && term.isNotEmpty) {
+      params['or'] = '(${[
+        'product_code.ilike.*$term*',
+        'product_name.ilike.*$term*',
+        if (matchBarcode) 'barcode.ilike.*$term*',
+        if (matchPartNumber) 'part_number.ilike.*$term*',
+      ].join(',')})';
     }
     if (nature != null)   params['product_nature'] = 'eq.$nature';
     if (isActive != null) params['is_active']      = 'eq.$isActive';
@@ -111,9 +120,11 @@ class ProductsRemoteDs {
         .toList();
   }
 
-  Future<void> saveProductUom(Map<String, dynamic> payload) async {
+  /// [isNew] posts a row whose id the caller generated, so a retry can
+  /// update that same row instead of inserting it again.
+  Future<void> saveProductUom(Map<String, dynamic> payload, {bool isNew = false}) async {
     final id = payload['id'] as String?;
-    if (id == null) {
+    if (id == null || isNew) {
       await _dio.post('/rim_product_uom', data: payload);
     } else {
       final body = Map<String, dynamic>.from(payload)..remove('id');

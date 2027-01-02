@@ -1,19 +1,25 @@
-import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import '../../../../core/errors/error_presenter.dart';
 import '../../../../core/layout/screen_header.dart';
 import '../../../../core/providers/session_provider.dart';
 import '../../../../core/router/route_names.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/theme_presets.dart';
+import '../../../../core/utils/app_logger.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
+import '../../../../core/widgets/master_touch.dart';
+import '../../../../core/widgets/mobile_document_picker.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
 import '../../../../core/widgets/offline_banner.dart';
 import '../../../../core/widgets/sakal_adaptive_list.dart';
 import '../../../../core/widgets/sakal_field_card.dart';
 import '../../data/models/product_model.dart';
 import '../providers/products_providers.dart';
+
+part 'product_list_phone.dart';
 
 class ProductListScreen extends ConsumerStatefulWidget {
   const ProductListScreen({super.key});
@@ -30,6 +36,10 @@ class _ProductListScreenState extends ConsumerState<ProductListScreen>
   @override
   ScreenHeaderInfo buildScreenHeader() {
     final offline = ref.read(sessionProvider)?.offlineMode ?? false;
+    if (Responsive.isMobile(context)) {
+      return ScreenHeaderInfo(
+          title: 'Products', subtitle: ref.read(sessionProvider)?.companyName, mobileBackgroundColor: pine);
+    }
     return ScreenHeaderInfo(
       title: 'Products',
       subtitle: 'Product and item master',
@@ -61,6 +71,14 @@ class _ProductListScreenState extends ConsumerState<ProductListScreen>
 
   static const _pageSize = 50;
   int _offset = 0;
+  // Newest list request; a reply for an older search or filter is dropped.
+  int _loadVersion = 0;
+
+  @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
+  }
+
 
   @override
   void initState() {
@@ -90,6 +108,8 @@ class _ProductListScreenState extends ConsumerState<ProductListScreen>
 
   Future<void> _load() async {
     final session = ref.read(sessionProvider)!;
+    final version = ++_loadVersion;
+    final offset = _offset;
     if (mounted) setState(() { _loading = _offset == 0; _error = null; });
     try {
       final repo = ref.read(productsRepositoryProvider);
@@ -100,9 +120,11 @@ class _ProductListScreenState extends ConsumerState<ProductListScreen>
         nature:    _nature,
         isActive:  _activeFilter,
         limit:     _pageSize,
-        offset:    _offset,
+        offset:    offset,
+        matchBarcode:    session.enableBarcode,
+        matchPartNumber: session.enablePartNumber,
       );
-      if (mounted) {
+      if (mounted && version == _loadVersion) {
         setState(() {
           if (_offset == 0) {
             _products = rows;
@@ -114,13 +136,19 @@ class _ProductListScreenState extends ConsumerState<ProductListScreen>
           _loadingMore = false;
         });
       }
-    } on DioException catch (e) {
-      if (mounted) {
+    } catch (e, st) {
+      AppLogger.error('ProductListLoad', e, st);
+      if (mounted && version == _loadVersion) {
         setState(() {
+          // A failed next page keeps the rows already shown; Load more retries it.
+          if (offset > 0) _offset = offset - _pageSize;
           _loading     = false;
           _loadingMore = false;
-          _error = e.response?.data?['message'] as String? ?? 'Failed to load products.';
+          if (offset == 0) _error = ErrorPresenter.format(e, action: 'load products');
         });
+        if (offset > 0) {
+          showMasterProblem(context, 'Products', ErrorPresenter.format(e, action: 'load more products'));
+        }
       }
     }
   }
@@ -143,6 +171,7 @@ class _ProductListScreenState extends ConsumerState<ProductListScreen>
     // Title/subtitle/New-Product button live in the shared TopBar via
     // ScreenHeaderMixin — not rendered here as body content.
     refreshScreenHeader();
+    if (Responsive.isMobile(context)) return _ProductsPhone(this);
 
     return Column(
       children: [
