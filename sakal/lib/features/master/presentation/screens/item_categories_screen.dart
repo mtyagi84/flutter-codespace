@@ -1,11 +1,16 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../../core/errors/error_presenter.dart';
 import '../../../../core/layout/screen_header.dart';
 import '../../../../core/providers/session_provider.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/theme_presets.dart';
+import '../../../../core/utils/app_logger.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
+import '../../../../core/widgets/master_touch.dart';
+import '../../../../core/widgets/mobile_document_picker.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
 import '../../../../core/widgets/offline_banner.dart';
 import '../../../../core/widgets/sakal_field_card.dart';
 import '../../../../core/widgets/sakal_field_row.dart';
@@ -14,6 +19,8 @@ import '../../data/models/item_category_model.dart';
 import '../../data/models/product_flag_type_model.dart';
 import '../../domain/repositories/item_categories_repository.dart';
 import '../providers/item_categories_providers.dart';
+
+part 'item_categories_phone.dart';
 
 class ItemCategoriesScreen extends ConsumerStatefulWidget {
   const ItemCategoriesScreen({super.key});
@@ -29,6 +36,18 @@ class _ItemCategoriesScreenState extends ConsumerState<ItemCategoriesScreen>
   @override
   ScreenHeaderInfo buildScreenHeader() {
     final offline = ref.read(sessionProvider)?.offlineMode ?? false;
+    if (Responsive.isMobile(context)) {
+      final node = _editNode;
+      return ScreenHeaderInfo(
+        title: _panelMode == 'add'
+            ? 'New ${_levelLabel(_formLevel ?? 1).toLowerCase()}'
+            : _panelMode == 'edit'
+                ? (node?.categoryName ?? 'Category')
+                : 'Item categories',
+        subtitle: _panelMode == 'none' ? '${_flat.length} categories' : _levelLabel(_formLevel ?? 1),
+        mobileBackgroundColor: pine,
+      );
+    }
     return ScreenHeaderInfo(
       title: 'Item Categories',
       subtitle: '${_flat.length} categories  ·  ${_levels.length} levels configured',
@@ -83,9 +102,24 @@ class _ItemCategoriesScreenState extends ConsumerState<ItemCategoriesScreen>
 
   late ItemCategoriesRepository _repo;
 
+  // Phone: the branch being browsed (null = top level) and the open form's
+  // unsaved-change flag.
+  String? _branchId;
+  bool _dirty = false;
+  final _searchCtrl = TextEditingController();
+  void _updatePhone(VoidCallback update) => setState(update);
+
+  @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
+  }
+
   @override
   void initState() {
     super.initState();
+    _searchCtrl.addListener(() {
+      if (mounted) setState(() {});
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _repo = ref.read(itemCategoriesRepositoryProvider);
       _load();
@@ -97,6 +131,7 @@ class _ItemCategoriesScreenState extends ConsumerState<ItemCategoriesScreen>
     _nameCtrl.dispose();
     _shortCtrl.dispose();
     _sortCtrl.dispose();
+    _searchCtrl.dispose();
     _treeScrollController.dispose();
     super.dispose();
   }
@@ -118,11 +153,15 @@ class _ItemCategoriesScreenState extends ConsumerState<ItemCategoriesScreen>
       final levels    = results[0] as List<CategoryLevelModel>;
       final flagTypes = results[1] as List<ProductFlagTypeModel>;
       final cats      = results[2] as List<ItemCategoryModel>;
+      if (!mounted) return;
       _indexTree(levels, flagTypes, cats);
-    } catch (e) {
-      setState(() => _error = 'Failed to load: $e');
+      // The browsed branch may have been deleted meanwhile.
+      if (_branchId != null && !cats.any((c) => c.id == _branchId)) _branchId = null;
+    } catch (e, st) {
+      AppLogger.error('ItemCategoriesLoad', e, st);
+      if (mounted) setState(() => _error = ErrorPresenter.format(e, action: 'load the categories'));
     } finally {
-      setState(() => _loading = false);
+      if (mounted) setState(() => _loading = false);
     }
   }
 
@@ -167,6 +206,7 @@ class _ItemCategoriesScreenState extends ConsumerState<ItemCategoriesScreen>
     _formParentId = parent?.id;
     _formLevel    = parent == null ? 1 : (parent.levelNo + 1);
     _formFlags    = _initFlags(inherit: parent?.flags);
+    _dirty        = false;
     setState(() => _panelMode = 'add');
   }
 
@@ -179,14 +219,35 @@ class _ItemCategoriesScreenState extends ConsumerState<ItemCategoriesScreen>
     _formLevel      = node.levelNo;
     _formParentId   = node.parentId;
     _formFlags      = _initFlags(inherit: node.flags);
+    _dirty          = false;
     setState(() => _panelMode = 'edit');
   }
 
   void _closePanel() => setState(() => _panelMode = 'none');
 
+  /// The phone form has no Form widget; the same rules, as a message.
+  String? _formProblem() {
+    if (_nameCtrl.text.trim().isEmpty) return 'Enter a name.';
+    if ((_formLevel ?? 1) > 1 && _formParentId == null) {
+      return 'Choose the parent ${_levelLabel((_formLevel ?? 2) - 1).toLowerCase()}.';
+    }
+    return null;
+  }
+
   Future<void> _save() async {
-    if (!_formKey.currentState!.validate()) return;
+    if (_saving) return;
+    final form = _formKey.currentState;
+    if (form != null) {
+      if (!form.validate()) return;
+    } else {
+      final problem = _formProblem();
+      if (problem != null) {
+        _showMsg(problem);
+        return;
+      }
+    }
     if (_formLevel == null) return;
+    final savedName = _nameCtrl.text.trim();
 
     final session      = ref.read(sessionProvider)!;
     final isEdit       = _editNode != null;
@@ -228,12 +289,15 @@ class _ItemCategoriesScreenState extends ConsumerState<ItemCategoriesScreen>
         }
       }
 
+      _dirty = false;
       _closePanel();
       await _load();
-    } catch (e) {
-      _showMsg('Save failed: $e');
+      if (mounted && Responsive.isMobile(context)) showMasterSaved(context, '$savedName saved.');
+    } catch (e, st) {
+      AppLogger.error('ItemCategoriesSave', e, st);
+      _showMsg(ErrorPresenter.format(e, action: 'save this category'));
     } finally {
-      setState(() => _saving = false);
+      if (mounted) setState(() => _saving = false);
     }
   }
 
@@ -281,16 +345,30 @@ class _ItemCategoriesScreenState extends ConsumerState<ItemCategoriesScreen>
   }
 
   Future<void> _delete(ItemCategoryModel node) async {
-    final hasKids = await _repo.hasChildren(node.id!);
+    final bool hasKids;
+    try {
+      hasKids = await _repo.hasChildren(node.id!);
+    } catch (e, st) {
+      AppLogger.error('ItemCategoriesDeleteCheck', e, st);
+      _showMsg(ErrorPresenter.format(e, action: 'check this category before deleting it'));
+      return;
+    }
     if (!mounted) return;
     if (hasKids) {
       _showMsg('Cannot delete "${node.categoryName}" — it has sub-categories. Delete those first.');
       return;
     }
     final session = ref.read(sessionProvider)!;
-    final blockReason = await _repo.canDeleteCategory(
-      clientId: session.clientId, companyId: session.companyId, categoryId: node.id!,
-    );
+    final String? blockReason;
+    try {
+      blockReason = await _repo.canDeleteCategory(
+        clientId: session.clientId, companyId: session.companyId, categoryId: node.id!,
+      );
+    } catch (e, st) {
+      AppLogger.error('ItemCategoriesDeleteCheck', e, st);
+      _showMsg(ErrorPresenter.format(e, action: 'check this category before deleting it'));
+      return;
+    }
     if (!mounted) return;
     if (blockReason != null) {
       _showMsg(blockReason);
@@ -321,15 +399,20 @@ class _ItemCategoriesScreenState extends ConsumerState<ItemCategoriesScreen>
       );
       if (_editNode?.id == node.id) _closePanel();
       await _load();
-    } catch (e) {
-      _showMsg('Delete failed: $e');
+    } catch (e, st) {
+      AppLogger.error('ItemCategoriesDelete', e, st);
+      _showMsg(ErrorPresenter.format(e, action: 'delete this category'));
     } finally {
-      setState(() => _saving = false);
+      if (mounted) setState(() => _saving = false);
     }
   }
 
   void _showMsg(String msg) {
     if (!mounted) return;
+    if (Responsive.isMobile(context)) {
+      showMasterProblem(context, 'Item categories', msg);
+      return;
+    }
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
   }
 
@@ -339,6 +422,7 @@ class _ItemCategoriesScreenState extends ConsumerState<ItemCategoriesScreen>
     // Title/subtitle/Add-button live in the shared TopBar via
     // ScreenHeaderMixin — not rendered here as body content.
     refreshScreenHeader();
+    if (Responsive.isMobile(context)) return _CategoriesPhone(this);
     final isWide = Responsive.isDesktop(context);
 
     return Scaffold(

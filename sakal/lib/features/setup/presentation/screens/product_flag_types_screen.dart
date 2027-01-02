@@ -1,13 +1,20 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../../core/errors/error_presenter.dart';
 import '../../../../core/layout/screen_header.dart';
 import '../../../../core/providers/session_provider.dart';
 import '../../../../core/theme/app_colors.dart';
+import '../../../../core/utils/app_logger.dart';
+import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
+import '../../../../core/widgets/master_touch.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
 import '../../../../core/widgets/offline_banner.dart';
 import '../../../master/data/models/product_flag_type_model.dart';
 import '../../../master/domain/repositories/item_categories_repository.dart';
 import '../../../master/presentation/providers/item_categories_providers.dart';
+
+part 'product_flag_types_phone.dart';
 
 class ProductFlagTypesScreen extends ConsumerStatefulWidget {
   const ProductFlagTypesScreen({super.key});
@@ -21,7 +28,9 @@ class _ProductFlagTypesScreenState extends ConsumerState<ProductFlagTypesScreen>
   @override String get screenName => '/setup/product-flag-types';
 
   @override
-  ScreenHeaderInfo buildScreenHeader() => ScreenHeaderInfo(
+  ScreenHeaderInfo buildScreenHeader() => Responsive.isMobile(context)
+      ? ScreenHeaderInfo(title: 'Product flags', subtitle: '${_flags.length} flags', mobileBackgroundColor: pine)
+      : ScreenHeaderInfo(
         title: 'Product Flag Types',
         subtitle: '${_flags.length} flags defined  ·  '
             'These appear as toggles on every category and product.',
@@ -33,6 +42,19 @@ class _ProductFlagTypesScreenState extends ConsumerState<ProductFlagTypesScreen>
   String? _error;
 
   late ItemCategoriesRepository _repo;
+
+  @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
+  }
+
+  /// Standard flags this company does not have yet.
+  List<Map<String, dynamic>> get _missingDefaults {
+    final have = _flags.map((f) => f.flagKey).toSet();
+    return ProductFlagTypeModel.defaults(clientId: '', companyId: '')
+        .where((d) => !have.contains(d['flag_key']))
+        .toList();
+  }
 
   @override
   void initState() {
@@ -52,11 +74,12 @@ class _ProductFlagTypesScreenState extends ConsumerState<ProductFlagTypesScreen>
     try {
       final flags = await _repo.getFlagTypes(
         clientId: session.clientId, companyId: session.companyId);
-      setState(() => _flags = flags);
-    } catch (e) {
-      setState(() => _error = 'Failed to load: $e');
+      if (mounted) setState(() => _flags = flags);
+    } catch (e, st) {
+      AppLogger.error('ProductFlagTypesLoad', e, st);
+      if (mounted) setState(() => _error = ErrorPresenter.format(e, action: 'load the product flags'));
     } finally {
-      setState(() => _loading = false);
+      if (mounted) setState(() => _loading = false);
     }
   }
 
@@ -66,17 +89,12 @@ class _ProductFlagTypesScreenState extends ConsumerState<ProductFlagTypesScreen>
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Load Default Flags'),
-        content: const Text(
-            'This will add the 8 standard flags:\n'
-            '• Can be Sold\n'
-            '• Can be Purchased\n'
-            '• Appears on POS Screen\n'
-            '• Discount Allowed\n'
-            '• Warehouse Transfer Allowed\n'
-            '• Intercompany Transfer Allowed\n'
-            '• Allow Negative Stock\n'
-            '• Consignment Stock\n\n'
-            'Existing flags with the same key will be skipped.'),
+        content: Text(_missingDefaults.isEmpty
+            ? 'All standard flags are already set up. Nothing will be added.'
+            : 'This will add ${_missingDefaults.length} standard '
+                '${_missingDefaults.length == 1 ? 'flag' : 'flags'}:\n'
+                '${_missingDefaults.map((d) => '• ${d['flag_label']} (${d['default_value'] == true ? 'on' : 'off'} by default)').join('\n')}'
+                '${_flags.isEmpty ? '' : '\n\nYour ${_flags.length} existing flags stay as they are.'}'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
           FilledButton(onPressed: () => Navigator.pop(ctx, true),  child: const Text('Load')),
@@ -90,16 +108,59 @@ class _ProductFlagTypesScreenState extends ConsumerState<ProductFlagTypesScreen>
       await _repo.loadDefaultFlags(
         clientId: session.clientId, companyId: session.companyId);
       await _load();
-      _showMsg('Default flags loaded.');
-    } catch (e) {
-      _showMsg('Failed: $e');
+      if (mounted && Responsive.isMobile(context)) {
+        showMasterSaved(context, 'Default flags loaded.');
+      } else {
+        _showMsg('Default flags loaded.');
+      }
+    } catch (e, st) {
+      AppLogger.error('ProductFlagTypesDefaults', e, st);
+      _showMsg(ErrorPresenter.format(e, action: 'load the default flags'));
     } finally {
-      setState(() => _saving = false);
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  /// Problem with a flag key, or null.
+  String? _keyProblem(String key, ProductFlagTypeModel? existing) {
+    if (key.isEmpty) return 'Enter a flag key.';
+    if (!RegExp(r'^[a-z][a-z0-9_]*$').hasMatch(key)) {
+      return 'The flag key may use lowercase letters, numbers and _ only, starting with a letter.';
+    }
+    if (_flags.any((f) => f.flagKey == key && f.id != existing?.id)) return 'Flag key $key already exists.';
+    return null;
+  }
+
+  /// Saves a flag; returns the problem, or null when saved.
+  Future<String?> _saveFlag(ProductFlagTypeModel? existing,
+      {required String key, required String label, required String description,
+       required int sortOrder, required bool defaultValue, required bool active}) async {
+    final session = ref.read(sessionProvider)!;
+    setState(() => _saving = true);
+    try {
+      await _repo.saveFlagType({
+        if (existing?.id != null) 'id': existing!.id,
+        'client_id':     session.clientId,
+        'company_id':    session.companyId,
+        'flag_key':      key,
+        'flag_label':    label,
+        'default_value': defaultValue,
+        if (description.isNotEmpty) 'description': description,
+        'sort_order':    sortOrder,
+        'is_active':     active,
+      });
+      await _load();
+      return null;
+    } catch (e, st) {
+      AppLogger.error('ProductFlagTypesSave', e, st);
+      return ErrorPresenter.format(e, action: 'save this flag');
+    } finally {
+      if (mounted) setState(() => _saving = false);
     }
   }
 
   Future<void> _openDialog({ProductFlagTypeModel? existing}) async {
-    final session  = ref.read(sessionProvider)!;
+    if (Responsive.isMobile(context)) return _openTouch(existing);
     final keyCtrl  = TextEditingController(text: existing?.flagKey   ?? '');
     final lblCtrl  = TextEditingController(text: existing?.flagLabel  ?? '');
     final descCtrl = TextEditingController(text: existing?.description ?? '');
@@ -239,27 +300,10 @@ class _ProductFlagTypesScreenState extends ConsumerState<ProductFlagTypesScreen>
       return;
     }
     if (saved != true) return;
-
-    setState(() => _saving = true);
-    try {
-      final payload = {
-        if (existing?.id != null) 'id': existing!.id,
-        'client_id':     session.clientId,
-        'company_id':    session.companyId,
-        'flag_key':      keyCtrl.text.trim(),
-        'flag_label':    lblCtrl.text.trim(),
-        'default_value': defVal,
-        if (descCtrl.text.trim().isNotEmpty) 'description': descCtrl.text.trim(),
-        'sort_order':    int.tryParse(sortCtrl.text) ?? 0,
-        'is_active':     active,
-      };
-      await _repo.saveFlagType(payload);
-      await _load();
-    } catch (e) {
-      _showMsg('Save failed: $e');
-    } finally {
-      setState(() => _saving = false);
-    }
+    final problem = await _saveFlag(existing,
+        key: keyCtrl.text.trim(), label: lblCtrl.text.trim(), description: descCtrl.text.trim(),
+        sortOrder: int.tryParse(sortCtrl.text) ?? 0, defaultValue: defVal, active: active);
+    if (problem != null) _showMsg(problem);
   }
 
   Future<void> _delete(ProductFlagTypeModel flag) async {
@@ -286,15 +330,20 @@ class _ProductFlagTypesScreenState extends ConsumerState<ProductFlagTypesScreen>
     try {
       await _repo.deleteFlagType(flag.id!);
       await _load();
-    } catch (e) {
-      _showMsg('Delete failed: $e');
+    } catch (e, st) {
+      AppLogger.error('ProductFlagTypesDelete', e, st);
+      _showMsg(ErrorPresenter.format(e, action: 'delete this flag'));
     } finally {
-      setState(() => _saving = false);
+      if (mounted) setState(() => _saving = false);
     }
   }
 
   void _showMsg(String msg) {
     if (!mounted) return;
+    if (Responsive.isMobile(context)) {
+      showMasterProblem(context, 'Product flags', msg);
+      return;
+    }
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
   }
 
@@ -306,6 +355,7 @@ class _ProductFlagTypesScreenState extends ConsumerState<ProductFlagTypesScreen>
     // Add Flag can all show at once), which the pattern says must NOT move
     // into TopBar.actions.
     refreshScreenHeader();
+    if (Responsive.isMobile(context)) return _FlagsPhone(this);
 
     return Scaffold(
       backgroundColor: AppColors.background,
@@ -327,14 +377,14 @@ class _ProductFlagTypesScreenState extends ConsumerState<ProductFlagTypesScreen>
                               width: 18, height: 18,
                               child: CircularProgressIndicator(strokeWidth: 2)),
                         ),
-                      if (_flags.isEmpty && _canAdd &&
+                      if (_missingDefaults.isNotEmpty && _canAdd &&
                           !(ref.read(sessionProvider)?.offlineMode ?? false))
                         OutlinedButton.icon(
                           onPressed: _saving ? null : _loadDefaults,
                           icon: const Icon(Icons.download_outlined, size: 18),
                           label: const Text('Load Defaults'),
                         ),
-                      if (_flags.isEmpty) const SizedBox(width: 8),
+                      if (_missingDefaults.isNotEmpty) const SizedBox(width: 8),
                       if (_canAdd &&
                           !(ref.read(sessionProvider)?.offlineMode ?? false))
                         FilledButton.icon(

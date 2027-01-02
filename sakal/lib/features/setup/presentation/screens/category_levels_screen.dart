@@ -1,13 +1,20 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../../core/errors/error_presenter.dart';
 import '../../../../core/layout/screen_header.dart';
 import '../../../../core/providers/session_provider.dart';
 import '../../../../core/theme/app_colors.dart';
+import '../../../../core/utils/app_logger.dart';
+import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
+import '../../../../core/widgets/master_touch.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
 import '../../../../core/widgets/offline_banner.dart';
 import '../../../master/data/models/category_level_model.dart';
 import '../../../master/domain/repositories/item_categories_repository.dart';
 import '../../../master/presentation/providers/item_categories_providers.dart';
+
+part 'category_levels_phone.dart';
 
 class CategoryLevelsScreen extends ConsumerStatefulWidget {
   const CategoryLevelsScreen({super.key});
@@ -23,6 +30,10 @@ class _CategoryLevelsScreenState extends ConsumerState<CategoryLevelsScreen>
   @override
   ScreenHeaderInfo buildScreenHeader() {
     final offline = ref.read(sessionProvider)?.offlineMode ?? false;
+    if (Responsive.isMobile(context)) {
+      return ScreenHeaderInfo(
+          title: 'Category levels', subtitle: '${_levels.length} of 4 levels', mobileBackgroundColor: pine);
+    }
     return ScreenHeaderInfo(
       title: 'Category Level Setup',
       subtitle: '${_levels.length} of 4 levels configured  ·  '
@@ -53,6 +64,11 @@ class _CategoryLevelsScreenState extends ConsumerState<CategoryLevelsScreen>
   late ItemCategoriesRepository _repo;
 
   @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
+  }
+
+  @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -73,16 +89,50 @@ class _CategoryLevelsScreenState extends ConsumerState<CategoryLevelsScreen>
         clientId:  session.clientId,
         companyId: session.companyId,
       );
-      setState(() => _levels = levels);
-    } catch (e) {
-      setState(() => _error = 'Failed to load: $e');
+      if (mounted) setState(() => _levels = levels);
+    } catch (e, st) {
+      AppLogger.error('CategoryLevelsLoad', e, st);
+      if (mounted) setState(() => _error = ErrorPresenter.format(e, action: 'load the category levels'));
     } finally {
-      setState(() => _loading = false);
+      if (mounted) setState(() => _loading = false);
+    }
+  }
+
+  int _nextNo(CategoryLevelModel? existing) => existing == null
+      ? (_levels.isEmpty ? 1 : _levels.map((l) => l.levelNo).reduce((a, b) => a > b ? a : b) + 1)
+      : existing.levelNo;
+
+  /// Saves a level; returns the problem, or null when saved.
+  Future<String?> _saveLevel(CategoryLevelModel? existing, int levelNo, String label, bool mandatory) async {
+    final session = ref.read(sessionProvider)!;
+    setState(() => _saving = true);
+    try {
+      final payload = (existing?.copyWith(
+            levelLabel: label,
+            isMandatory: levelNo == 1 ? true : mandatory,
+          ) ??
+              CategoryLevelModel(
+                clientId: session.clientId,
+                companyId: session.companyId,
+                levelNo: levelNo,
+                levelLabel: label,
+                isMandatory: levelNo == 1 ? true : mandatory,
+                isActive: true,
+              ))
+          .toJson();
+      await _repo.saveLevel(payload);
+      await _load();
+      return null;
+    } catch (e, st) {
+      AppLogger.error('CategoryLevelsSave', e, st);
+      return ErrorPresenter.format(e, action: 'save this level');
+    } finally {
+      if (mounted) setState(() => _saving = false);
     }
   }
 
   Future<void> _openDialog({CategoryLevelModel? existing}) async {
-    final session = ref.read(sessionProvider)!;
+    if (Responsive.isMobile(context)) return _openTouch(existing);
     final nextNo  = existing == null
         ? (_levels.isEmpty ? 1 : _levels.map((l) => l.levelNo).reduce((a,b) => a > b ? a : b) + 1)
         : existing.levelNo;
@@ -159,37 +209,24 @@ class _CategoryLevelsScreenState extends ConsumerState<CategoryLevelsScreen>
     );
 
     if (saved != true) return;
-
-    setState(() => _saving = true);
-    try {
-      final payload = (existing?.copyWith(
-        levelLabel:  labelCtrl.text.trim(),
-        isMandatory: nextNo == 1 ? true : mandatory,
-      ) ?? CategoryLevelModel(
-        clientId:    session.clientId,
-        companyId:   session.companyId,
-        levelNo:     nextNo,
-        levelLabel:  labelCtrl.text.trim(),
-        isMandatory: nextNo == 1 ? true : mandatory,
-        isActive:    true,
-      )).toJson();
-
-      await _repo.saveLevel(payload);
-      await _load();
-    } catch (e) {
-      _showMsg('Save failed: $e');
-    } finally {
-      setState(() => _saving = false);
-    }
+    final problem = await _saveLevel(existing, nextNo, labelCtrl.text.trim(), mandatory);
+    if (problem != null) _showMsg(problem);
   }
 
   Future<void> _delete(CategoryLevelModel level) async {
     // Check if categories use this level
     final session = ref.read(sessionProvider)!;
-    final cats = await _repo.getCategories(
-      clientId:  session.clientId,
-      companyId: session.companyId,
-    );
+    final List<dynamic> cats;
+    try {
+      cats = await _repo.getCategories(
+        clientId:  session.clientId,
+        companyId: session.companyId,
+      );
+    } catch (e, st) {
+      AppLogger.error('CategoryLevelsDeleteCheck', e, st);
+      _showMsg(ErrorPresenter.format(e, action: 'check this level before deleting it'));
+      return;
+    }
     if (cats.any((c) => c.levelNo == level.levelNo)) {
       _showMsg('Cannot delete — categories exist at Level ${level.levelNo}. Delete those first.');
       return;
@@ -217,15 +254,20 @@ class _CategoryLevelsScreenState extends ConsumerState<CategoryLevelsScreen>
     try {
       await _repo.deleteLevel(level.id!);
       await _load();
-    } catch (e) {
-      _showMsg('Delete failed: $e');
+    } catch (e, st) {
+      AppLogger.error('CategoryLevelsDelete', e, st);
+      _showMsg(ErrorPresenter.format(e, action: 'delete this level'));
     } finally {
-      setState(() => _saving = false);
+      if (mounted) setState(() => _saving = false);
     }
   }
 
   void _showMsg(String msg) {
     if (!mounted) return;
+    if (Responsive.isMobile(context)) {
+      showMasterProblem(context, 'Category levels', msg);
+      return;
+    }
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
   }
 
@@ -234,6 +276,7 @@ class _CategoryLevelsScreenState extends ConsumerState<CategoryLevelsScreen>
     // Title/subtitle/Add-Level action live in the shared TopBar via
     // ScreenHeaderMixin — call every build so it tracks current state.
     refreshScreenHeader();
+    if (Responsive.isMobile(context)) return _LevelsPhone(this);
     return Scaffold(
       backgroundColor: AppColors.background,
       body: _loading

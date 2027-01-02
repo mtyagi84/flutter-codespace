@@ -78,8 +78,10 @@ class ItemCategoriesRemoteDs {
         clientId: clientId, companyId: companyId)) {
       try {
         await _dio.post('/rim_product_flag_types', data: d);
-      } catch (_) {
-        // Skip duplicates (unique constraint on flag_key)
+      } on DioException catch (e) {
+        // Skip a flag the company already has (unique flag_key); anything
+        // else, e.g. no connection, must reach the user.
+        if (e.response?.statusCode != 409) rethrow;
       }
     }
   }
