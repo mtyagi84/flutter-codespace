@@ -91,8 +91,19 @@ void main() {
       final defs = ProductFlagTypeModel.defaults(
           clientId: 'client-1', companyId: 'company-1');
 
-      test('returns exactly 8 entries', () {
-        expect(defs.length, 8);
+      test('returns the nine standard flags with their defaults', () {
+        expect({for (final d in defs) d['flag_key']: d['default_value']}, {
+          'is_saleable': true,
+          'is_purchasable': true,
+          'is_pos_item': true,
+          'is_discountable': true,
+          'is_transferable': true,
+          'is_intercompany': false,
+          'allow_negative_stock': false,
+          'is_consignment': false,
+          'is_age_restricted': false, // POS age check (872992c)
+        });
+        expect([for (final d in defs) d['sort_order']], [1, 2, 3, 4, 5, 6, 7, 8, 9]);
       });
 
       test('contains is_saleable', () {
