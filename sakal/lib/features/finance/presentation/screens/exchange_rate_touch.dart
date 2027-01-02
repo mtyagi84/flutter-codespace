@@ -15,8 +15,7 @@ class _TouchRates extends StatelessWidget {
             rows: f._locations, title: 'Location', label: (l) => l['location_name'] as String? ?? '')
         .pick(context);
     if (!context.mounted || chosen == null || chosen['id'] == f._locationId) return;
-    f._edit(() => f._locationId = chosen['id'] as String);
-    await f._loadRates();
+    await f._selectContext(locationId: chosen['id'] as String);
   }
 
   @override
@@ -29,7 +28,7 @@ class _TouchRates extends StatelessWidget {
         total: date,
         equivalent: location.isEmpty ? null : location,
         busy: f._loading || f._saving || f._replicating,
-        review: editable && f._rows.isNotEmpty ? f._reviewTouch : null,
+        review: editable && f._ratesCurrent && f._rows.isNotEmpty ? f._reviewTouch : null,
         children: [
           if (offline) ...[const DocumentNote('Exchange rates need an online connection.'), space],
           DocumentPanel(Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -44,12 +43,12 @@ class _TouchRates extends StatelessWidget {
               space,
               Wrap(spacing: DocumentUi.sm, children: [
                 TextButton.icon(
-                    onPressed: f._loading ? null : f._copyFromPrevious,
+                    onPressed: !f._ratesCurrent ? null : f._copyFromPrevious,
                     icon: const Icon(Icons.content_copy_outlined),
                     label: const Text('Copy previous date')),
                 if (f._canCopyToLocations && f._locations.length > 1)
                   TextButton.icon(
-                      onPressed: f._loading || f._replicating ? null : () => f._openCopyDialog(afterFirstSave: false),
+                      onPressed: !f._ratesCurrent || f._replicating ? null : () => f._openCopyDialog(afterFirstSave: false),
                       icon: const Icon(Icons.sync_outlined),
                       label: const Text('Copy to locations')),
               ]),

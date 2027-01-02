@@ -90,6 +90,37 @@ class _ExchangeRateScreenState extends ConsumerState<ExchangeRateScreen>
   // copies the SAVED rates) and the phone's footer notice.
   int _loadVersion = 0;
   List<String> _savedInput = const [];
+  // The location, date and base currency the rows on screen were loaded for.
+  // Null while loading or after a failed load, so stale rows never save.
+  String? _loadedKey;
+
+  String get _contextKey => '$_locationId|${_fmt(_rateDate)}|$_baseCurrency';
+  bool get _ratesCurrent => !_loading && _error == null && _loadedKey != null && _loadedKey == _contextKey;
+  bool get _dirty => _ratesCurrent && !listEquals(_savedInput, _inputValues());
+
+  /// Changes the location or date, asking first when edits would be lost.
+  Future<void> _selectContext({String? locationId, DateTime? date}) async {
+    if ((locationId == null || locationId == _locationId) && (date == null || date == _rateDate)) return;
+    if (_dirty) {
+      final discard = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Discard unsaved rates?'),
+          content: const Text('The rates you changed here have not been saved.'),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Keep editing')),
+            TextButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Discard')),
+          ],
+        ),
+      );
+      if (discard != true || !mounted) return;
+    }
+    setState(() {
+      if (locationId != null) _locationId = locationId;
+      if (date != null) _rateDate = date;
+    });
+    await _loadRates();
+  }
   String? _notice;
   Timer? _noticeTimer;
 
@@ -127,7 +158,7 @@ class _ExchangeRateScreenState extends ConsumerState<ExchangeRateScreen>
   }
 
   Future<void> _reviewTouch() async {
-    if (_saving || _loading) return;
+    if (_saving || !_ratesCurrent) return;
     FocusScope.of(context).unfocus();
     final problem = _rowsProblem();
     final ok = await drawer<bool>(context, 'Review rates',
@@ -158,7 +189,7 @@ class _ExchangeRateScreenState extends ConsumerState<ExchangeRateScreen>
       subtitle: _baseCurrency.isEmpty
           ? 'Set base currency in Company Setup first'
           : 'Daily Buying, Selling & Exchange rates  ·  Base currency: $_baseCurrency',
-      actions: (!isOffline && !_loading && _rows.isNotEmpty && canSave)
+      actions: (!isOffline && _ratesCurrent && _rows.isNotEmpty && canSave)
           ? [
               SakalHeaderActionButton(
                 label: _saving ? 'Saving…' : 'Save Rates',
@@ -237,7 +268,8 @@ class _ExchangeRateScreenState extends ConsumerState<ExchangeRateScreen>
     }
     final session = ref.read(sessionProvider)!;
     final version = ++_loadVersion;
-    setState(() { _loading = true; _error = null; });
+    final key = _contextKey;
+    setState(() { _loading = true; _error = null; _loadedKey = null; });
     try {
       final currencies = await ref.read(currenciesProvider.future);
       final rates      = await ref.read(exchangeRateRepositoryProvider).getRates(
@@ -269,11 +301,18 @@ class _ExchangeRateScreenState extends ConsumerState<ExchangeRateScreen>
         ));
       }
 
-      setState(() { _rows = rows; _loading = false; _savedInput = _inputValues(); });
+      setState(() { _rows = rows; _loading = false; _savedInput = _inputValues(); _loadedKey = key; });
     } catch (e, st) {
       AppLogger.error('ExchangeRateLoad', e, st);
       if (mounted && version == _loadVersion) {
-        setState(() { _loading = false; _error = ErrorPresenter.format(e, action: 'load the rates'); });
+        // The rows belong to the previous location or date: drop them.
+        for (final r in _rows) { deferRowDisposal(r); }
+        setState(() {
+          _rows = [];
+          _savedInput = const [];
+          _loading = false;
+          _error = ErrorPresenter.format(e, action: 'load the rates');
+        });
       }
     }
   }
@@ -281,9 +320,11 @@ class _ExchangeRateScreenState extends ConsumerState<ExchangeRateScreen>
   // ── Copy from most recent previous date ───────────────────────────────────
 
   Future<void> _copyFromPrevious() async {
-    if (_locationId == null) return;
+    if (_locationId == null || !_ratesCurrent) return;
     final session = ref.read(sessionProvider)!;
-    setState(() { _loading = true; _error = null; });
+    final version = _loadVersion;
+    final key = _contextKey;
+    setState(() { _loading = true; });
     try {
       final all = await ref.read(exchangeRateRepositoryProvider).getPreviousRates(
         clientId:   session.clientId,
@@ -292,7 +333,7 @@ class _ExchangeRateScreenState extends ConsumerState<ExchangeRateScreen>
         beforeDate: _fmt(_rateDate),
       );
 
-      if (!mounted) return;
+      if (!mounted || version != _loadVersion || key != _contextKey) return;
       if (all.isEmpty) {
         setState(() => _loading = false);
         _notify('No previous rates found for this location.');
@@ -316,14 +357,16 @@ class _ExchangeRateScreenState extends ConsumerState<ExchangeRateScreen>
       setState(() => _loading = false);
     } catch (e, st) {
       AppLogger.error('ExchangeRatePrevious', e, st);
-      if (mounted) setState(() { _loading = false; _error = ErrorPresenter.format(e, action: 'load the previous rates'); });
+      if (!mounted || version != _loadVersion || key != _contextKey) return;
+      setState(() => _loading = false);
+      _notify(ErrorPresenter.format(e, action: 'load the previous rates'), problem: true);
     }
   }
 
   // ── Save all valid rows ───────────────────────────────────────────────────
 
   Future<void> _save() async {
-    if (_locationId == null) return;
+    if (_locationId == null || _saving || !_ratesCurrent) return;
     final session = ref.read(sessionProvider)!;
 
     final problem = _rowsProblem();
@@ -376,13 +419,15 @@ class _ExchangeRateScreenState extends ConsumerState<ExchangeRateScreen>
   /// that date; from the button it pre-ticks every other location. Either way
   /// rates a location already has are kept unless the user unticks that option.
   Future<void> _openCopyDialog({required bool afterFirstSave}) async {
-    if (_locationId == null) return;
+    if (_locationId == null || !_ratesCurrent) return;
     if (!afterFirstSave && !listEquals(_savedInput, _inputValues())) {
       _notify('Save the rates first. Copying uses the saved rates for this date.', problem: true);
       return;
     }
     final session = ref.read(sessionProvider)!;
     final rateDate = _fmt(_rateDate);
+    final fromLocationId = _locationId!;
+    final key = _contextKey;
     final List<ExchangeRateModel> existing;
     try {
       existing = await ref.read(exchangeRateRepositoryProvider).getRatesForDate(
@@ -393,7 +438,7 @@ class _ExchangeRateScreenState extends ConsumerState<ExchangeRateScreen>
       if (mounted) setState(() => _saveError = ErrorPresenter.format(e, action: 'load the other locations\' rates'));
       return;
     }
-    if (!mounted) return;
+    if (!mounted || key != _contextKey) return;
 
     final byLocation = <String, List<ExchangeRateModel>>{};
     for (final r in existing) {
@@ -417,14 +462,14 @@ class _ExchangeRateScreenState extends ConsumerState<ExchangeRateScreen>
         fmtRate: _fmtRate,
       ),
     );
-    if (choice == null || choice.locationIds.isEmpty || !mounted) return;
+    if (choice == null || choice.locationIds.isEmpty || !mounted || key != _contextKey) return;
 
     setState(() { _replicating = true; _saveError = null; });
     try {
       final result = await ref.read(exchangeRateRepositoryProvider).copyToLocations(
         clientId: session.clientId,
         companyId: session.companyId,
-        fromLocationId: _locationId!,
+        fromLocationId: fromLocationId,
         rateDate: rateDate,
         toLocationIds: choice.locationIds.toList(),
         skipExisting: choice.keepExisting,
@@ -457,10 +502,7 @@ class _ExchangeRateScreenState extends ConsumerState<ExchangeRateScreen>
       firstDate: DateTime(2020),
       lastDate: DateTime(2099),
     );
-    if (picked != null && picked != _rateDate) {
-      setState(() => _rateDate = picked);
-      await _loadRates();
-    }
+    if (picked != null) await _selectContext(date: picked);
   }
 
   // ── Helpers ───────────────────────────────────────────────────────────────
@@ -539,16 +581,13 @@ class _ExchangeRateScreenState extends ConsumerState<ExchangeRateScreen>
                     isDense: true,
                     contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                   ),
+                  key: ValueKey(_locationId),
                   initialValue: _locationId,
                   items: _locations.map((l) => DropdownMenuItem(
                     value: l['id'] as String,
                     child: Text(l['location_name'] as String),
                   )).toList(),
-                  onChanged: isOffline ? null : (v) async {
-                    if (v == null || v == _locationId) return;
-                    setState(() => _locationId = v);
-                    await _loadRates();
-                  },
+                  onChanged: isOffline ? null : (v) => _selectContext(locationId: v),
                 ),
               ),
 
@@ -592,7 +631,7 @@ class _ExchangeRateScreenState extends ConsumerState<ExchangeRateScreen>
                 OutlinedButton.icon(
                   icon: const Icon(Icons.content_copy_outlined, size: 15),
                   label: const Text('Copy from Previous Date'),
-                  onPressed: _loading ? null : _copyFromPrevious,
+                  onPressed: !_ratesCurrent ? null : _copyFromPrevious,
                 ),
               if (_canCopyToLocations && _locations.length > 1)
                 OutlinedButton.icon(
@@ -601,7 +640,7 @@ class _ExchangeRateScreenState extends ConsumerState<ExchangeRateScreen>
                           child: CircularProgressIndicator(strokeWidth: 2))
                       : const Icon(Icons.sync_outlined, size: 15),
                   label: const Text('Copy to Locations…'),
-                  onPressed: (_loading || _replicating) ? null : () => _openCopyDialog(afterFirstSave: false),
+                  onPressed: (!_ratesCurrent || _replicating) ? null : () => _openCopyDialog(afterFirstSave: false),
                 ),
             ]),
           ),

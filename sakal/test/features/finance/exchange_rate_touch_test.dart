@@ -27,12 +27,17 @@ class _Repo extends Fake implements ExchangeRateRepository {
   List<ExchangeRateModel> today = [];
   List<Map<String, dynamic>>? saved;
   int copies = 0;
+  String? failedLocation;
+  bool failLoads = false;
   final locationsLoaded = <String>[];
+  final datesLoaded = <String>[];
 
   @override
   Future<List<ExchangeRateModel>> getRates(
       {required String clientId, required String companyId, required String locationId, required String rateDate}) async {
     locationsLoaded.add(locationId);
+    datesLoaded.add(rateDate);
+    if (failLoads || locationId == failedLocation) throw Exception('Simulated store outage');
     return today;
   }
 
@@ -156,5 +161,75 @@ void main() {
     expect(find.text('2800.00'), findsOneWidget);
     expect(find.text('Review'), findsNothing);
     expect(find.text('Copy previous date'), findsNothing);
+  });
+
+  testWidgets('a failed store switch cannot write old rates to a new store', (t) async {
+    final repo = _Repo()
+      ..today = [_rate('CDF', 2800)]
+      ..failedLocation = 'loc-002';
+    await startTouch(t, const ExchangeRateScreen(), _fixtures(repo));
+    await _tap(t, 'Central store', last: false);
+    await _tap(t, 'East store');
+    expect(repo.locationsLoaded.last, 'loc-002');
+    if (find.text('Review').evaluate().isNotEmpty) await _tap(t, 'Review');
+    if (find.text('Save rates').evaluate().isNotEmpty) await _tap(t, 'Save rates');
+    expect(repo.saved?.any((row) => row['location_id'] == 'loc-002') ?? false,
+        isFalse, reason: 'East store never loaded');
+  });
+
+  testWidgets('after a failed switch, the old rates are gone and Retry loads the new store', (t) async {
+    final repo = _Repo()
+      ..today = [_rate('CDF', 2800)]
+      ..failedLocation = 'loc-002';
+    await startTouch(t, const ExchangeRateScreen(), _fixtures(repo));
+    await _tap(t, 'Central store', last: false);
+    await _tap(t, 'East store');
+    expect(find.text('2800.00'), findsNothing);
+    expect(find.text('Copy previous date'), findsOneWidget);
+    await _tap(t, 'Copy previous date');
+    expect(labelled('Exchange'), findsNothing, reason: 'nothing to copy into until the store loads');
+    repo
+      ..failedLocation = null
+      ..today = [_rate('CDF', 2750, location: 'loc-002')];
+    await _tap(t, 'Retry');
+    expect(repo.locationsLoaded.last, 'loc-002');
+    expect(t.widget<TextField>(labelled('Exchange').first).controller!.text, '2750.00');
+    await _tap(t, 'Review');
+    await _tap(t, 'Save rates');
+    expect(repo.saved!.single['location_id'], 'loc-002');
+    expect(repo.saved!.single['exchange_rate'], 2750);
+  });
+
+  testWidgets('a failed date change cannot save the earlier date\'s rates', (t) async {
+    final repo = _Repo()..today = [_rate('CDF', 2800)];
+    await startTouch(t, const ExchangeRateScreen(), _fixtures(repo));
+    final firstDate = repo.datesLoaded.last;
+    repo.failLoads = true;
+    await _tap(t, 'Rate date', last: false);
+    final day = DateTime.now().day == 15 ? '16' : '15';
+    await t.tap(find.text(day).last);
+    await t.pumpAndSettle();
+    await t.tap(find.text('OK'));
+    await t.pumpAndSettle();
+    expect(repo.datesLoaded.last, isNot(firstDate));
+    expect(find.text('Review'), findsNothing);
+    expect(find.text('2800.00'), findsNothing);
+    expect(repo.saved, isNull);
+  });
+
+  testWidgets('switching store with unsaved edits asks before discarding them', (t) async {
+    final repo = _Repo()..today = [_rate('CDF', 2800)];
+    await startTouch(t, const ExchangeRateScreen(), _fixtures(repo));
+    await enterLabelled(t, 'Exchange', '2850');
+    await _tap(t, 'Central store', last: false);
+    await _tap(t, 'East store');
+    expect(find.text('Discard unsaved rates?'), findsOneWidget);
+    await _tap(t, 'Keep editing');
+    expect(repo.locationsLoaded, ['loc-001']);
+    expect(t.widget<TextField>(labelled('Exchange').first).controller!.text, '2850');
+    await _tap(t, 'Central store', last: false);
+    await _tap(t, 'East store');
+    await _tap(t, 'Discard');
+    expect(repo.locationsLoaded.last, 'loc-002');
   });
 }
