@@ -19,6 +19,7 @@ import '../../../../core/utils/deferred_row_disposal.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
 import '../../../../core/widgets/sakal_autocomplete.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
 import '../../../../core/widgets/sakal_header_action_button.dart';
 import '../../../../core/widgets/sakal_line_item_card.dart';
 
@@ -595,8 +596,16 @@ class _CoaImportScreenState extends ConsumerState<CoaImportScreen>
   // ── UI ───────────────────────────────────────────────────────────────────
 
   @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
+  }
+
+  @override
   ScreenHeaderInfo buildScreenHeader() {
     final showDesktopActions = !Responsive.isMobile(context);
+    if (!showDesktopActions) {
+      return const ScreenHeaderInfo(title: 'Account import', subtitle: 'Chart of accounts from Excel', mobileBackgroundColor: pine);
+    }
     return ScreenHeaderInfo(
       title: 'Chart of Accounts Import',
       helpText: 'Upload your own Chart of Accounts and reconcile it against ${AppConfig.shortName}\'s '
