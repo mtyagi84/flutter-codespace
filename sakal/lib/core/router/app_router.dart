@@ -327,6 +327,7 @@ final appRouter = GoRouter(
             path == RouteNames.purchaseReturns || path == RouteNames.purchaseReturnEntry ||
             path == RouteNames.customerMaster ||
             path == RouteNames.supplierMaster || path == RouteNames.commonMasters ||
+            path == RouteNames.additionalCharges ||
             path == RouteNames.taxGroups ||
             path == RouteNames.productMaster || path == RouteNames.productEntry ||
             path == RouteNames.categoryLevels || path == RouteNames.productFlagTypes || path == RouteNames.itemCategories ||

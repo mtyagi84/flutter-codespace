@@ -2,18 +2,24 @@ import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:uuid/uuid.dart';
+import '../../../../core/errors/error_presenter.dart';
 import '../../../../core/layout/screen_header.dart';
 import '../../../../core/providers/master_cache_providers.dart';
 import '../../../../core/providers/session_provider.dart';
 import '../../../../core/network/dio_client.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/theme_presets.dart';
+import '../../../../core/utils/app_logger.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
+import '../../../../core/widgets/master_touch.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
 import '../../../../core/widgets/offline_banner.dart';
 import '../../../../core/widgets/sakal_autocomplete.dart';
 import '../../../../core/widgets/sakal_field_card.dart';
 import '../../../../core/widgets/sakal_field_row.dart';
+
+part 'additional_charges_phone.dart';
 
 /// Shared Sales+Purchase charge type master (freight, loading, handling…).
 /// See backend/migrations/031_purchase_orders.sql — rim_additional_charges.
@@ -31,6 +37,10 @@ class _AdditionalChargesScreenState extends ConsumerState<AdditionalChargesScree
   @override
   ScreenHeaderInfo buildScreenHeader() {
     final offline = ref.read(sessionProvider)?.offlineMode ?? false;
+    if (Responsive.isMobile(context)) {
+      return ScreenHeaderInfo(
+          title: 'Additional charges', subtitle: '${_rows.length} charge types', mobileBackgroundColor: pine);
+    }
     return ScreenHeaderInfo(
       title: 'Additional Charges',
       helpText: 'Shared charge types for Sales and Purchase — freight, loading, handling, insurance…',
@@ -54,10 +64,28 @@ class _AdditionalChargesScreenState extends ConsumerState<AdditionalChargesScree
   bool    _loading = true;
   String? _error;
 
+  final _searchCtrl = TextEditingController();
+  String? _statusTab;
+  void _updatePhone(VoidCallback update) => setState(update);
+
+  @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
+  }
+
   @override
   void initState() {
     super.initState();
+    _searchCtrl.addListener(() {
+      if (mounted) setState(() {});
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) => _load());
+  }
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
   }
 
   Future<void> _load() async {
@@ -89,18 +117,24 @@ class _AdditionalChargesScreenState extends ConsumerState<AdditionalChargesScree
           _loading = false;
         });
       }
-    } on DioException {
-      if (mounted) setState(() { _loading = false; _error = 'Could not load additional charges.'; });
+    } catch (e, st) {
+      AppLogger.error('AdditionalChargesLoad', e, st);
+      if (mounted) setState(() { _loading = false; _error = ErrorPresenter.format(e, action: 'load the additional charges'); });
     }
   }
 
   void _showError(String msg) {
     if (!mounted) return;
+    if (Responsive.isMobile(context)) {
+      showMasterProblem(context, 'Additional charges', msg);
+      return;
+    }
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(msg), backgroundColor: AppColors.negative));
   }
 
-  Future<void> _save(Map<String, dynamic> payload, {required Map<String, dynamic>? existing}) async {
+  /// Saves a charge type; true when saved. The form closes itself.
+  Future<bool> _save(Map<String, dynamic> payload, {required Map<String, dynamic>? existing}) async {
     final session = ref.read(sessionProvider)!;
     final now     = DateTime.now().toUtc().toIso8601String();
     final id      = payload['id'] as String;
@@ -127,12 +161,12 @@ class _AdditionalChargesScreenState extends ConsumerState<AdditionalChargesScree
           options: Options(headers: {'Prefer': 'return=minimal'}),
         );
       }
-      if (mounted) Navigator.of(context, rootNavigator: true).pop();
       _load();
-    } on DioException catch (e) {
-      _showError(e.response?.data?['message'] as String? ?? 'Save failed. Please try again.');
-    } catch (e) {
-      _showError('Unexpected error: $e');
+      return true;
+    } catch (e, st) {
+      AppLogger.error('AdditionalChargesSave', e, st);
+      _showError(ErrorPresenter.format(e, action: 'save this charge type'));
+      return false;
     }
   }
 
@@ -145,8 +179,9 @@ class _AdditionalChargesScreenState extends ConsumerState<AdditionalChargesScree
         options: Options(headers: {'Prefer': 'return=minimal'}),
       );
       _load();
-    } on DioException {
-      _showError('Could not delete charge type.');
+    } catch (e, st) {
+      AppLogger.error('AdditionalChargesDelete', e, st);
+      _showError(ErrorPresenter.format(e, action: 'delete this charge type'));
     }
   }
 
@@ -168,6 +203,10 @@ class _AdditionalChargesScreenState extends ConsumerState<AdditionalChargesScree
   }
 
   void _openDialog([Map<String, dynamic>? existing]) {
+    if (Responsive.isMobile(context)) {
+      _openTouch(existing);
+      return;
+    }
     showDialog(
       context: context,
       barrierDismissible: false,
@@ -184,6 +223,7 @@ class _AdditionalChargesScreenState extends ConsumerState<AdditionalChargesScree
     // Title/subtitle/Add-Charge button live in the shared TopBar via
     // ScreenHeaderMixin — not rendered here as body content.
     refreshScreenHeader();
+    if (Responsive.isMobile(context)) return _ChargesPhone(this);
     final offline  = ref.watch(sessionProvider)?.offlineMode ?? false;
     final isMobile = Responsive.isMobile(context);
     return SingleChildScrollView(
@@ -414,8 +454,11 @@ class _HCol extends StatelessWidget {
 class _ChargeDialog extends ConsumerStatefulWidget {
   final Map<String, dynamic>? existing;
   final List<Map<String, dynamic>> taxes;
-  final void Function(Map<String, dynamic> payload) onSave;
-  const _ChargeDialog({this.existing, required this.taxes, required this.onSave});
+  final Future<bool> Function(Map<String, dynamic> payload) onSave;
+  /// Shown inside a bottom sheet (phones): no dialog frame or title row.
+  final bool sheet;
+  final bool readOnly;
+  const _ChargeDialog({this.existing, required this.taxes, required this.onSave, this.sheet = false, this.readOnly = false});
 
   @override
   ConsumerState<_ChargeDialog> createState() => _ChargeDialogState();
@@ -465,15 +508,26 @@ class _ChargeDialogState extends ConsumerState<_ChargeDialog> {
     super.dispose();
   }
 
-  void _save() {
+  // A sheet lives on the nearest navigator, a dialog on the root one.
+  void _close([bool? saved]) => Navigator.of(context, rootNavigator: !widget.sheet).pop(saved);
+
+  Future<void> _save() async {
+    if (_saving) return;
     if (!_formKey.currentState!.validate()) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Please fill in all required fields.'), backgroundColor: Colors.orange));
       return;
     }
+    final raw = _valueCtrl.text.trim().replaceAll(',', '');
+    final value = double.tryParse(raw);
+    if (raw.isNotEmpty && value == null) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text('The default ${_amountOrPercent == 'PERCENT' ? 'percent' : 'amount'} "${_valueCtrl.text.trim()}" is not a number.'),
+          backgroundColor: Colors.orange));
+      return;
+    }
     setState(() => _saving = true);
-    final value = double.tryParse(_valueCtrl.text.trim());
-    widget.onSave({
+    final saved = await widget.onSave({
       'id':                    widget.existing?['id'] as String? ?? const Uuid().v4(),
       'charge_code':           _codeCtrl.text.trim().toUpperCase(),
       'charge_name':           _nameCtrl.text.trim(),
@@ -488,6 +542,29 @@ class _ChargeDialogState extends ConsumerState<_ChargeDialog> {
       'sort_order':            int.tryParse(_sortCtrl.text) ?? 0,
       'is_active':             _isActive,
     });
+    if (!mounted) return;
+    if (saved) {
+      _close(true);
+    } else {
+      setState(() => _saving = false);
+    }
+  }
+
+  /// A segmented choice; chips that wrap in a phone sheet, where the
+  /// segmented bar would be wider than the screen at large text sizes.
+  Widget _choice(Map<String, String> options, String value, ValueChanged<String> change) {
+    if (widget.sheet) {
+      return Wrap(spacing: 8, runSpacing: 8, children: [
+        for (final e in options.entries)
+          ChoiceChip(label: Text(e.value), selected: value == e.key, onSelected: (_) => change(e.key)),
+      ]);
+    }
+    return SegmentedButton<String>(
+      showSelectedIcon: false,
+      segments: [for (final e in options.entries) ButtonSegment(value: e.key, label: Text(e.value))],
+      selected: {value},
+      onSelectionChanged: (s) => change(s.first),
+    );
   }
 
   String _displayAccount(Map<String, dynamic> a) => '[${a['account_code']}] ${a['account_name']}';
@@ -528,29 +605,31 @@ class _ChargeDialogState extends ConsumerState<_ChargeDialog> {
             hintText: hint,
             hintStyle: const TextStyle(fontSize: 12, color: AppColors.textDisabled, fontWeight: FontWeight.normal),
           );
-    return Dialog(
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 560),
-        child: Padding(
-          padding: const EdgeInsets.all(28),
+    final form = IgnorePointer(
+          ignoring: widget.readOnly,
           child: Form(
             key: _formKey,
+            // The phone sheet already scrolls; a second scroll view inside it
+            // keeps the actions below the visible area.
             child: SingleChildScrollView(
+              physics: widget.sheet ? const NeverScrollableScrollPhysics() : null,
+              primary: widget.sheet ? false : null,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  if (!widget.sheet) ...[
                   Row(children: [
                     Icon(_isEdit ? Icons.edit_outlined : Icons.add_box_outlined, color: tint, size: 22),
                     const SizedBox(width: 10),
-                    Text(_isEdit ? 'Edit Charge Type' : 'Add Charge Type',
-                        style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: AppColors.textPrimary)),
-                    const Spacer(),
-                    IconButton(icon: const Icon(Icons.close),
-                        onPressed: () => Navigator.of(context, rootNavigator: true).pop()),
+                    Expanded(
+                      child: Text(_isEdit ? 'Edit Charge Type' : 'Add Charge Type',
+                          style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: AppColors.textPrimary)),
+                    ),
+                    IconButton(icon: const Icon(Icons.close), onPressed: _close),
                   ]),
                   const SizedBox(height: 20),
+                  ],
 
                   SakalFieldRow(isMobile: mobile, spans: const [4, 8], children: [
                     _isEdit
@@ -583,35 +662,21 @@ class _ChargeDialogState extends ConsumerState<_ChargeDialog> {
 
                   Text('Applies To', style: TextStyle(color: Colors.grey.shade700, fontSize: 12)),
                   const SizedBox(height: 6),
-                  SegmentedButton<String>(
-                    showSelectedIcon: false,
-                    segments: const [
-                      ButtonSegment(value: 'SALES',    label: Text('Sales')),
-                      ButtonSegment(value: 'PURCHASE', label: Text('Purchase')),
-                      ButtonSegment(value: 'BOTH',     label: Text('Both')),
-                    ],
-                    selected: {_applicableOn},
-                    onSelectionChanged: (s) => setState(() => _applicableOn = s.first),
-                  ),
+                  _choice(const {'SALES': 'Sales', 'PURCHASE': 'Purchase', 'BOTH': 'Both'},
+                      _applicableOn, (v) => setState(() => _applicableOn = v)),
                   const SizedBox(height: 14),
 
                   Text('Nature', style: TextStyle(color: Colors.grey.shade700, fontSize: 12)),
                   const SizedBox(height: 6),
-                  SegmentedButton<String>(
-                    showSelectedIcon: false,
-                    segments: const [
-                      ButtonSegment(value: 'ADD',    label: Text('Add to cost')),
-                      ButtonSegment(value: 'DEDUCT', label: Text('Deduct (rebate)')),
-                    ],
-                    selected: {_nature},
-                    onSelectionChanged: (s) => setState(() => _nature = s.first),
-                  ),
+                  _choice(const {'ADD': 'Add to cost', 'DEDUCT': 'Deduct (rebate)'},
+                      _nature, (v) => setState(() => _nature = v)),
                   const SizedBox(height: 14),
 
                   Row(children: [
                     SizedBox(
                       width: 150,
                       child: DropdownButtonFormField<String>(
+                        isExpanded: true,
                         initialValue: _amountOrPercent,
                         decoration: const InputDecoration(labelText: 'Default Type'),
                         items: const [
@@ -646,6 +711,7 @@ class _ChargeDialogState extends ConsumerState<_ChargeDialog> {
                   if (_isTaxable) ...[
                     const SizedBox(height: 6),
                     DropdownButtonFormField<String>(
+                      isExpanded: true,
                       initialValue: _taxId,
                       decoration: const InputDecoration(labelText: 'Tax'),
                       items: widget.taxes.map((t) => DropdownMenuItem(
@@ -690,9 +756,10 @@ class _ChargeDialogState extends ConsumerState<_ChargeDialog> {
                   ]),
                   const SizedBox(height: 20),
 
+                  if (!widget.sheet)
                   Row(mainAxisAlignment: MainAxisAlignment.end, children: [
                     TextButton(
-                        onPressed: _saving ? null : () => Navigator.of(context, rootNavigator: true).pop(),
+                        onPressed: _saving ? null : _close,
                         child: const Text('Cancel')),
                     const SizedBox(width: 12),
                     SizedBox(
@@ -710,6 +777,21 @@ class _ChargeDialogState extends ConsumerState<_ChargeDialog> {
               ),
             ),
           ),
+        );
+    if (widget.sheet) {
+      return Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: [
+        form,
+        MasterSheetActions(busy: _saving, canSave: !widget.readOnly, save: _save,
+            label: _isEdit ? 'Save' : 'Add charge'),
+      ]);
+    }
+    return Dialog(
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 560),
+        child: Padding(
+          padding: const EdgeInsets.all(28),
+          child: form,
         ),
       ),
     );
