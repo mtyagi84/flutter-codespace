@@ -1,16 +1,22 @@
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../../../../core/errors/error_presenter.dart';
 import '../../../../core/layout/screen_header.dart';
 import '../../../../core/providers/session_provider.dart';
 import '../../../../core/network/dio_client.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/theme_presets.dart';
+import '../../../../core/utils/app_logger.dart';
 import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
+import '../../../../core/widgets/master_touch.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
 import '../../../../core/widgets/offline_banner.dart';
 import '../../../../core/widgets/sakal_field_card.dart';
 import '../../../../core/widgets/sakal_field_row.dart';
+
+part 'payment_terms_phone.dart';
 
 /// Payment Terms master — Odoo-shaped (account.payment.term /
 /// account.payment.term.line): a header + installment lines, referenced
@@ -31,6 +37,10 @@ class _PaymentTermsScreenState extends ConsumerState<PaymentTermsScreen>
   @override
   ScreenHeaderInfo buildScreenHeader() {
     final offline = ref.read(sessionProvider)?.offlineMode ?? false;
+    if (Responsive.isMobile(context)) {
+      return ScreenHeaderInfo(
+          title: 'Payment terms', subtitle: '${_rows.length} terms', mobileBackgroundColor: pine);
+    }
     return ScreenHeaderInfo(
       title: 'Payment Terms',
       helpText: 'Installment schedules referenced by Sales Order and future documents.',
@@ -53,10 +63,28 @@ class _PaymentTermsScreenState extends ConsumerState<PaymentTermsScreen>
   bool    _loading = true;
   String? _error;
 
+  final _searchCtrl = TextEditingController();
+  String? _statusTab;
+  void _updatePhone(VoidCallback update) => setState(update);
+
+  @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
+  }
+
   @override
   void initState() {
     super.initState();
+    _searchCtrl.addListener(() {
+      if (mounted) setState(() {});
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) => _load());
+  }
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
   }
 
   Future<void> _load() async {
@@ -73,13 +101,18 @@ class _PaymentTermsScreenState extends ConsumerState<PaymentTermsScreen>
       if (mounted) {
         setState(() { _rows = List<Map<String, dynamic>>.from(res.data as List); _loading = false; });
       }
-    } on DioException {
-      if (mounted) setState(() { _loading = false; _error = 'Could not load payment terms.'; });
+    } catch (e, st) {
+      AppLogger.error('PaymentTermsLoad', e, st);
+      if (mounted) setState(() { _loading = false; _error = ErrorPresenter.format(e, action: 'load the payment terms'); });
     }
   }
 
   void _showError(String msg) {
     if (!mounted) return;
+    if (Responsive.isMobile(context)) {
+      showMasterProblem(context, 'Payment terms', msg);
+      return;
+    }
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(msg), backgroundColor: AppColors.negative));
   }
@@ -97,7 +130,8 @@ class _PaymentTermsScreenState extends ConsumerState<PaymentTermsScreen>
     return List<Map<String, dynamic>>.from(res.data as List);
   }
 
-  Future<void> _save(Map<String, dynamic> header, List<Map<String, dynamic>> lines) async {
+  /// Saves a payment term; true when saved. The form closes itself.
+  Future<bool> _save(Map<String, dynamic> header, List<Map<String, dynamic>> lines) async {
     final session = ref.read(sessionProvider)!;
     try {
       await DioClient.instance.post('/rpc/fn_save_payment_term', data: {
@@ -109,12 +143,12 @@ class _PaymentTermsScreenState extends ConsumerState<PaymentTermsScreen>
         'p_lines':   lines,
         'p_user_id': session.userId,
       });
-      if (mounted) Navigator.of(context, rootNavigator: true).pop();
       _load();
-    } on DioException catch (e) {
-      _showError(e.response?.data?['message'] as String? ?? 'Save failed. Please try again.');
-    } catch (e) {
-      _showError('Unexpected error: $e');
+      return true;
+    } catch (e, st) {
+      AppLogger.error('PaymentTermsSave', e, st);
+      _showError(ErrorPresenter.format(e, action: 'save this payment term'));
+      return false;
     }
   }
 
@@ -127,8 +161,9 @@ class _PaymentTermsScreenState extends ConsumerState<PaymentTermsScreen>
         options: Options(headers: {'Prefer': 'return=minimal'}),
       );
       _load();
-    } on DioException {
-      _showError('Could not delete payment term.');
+    } catch (e, st) {
+      AppLogger.error('PaymentTermsDelete', e, st);
+      _showError(ErrorPresenter.format(e, action: 'delete this payment term'));
     }
   }
 
@@ -152,9 +187,25 @@ class _PaymentTermsScreenState extends ConsumerState<PaymentTermsScreen>
   Future<void> _openDialog([Map<String, dynamic>? existing]) async {
     List<Map<String, dynamic>> existingLines = const [];
     if (existing != null) {
-      existingLines = await _loadLines(existing['id'] as String);
+      try {
+        existingLines = await _loadLines(existing['id'] as String);
+      } catch (e, st) {
+        AppLogger.error('PaymentTermsLines', e, st);
+        _showError(ErrorPresenter.format(e, action: 'load this payment term'));
+        return;
+      }
     }
     if (!mounted) return;
+    if (Responsive.isMobile(context)) {
+      final editable = (existing == null ? canAdd : canEdit) && !(ref.read(sessionProvider)?.offlineMode ?? false);
+      final saved = await showMasterEditor(
+          context,
+          existing == null ? 'New payment term' : (existing['term_name'] as String? ?? 'Payment term'),
+          (_) => _PaymentTermDialog(
+              existing: existing, existingLines: existingLines, onSave: _save, sheet: true, readOnly: !editable));
+      if (saved && mounted) showMasterSaved(context, 'Payment term saved.');
+      return;
+    }
     showDialog(
       context: context,
       barrierDismissible: false,
@@ -171,6 +222,7 @@ class _PaymentTermsScreenState extends ConsumerState<PaymentTermsScreen>
     // Title/subtitle/Add-button live in the shared TopBar via
     // ScreenHeaderMixin — not rendered here as body content.
     refreshScreenHeader();
+    if (Responsive.isMobile(context)) return _TermsPhone(this);
     final offline  = ref.watch(sessionProvider)?.offlineMode ?? false;
     final isMobile = Responsive.isMobile(context);
     return SingleChildScrollView(
@@ -381,8 +433,12 @@ class _TermLineRow {
 class _PaymentTermDialog extends ConsumerStatefulWidget {
   final Map<String, dynamic>? existing;
   final List<Map<String, dynamic>> existingLines;
-  final void Function(Map<String, dynamic> header, List<Map<String, dynamic>> lines) onSave;
-  const _PaymentTermDialog({this.existing, required this.existingLines, required this.onSave});
+  final Future<bool> Function(Map<String, dynamic> header, List<Map<String, dynamic>> lines) onSave;
+  /// Shown inside a bottom sheet (phones): no dialog frame or title row.
+  final bool sheet;
+  final bool readOnly;
+  const _PaymentTermDialog(
+      {this.existing, required this.existingLines, required this.onSave, this.sheet = false, this.readOnly = false});
 
   @override
   ConsumerState<_PaymentTermDialog> createState() => _PaymentTermDialogState();
@@ -397,6 +453,8 @@ class _PaymentTermDialogState extends ConsumerState<_PaymentTermDialog> {
   bool  _saving   = false;
 
   final List<_TermLineRow> _lines = [];
+  // Removed lines may still be on screen this frame; disposed with the form.
+  final List<_TermLineRow> _removed = [];
 
   bool get _isEdit => widget.existing != null;
 
@@ -427,17 +485,50 @@ class _PaymentTermDialogState extends ConsumerState<_PaymentTermDialog> {
   @override
   void dispose() {
     _codeCtrl.dispose(); _nameCtrl.dispose(); _descCtrl.dispose();
-    for (final l in _lines) { l.dispose(); }
+    for (final l in [..._lines, ..._removed]) { l.dispose(); }
     super.dispose();
   }
 
   void _addLine() => setState(() => _lines.add(_TermLineRow()));
-  void _removeLine(_TermLineRow row) => setState(() { if (_lines.length > 1) { _lines.remove(row); row.dispose(); } });
+  void _removeLine(_TermLineRow row) => setState(() {
+        if (_lines.length > 1) {
+          _lines.remove(row);
+          _removed.add(row);
+        }
+      });
 
-  void _save() {
+  void _close([bool? saved]) => Navigator.of(context, rootNavigator: !widget.sheet).pop(saved);
+
+  /// Sum of the percent lines, or null when any line is a fixed amount.
+  double? get _percentTotal => _lines.every((l) => l.valueType == 'PERCENT')
+      ? _lines.fold<double>(0, (s, l) => s + (double.tryParse(l.valueCtrl.text.trim()) ?? 0))
+      : null;
+
+  String? _linesProblem() {
+    for (var i = 0; i < _lines.length; i++) {
+      final l = _lines[i];
+      final v = double.tryParse(l.valueCtrl.text.trim());
+      if (v == null || v < 0) return 'Line ${i + 1}: the ${l.valueType == 'PERCENT' ? 'percent' : 'amount'} must be a number, 0 or more.';
+      final d = int.tryParse(l.dueDaysCtrl.text.trim());
+      if (d == null || d < 0) return 'Line ${i + 1}: due days must be a whole number, 0 or more.';
+    }
+    final total = _percentTotal;
+    if (total != null && (total - 100).abs() > 0.001) {
+      return 'The percent lines add up to ${total.toStringAsFixed(2)}%. They must total 100%.';
+    }
+    return null;
+  }
+
+  Future<void> _save() async {
+    if (_saving) return;
     if (!_formKey.currentState!.validate()) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Please fill in all required fields.'), backgroundColor: Colors.orange));
+      return;
+    }
+    final problem = _linesProblem();
+    if (problem != null) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(problem), backgroundColor: Colors.orange));
       return;
     }
     setState(() => _saving = true);
@@ -455,7 +546,13 @@ class _PaymentTermDialogState extends ConsumerState<_PaymentTermDialog> {
       'due_days':        int.tryParse(e.value.dueDaysCtrl.text) ?? 0,
       'is_end_of_month': e.value.isEndOfMonth,
     }).toList();
-    widget.onSave(header, lines);
+    final saved = await widget.onSave(header, lines);
+    if (!mounted) return;
+    if (saved) {
+      _close(true);
+    } else {
+      setState(() => _saving = false);
+    }
   }
 
   @override
@@ -470,29 +567,30 @@ class _PaymentTermDialogState extends ConsumerState<_PaymentTermDialog> {
             hintText: hint,
             hintStyle: const TextStyle(fontSize: 12, color: AppColors.textDisabled, fontWeight: FontWeight.normal),
           );
-    return Dialog(
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 620),
-        child: Padding(
-          padding: const EdgeInsets.all(28),
+    final total = _percentTotal;
+    final form = IgnorePointer(
+          ignoring: widget.readOnly,
           child: Form(
             key: _formKey,
             child: SingleChildScrollView(
+              physics: widget.sheet ? const NeverScrollableScrollPhysics() : null,
+              primary: widget.sheet ? false : null,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  if (!widget.sheet) ...[
                   Row(children: [
                     Icon(_isEdit ? Icons.edit_outlined : Icons.add_box_outlined, color: tint, size: 22),
                     const SizedBox(width: 10),
-                    Text(_isEdit ? 'Edit Payment Term' : 'Add Payment Term',
-                        style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: AppColors.textPrimary)),
-                    const Spacer(),
-                    IconButton(icon: const Icon(Icons.close),
-                        onPressed: () => Navigator.of(context, rootNavigator: true).pop()),
+                    Expanded(
+                      child: Text(_isEdit ? 'Edit Payment Term' : 'Add Payment Term',
+                          style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: AppColors.textPrimary)),
+                    ),
+                    IconButton(icon: const Icon(Icons.close), onPressed: _close),
                   ]),
                   const SizedBox(height: 20),
+                  ],
 
                   SakalFieldRow(isMobile: mobile, spans: const [4, 8], children: [
                     _isEdit
@@ -540,6 +638,7 @@ class _PaymentTermDialogState extends ConsumerState<_PaymentTermDialog> {
                   ]),
                   const SizedBox(height: 6),
                   ..._lines.map((row) => Padding(
+                    key: ObjectKey(row),
                     padding: const EdgeInsets.only(bottom: 8),
                     child: Wrap(spacing: 10, runSpacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
                       SizedBox(width: 110, child: DropdownButtonFormField<String>(
@@ -555,6 +654,7 @@ class _PaymentTermDialogState extends ConsumerState<_PaymentTermDialog> {
                       SizedBox(width: 110, child: TextFormField(
                         controller: row.valueCtrl,
                         textAlign: TextAlign.right,
+                        onChanged: (_) => setState(() {}),
                         keyboardType: const TextInputType.numberWithOptions(decimal: true),
                         decoration: InputDecoration(labelText: row.valueType == 'PERCENT' ? 'Percent' : 'Amount'),
                       )),
@@ -582,8 +682,15 @@ class _PaymentTermDialogState extends ConsumerState<_PaymentTermDialog> {
                     ]),
                   )),
                   const SizedBox(height: 6),
-                  const Text('If every line is Percent, they must sum to 100%.',
-                      style: TextStyle(fontSize: 11, color: AppColors.textSecondary)),
+                  Text(
+                      total == null
+                          ? 'Mixed fixed and percent lines: the total is checked on the document.'
+                          : 'Percent total ${total.toStringAsFixed(2)}% of 100%.',
+                      style: TextStyle(
+                          fontSize: 12,
+                          color: total != null && (total - 100).abs() > 0.001
+                              ? AppColors.negative
+                              : AppColors.textSecondary)),
                   const SizedBox(height: 14),
 
                   SwitchListTile(
@@ -595,9 +702,10 @@ class _PaymentTermDialogState extends ConsumerState<_PaymentTermDialog> {
                   ),
                   const SizedBox(height: 20),
 
+                  if (!widget.sheet)
                   Row(mainAxisAlignment: MainAxisAlignment.end, children: [
                     TextButton(
-                        onPressed: _saving ? null : () => Navigator.of(context, rootNavigator: true).pop(),
+                        onPressed: _saving ? null : _close,
                         child: const Text('Cancel')),
                     const SizedBox(width: 12),
                     SizedBox(
@@ -615,6 +723,20 @@ class _PaymentTermDialogState extends ConsumerState<_PaymentTermDialog> {
               ),
             ),
           ),
+        );
+    if (widget.sheet) {
+      return Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: [
+        form,
+        MasterSheetActions(busy: _saving, canSave: !widget.readOnly, save: _save, label: _isEdit ? 'Save' : 'Add term'),
+      ]);
+    }
+    return Dialog(
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 620),
+        child: Padding(
+          padding: const EdgeInsets.all(28),
+          child: form,
         ),
       ),
     );
