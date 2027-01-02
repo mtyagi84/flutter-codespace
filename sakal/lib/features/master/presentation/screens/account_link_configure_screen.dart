@@ -5,13 +5,17 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:dio/dio.dart';
 import '../../../../core/database/app_database.dart';
 import '../../../../core/database/datasources/generic_lookup_local_ds.dart';
+import '../../../../core/errors/error_presenter.dart';
 import '../../../../core/layout/screen_header.dart';
 import '../../../../core/providers/master_cache_providers.dart';
 import '../../../../core/providers/session_provider.dart';
 import '../../../../core/network/dio_client.dart';
 import '../../../../core/router/route_names.dart';
 import '../../../../core/theme/app_colors.dart';
+import '../../../../core/utils/app_logger.dart';
 import '../../../../core/utils/responsive.dart';
+import '../../../../core/widgets/master_touch.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
 import '../../../../core/widgets/offline_banner.dart';
 import '../../../../core/widgets/sakal_autocomplete.dart';
@@ -41,7 +45,9 @@ class _AccountLinkConfigureScreenState extends ConsumerState<AccountLinkConfigur
   @override String get screenName => RouteNames.accountLinkSetup;
 
   @override
-  ScreenHeaderInfo buildScreenHeader() => ScreenHeaderInfo(
+  ScreenHeaderInfo buildScreenHeader() => Responsive.isMobile(context)
+      ? ScreenHeaderInfo(title: widget.linkName, subtitle: 'Account link', mobileBackgroundColor: pine)
+      : ScreenHeaderInfo(
         title: widget.linkName,
         helpText: 'Choose how this account is determined, then assign it.',
       );
@@ -60,6 +66,11 @@ class _AccountLinkConfigureScreenState extends ConsumerState<AccountLinkConfigur
   // Add-row controllers (Category / Item levels)
   String? _pendingKeyId;
   String? _pendingAccountId;
+
+  @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
+  }
 
   @override
   void initState() {
@@ -129,15 +140,18 @@ class _AccountLinkConfigureScreenState extends ConsumerState<AccountLinkConfigur
         _loading    = false;
       });
       if (_level == 'ITEM') await _loadProducts();
-    } on DioException {
-      if (mounted) setState(() { _loading = false; _error = 'Could not load configuration.'; });
+    } catch (e, st) {
+      AppLogger.error('AccountLinkConfigureLoad', e, st);
+      if (mounted) setState(() { _loading = false; _error = ErrorPresenter.format(e, action: 'load this account link'); });
     }
   }
 
   Future<void> _loadProducts() async {
     if (_productsLoaded) return;
     final session = ref.read(sessionProvider)!;
-    final res = await DioClient.instance.get('/rim_products', queryParameters: {
+    final Response res;
+    try {
+      res = await DioClient.instance.get('/rim_products', queryParameters: {
       'client_id':  'eq.${session.clientId}',
       'company_id': 'eq.${session.companyId}',
       'is_active':  'eq.true',
@@ -145,7 +159,12 @@ class _AccountLinkConfigureScreenState extends ConsumerState<AccountLinkConfigur
       'select':     'id,product_code,product_name',
       'order':      'product_name.asc',
       'limit':      '1000',
-    });
+      });
+    } catch (e, st) {
+      AppLogger.error('AccountLinkConfigureProducts', e, st);
+      _showError(ErrorPresenter.format(e, action: 'load the products'));
+      return;
+    }
     if (!mounted) return;
     setState(() {
       _products = List<Map<String, dynamic>>.from(res.data as List);
@@ -155,6 +174,10 @@ class _AccountLinkConfigureScreenState extends ConsumerState<AccountLinkConfigur
 
   void _showError(String msg) {
     if (!mounted) return;
+    if (Responsive.isMobile(context)) {
+      showMasterProblem(context, widget.linkName, msg);
+      return;
+    }
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(msg), backgroundColor: AppColors.negative));
   }
@@ -224,8 +247,14 @@ class _AccountLinkConfigureScreenState extends ConsumerState<AccountLinkConfigur
         setState(() { _level = newLevel; _defaults = []; _busy = false; _pendingKeyId = null; _pendingAccountId = null; });
       }
       _load();
-    } on DioException {
-      if (mounted) { setState(() => _busy = false); _showError('Could not switch level.'); }
+    } catch (e, st) {
+      AppLogger.error('AccountLinkConfigureLevel', e, st);
+      if (mounted) {
+        setState(() => _busy = false);
+        _showError('${ErrorPresenter.format(e, action: 'switch the level')} '
+            'Some assignments may already have been removed; the screen now shows what is saved.');
+        _load();
+      }
     }
   }
 
@@ -249,8 +278,9 @@ class _AccountLinkConfigureScreenState extends ConsumerState<AccountLinkConfigur
       await _clearCache(linkKeyId);
       if (mounted) { setState(() { _busy = false; _pendingKeyId = null; _pendingAccountId = null; }); }
       _load();
-    } on DioException catch (e) {
-      if (mounted) { setState(() => _busy = false); _showError(e.response?.data?['message'] as String? ?? 'Save failed.'); }
+    } catch (e, st) {
+      AppLogger.error('AccountLinkConfigureSave', e, st);
+      if (mounted) { setState(() => _busy = false); _showError(ErrorPresenter.format(e, action: 'save this assignment')); }
     }
   }
 
@@ -264,8 +294,9 @@ class _AccountLinkConfigureScreenState extends ConsumerState<AccountLinkConfigur
       await _clearCache(row['link_key_id'] as String?);
       if (mounted) setState(() => _busy = false);
       _load();
-    } on DioException {
-      if (mounted) { setState(() => _busy = false); _showError('Could not remove assignment.'); }
+    } catch (e, st) {
+      AppLogger.error('AccountLinkConfigureRemove', e, st);
+      if (mounted) { setState(() => _busy = false); _showError(ErrorPresenter.format(e, action: 'remove this assignment')); }
     }
   }
 
@@ -275,8 +306,9 @@ class _AccountLinkConfigureScreenState extends ConsumerState<AccountLinkConfigur
     // rendered here as body content.
     refreshScreenHeader();
     final offline = ref.watch(sessionProvider)?.offlineMode ?? false;
-    return SingleChildScrollView(
-      padding: const EdgeInsets.all(32),
+    final phone = Responsive.isMobile(context);
+    final page = SingleChildScrollView(
+      padding: EdgeInsets.all(phone ? DocumentUi.edge : 32),
       child: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 800),
@@ -324,6 +356,23 @@ class _AccountLinkConfigureScreenState extends ConsumerState<AccountLinkConfigur
                         children: [
                           const Text('Level', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.textSecondary)),
                           const SizedBox(height: 8),
+                          // Four options do not fit one segmented bar on a phone.
+                          if (phone)
+                            Wrap(spacing: 8, runSpacing: 8, children: [
+                              for (final e in const {
+                                'COMPANY': 'Company-wide',
+                                'CATEGORY': 'Category-wise',
+                                'LOCATION': 'Location-wise',
+                                'ITEM': 'Item-wise',
+                              }.entries)
+                                ChoiceChip(
+                                  key: ValueKey('link_level_${e.key}'),
+                                  label: Text(e.value),
+                                  selected: _level == e.key,
+                                  onSelected: (canEdit && !offline && !_busy) ? (_) => _changeLevel(e.key) : null,
+                                ),
+                            ])
+                          else
                           SegmentedButton<String>(
                             showSelectedIcon: false,
                             emptySelectionAllowed: true,
@@ -359,13 +408,15 @@ class _AccountLinkConfigureScreenState extends ConsumerState<AccountLinkConfigur
         ),
       ),
     );
+    return phone ? DocumentWorkspace(child: page) : page;
   }
 
   Widget _buildLevelBody(bool offline) {
     final accountsAsync = ref.watch(accountsProvider);
     return accountsAsync.when(
       loading: () => const Padding(padding: EdgeInsets.all(24), child: Center(child: CircularProgressIndicator())),
-      error: (e, _) => Text('Could not load accounts: $e', style: const TextStyle(fontSize: 12, color: AppColors.negative)),
+      error: (e, _) => Text(ErrorPresenter.format(e, action: 'load the accounts'),
+          style: const TextStyle(fontSize: 12, color: AppColors.negative)),
       data: (accounts) {
         switch (_level) {
           case 'COMPANY':

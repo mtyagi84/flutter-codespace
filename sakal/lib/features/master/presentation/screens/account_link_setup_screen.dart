@@ -3,17 +3,23 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
-import 'package:dio/dio.dart';
 import '../../../../core/database/app_database.dart';
 import '../../../../core/database/datasources/generic_lookup_local_ds.dart';
+import '../../../../core/errors/error_presenter.dart';
 import '../../../../core/layout/screen_header.dart';
 import '../../../../core/providers/session_provider.dart';
 import '../../../../core/network/dio_client.dart';
 import '../../../../core/router/route_names.dart';
 import '../../../../core/theme/app_colors.dart';
+import '../../../../core/utils/app_logger.dart';
+import '../../../../core/utils/responsive.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
+import '../../../../core/widgets/master_touch.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
 import '../../../../core/widgets/offline_banner.dart';
 import '../../../../core/widgets/sakal_adaptive_list.dart';
+
+part 'account_link_setup_phone.dart';
 
 // No repository/model layer exists for this screen (it calls DioClient/
 // GenericLookupLocalDs directly) — this small row type is defined locally
@@ -54,7 +60,10 @@ class _AccountLinkSetupScreenState extends ConsumerState<AccountLinkSetupScreen>
   @override String get screenName => RouteNames.accountLinkSetup;
 
   @override
-  ScreenHeaderInfo buildScreenHeader() => const ScreenHeaderInfo(
+  ScreenHeaderInfo buildScreenHeader() => Responsive.isMobile(context)
+      ? const ScreenHeaderInfo(
+          title: 'Account links', subtitle: 'Which account each posting uses', mobileBackgroundColor: pine)
+      : const ScreenHeaderInfo(
         title: 'Account Link Setup',
         helpText: 'GL account determination — decide which account each posting type uses '
             '(company-wide, by category, by location, or per item).',
@@ -66,10 +75,26 @@ class _AccountLinkSetupScreenState extends ConsumerState<AccountLinkSetupScreen>
   bool    _loading = true;
   String? _error;
 
+  final _searchCtrl = TextEditingController();
+
+  @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
+  }
+
   @override
   void initState() {
     super.initState();
+    _searchCtrl.addListener(() {
+      if (mounted) setState(() {});
+    });
     WidgetsBinding.instance.addPostFrameCallback((_) => _load());
+  }
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    super.dispose();
   }
 
   Future<void> _load() async {
@@ -143,8 +168,10 @@ class _AccountLinkSetupScreenState extends ConsumerState<AccountLinkSetupScreen>
         _countByType = countMap;
         _loading     = false;
       });
-    } on DioException {
-      if (mounted) setState(() { _loading = false; _error = 'Could not load account link types.'; });
+    } catch (e, st) {
+      // Covers the offline cache as well as the server.
+      AppLogger.error('AccountLinkSetupLoad', e, st);
+      if (mounted) setState(() { _loading = false; _error = ErrorPresenter.format(e, action: 'load the account links'); });
     }
   }
 
@@ -172,6 +199,7 @@ class _AccountLinkSetupScreenState extends ConsumerState<AccountLinkSetupScreen>
     // Title/subtitle live in the shared TopBar via ScreenHeaderMixin — not
     // rendered here as body content.
     refreshScreenHeader();
+    if (Responsive.isMobile(context)) return _LinksPhone(this);
     final offline = ref.watch(sessionProvider)?.offlineMode ?? false;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,

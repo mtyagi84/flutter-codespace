@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:dio/dio.dart';
 import '../../../../core/database/app_database.dart';
 import '../../../../core/database/datasources/generic_lookup_local_ds.dart';
+import '../../../../core/errors/error_presenter.dart';
 import '../../../../core/layout/screen_header.dart';
 import '../../../../core/providers/master_cache_providers.dart';
 import '../../../../core/providers/session_provider.dart';
@@ -12,13 +13,19 @@ import '../../../../core/network/dio_client.dart';
 import '../../../../core/router/route_names.dart';
 import '../../../../core/theme/app_colors.dart';
 import '../../../../core/theme/theme_presets.dart';
+import '../../../../core/utils/app_logger.dart';
 import '../../../../core/utils/responsive.dart';
+import '../../../../core/widgets/master_touch.dart';
+import '../../../../core/widgets/mobile_document_picker.dart';
+import '../../../../core/widgets/mobile_document_widgets.dart';
 import '../../../../core/utils/screen_permission_mixin.dart';
 import '../../../../core/widgets/offline_banner.dart';
 import '../../../../core/widgets/sakal_autocomplete.dart';
 import '../../../../core/widgets/sakal_field_card.dart';
 import '../../data/models/item_category_model.dart';
 import '../providers/item_categories_providers.dart';
+
+part 'item_account_links_phone.dart';
 
 /// Per-item view/override of every GL account link (Sales, COGS, Stock,
 /// Purchase Accrual, …) for one product. Writes directly into
@@ -39,7 +46,10 @@ class _ItemAccountLinksScreenState extends ConsumerState<ItemAccountLinksScreen>
   @override String get screenName => RouteNames.itemAccountLinks;
 
   @override
-  ScreenHeaderInfo buildScreenHeader() => const ScreenHeaderInfo(
+  ScreenHeaderInfo buildScreenHeader() => Responsive.isMobile(context)
+      ? const ScreenHeaderInfo(
+          title: 'Item account links', subtitle: 'Override accounts per item', mobileBackgroundColor: pine)
+      : const ScreenHeaderInfo(
         title: 'Item Account Links',
         helpText: 'View or override which GL account each posting type uses for a specific item.',
       );
@@ -53,6 +63,13 @@ class _ItemAccountLinksScreenState extends ConsumerState<ItemAccountLinksScreen>
 
   bool    _loading = true;
   String? _error;
+
+  void _updatePhone(VoidCallback update) => setState(update);
+
+  @override
+  void refreshScreenHeader() {
+    if (mounted && ModalRoute.of(context)?.isCurrent != false) super.refreshScreenHeader();
+  }
 
   @override
   void initState() {
@@ -113,8 +130,9 @@ class _ItemAccountLinksScreenState extends ConsumerState<ItemAccountLinksScreen>
         _categories = categories;
         _loading    = false;
       });
-    } on DioException {
-      if (mounted) setState(() { _loading = false; _error = 'Could not load items.'; });
+    } catch (e, st) {
+      AppLogger.error('ItemAccountLinksLoad', e, st);
+      if (mounted) setState(() { _loading = false; _error = ErrorPresenter.format(e, action: 'load the items'); });
     }
   }
 
@@ -172,6 +190,7 @@ class _ItemAccountLinksScreenState extends ConsumerState<ItemAccountLinksScreen>
     // Title/subtitle live in the shared TopBar via ScreenHeaderMixin — not
     // rendered here as body content.
     refreshScreenHeader();
+    if (Responsive.isMobile(context)) return _ItemLinksPhone(this);
     final offline  = ref.watch(sessionProvider)?.offlineMode ?? false;
     final isMobile = Responsive.isMobile(context);
     final filtered = _filteredProducts;
@@ -385,18 +404,24 @@ class _ItemAccountLinksDialogState extends ConsumerState<_ItemAccountLinksDialog
         }
         _loading = false;
       });
-    } on DioException {
-      if (mounted) setState(() { _loading = false; _error = 'Could not load account links for this item.'; });
+    } catch (e, st) {
+      AppLogger.error('ItemAccountLinksItem', e, st);
+      if (mounted) setState(() { _loading = false; _error = ErrorPresenter.format(e, action: 'load this item\'s account links'); });
     }
   }
 
   void _showError(String msg) {
     if (!mounted) return;
+    if (Responsive.isMobile(context)) {
+      showMasterProblem(context, 'Item account links', msg);
+      return;
+    }
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(msg), backgroundColor: AppColors.negative));
   }
 
   Future<void> _save() async {
+    if (_saving) return;
     final session = ref.read(sessionProvider)!;
     setState(() => _saving = true);
     try {
@@ -418,10 +443,19 @@ class _ItemAccountLinksDialogState extends ConsumerState<_ItemAccountLinksDialog
             'created_by': session.userId,
           }, options: Options(headers: {'Prefer': 'return=minimal'}));
         }
+        // Saved: a retry after a later failure must not write it again.
+        _original[id] = accountId;
       }
       if (mounted) Navigator.of(context, rootNavigator: true).pop();
-    } on DioException catch (e) {
-      if (mounted) { setState(() => _saving = false); _showError(e.response?.data?['message'] as String? ?? 'Save failed.'); }
+    } catch (e, st) {
+      AppLogger.error('ItemAccountLinksSave', e, st);
+      if (mounted) {
+        setState(() => _saving = false);
+        _showError('${ErrorPresenter.format(e, action: 'save these account links')} '
+            'Links saved before the problem are kept.');
+        // Pick up the ids of rows that were inserted, so a retry updates them.
+        _load();
+      }
     }
   }
 
