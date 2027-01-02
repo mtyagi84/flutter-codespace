@@ -81,3 +81,33 @@ Two leftover function versions are on the dev database. No file in `backend/` cr
 - **`fn_save_sales_invoice(jsonb,jsonb,jsonb,jsonb,uuid)`** — the version from before charges were added, which skips every later save rule.
 
 `backend/migrations/253_drop_stale_function_overloads.sql` drops both. No caller uses either: I checked the Flutter code and the live SQL function bodies. The migration has not been run.
+
+## Masters phone rollout (wave 1 to 3, plus openings and imports)
+
+The phone layouts use the shared kit in `lib/core/widgets/master_touch.dart`:
+- `MasterRegister` for the list;
+- `MasterCard` for each record;
+- `MasterInput`, `MasterChoice`, `MasterPair`, `MasterSwitch` and `MasterSection` for form fields;
+- `showMasterEditor` for the editor: a sheet on phones, a dialog elsewhere;
+- `confirmMasterDiscard` before throwing away changes.
+
+Tests that need a fake HTTP server can use `test/test_helpers/fake_dio.dart`.
+
+Each screen has its own phone file. Shared-logic fixes are included where the review asked for them. Commits run from `5e0d39b` to `5192053`.
+
+| Screen | Phone pattern | Fixes in shared logic |
+| --- | --- | --- |
+| Suppliers | Directory and full-page form | The accounting standard comes from the company (it was always OHADA). Fields are validated before saving. A stale load is ignored. Leaving with unsaved changes asks first. |
+| Common masters | Pick a type, search, edit in a sheet | A reply for an earlier type or search is ignored. Changing type with unsaved edits asks first. |
+| Category levels, product flags | Sheet editor | Load Defaults shows only the missing flags, including the age-restricted one. A network failure is no longer reported as success. |
+| Item categories | One branch at a time, search by path | Errors are shown instead of raw text. |
+| Products, product entry | Directory with filters; folding sections | **A second Save or a retry created a duplicate product. Pack sizes and images were inserted again on every save.** Search now also matches barcode and part number when the company uses them. The offline search looks at every cached product. |
+| Tax groups | Directory and full-page form; members reorder with arrow buttons | **A new group's members could be attached to the first group in the list.** Removing every member had no effect. A failed member load could wipe the real members. |
+| Taxes | Directory; the existing form stays the editor | **A compound tax's sources could be written to another tax.** A failed source load could wipe the sources. An invalid rate was ignored without a message. |
+| Additional charges, payment terms | Sheet editor | After a failed save the dialog stayed disabled. Payment terms show the running percent total and validate it before saving. Removed lines are disposed safely. |
+| Account link setup, configure, item links | Directory; the level choice wraps as chips | A failed level switch reloads, so the screen shows what was already removed. A retry after a partial save no longer inserts duplicate item links. |
+| Chart of accounts | Branch browser with search by path | **Only 500 accounts were loaded**, so larger companies lost part of the tree. The shared account picker cache had the same cap; both now load every page. |
+| Opening balances | Sticky Save bar, financial year in the header | Double Save is blocked. Problems show as dialogs. |
+| Product upload, account import | Phone header; existing narrow layout kept | None. Open: a file that fails part-way through an upload cannot be re-run without creating duplicates. |
+
+Still to do from the plan: the setup and administration wave (company, locations, users, permissions, period close and so on), POS administration, and print templates. Every Masters screen still needs a physical-device check.
