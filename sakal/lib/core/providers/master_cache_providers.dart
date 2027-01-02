@@ -273,20 +273,30 @@ final accountsProvider = FutureProvider<List<Map<String, dynamic>>>((ref) async 
   // pg_constraint) was rejected outright by PostgREST even after a schema
   // cache reload. A view sidesteps embedding resolution entirely — by the
   // time PostgREST sees it, parent_name is just a regular scalar column.
-  final res = await DioClient.instance.get('/v_rim_accounts_with_parent', queryParameters: {
-    'client_id':  'eq.${session.clientId}',
-    'company_id': 'eq.${session.companyId}',
-    'is_deleted': 'eq.false',
-    'is_active':  'eq.true',
-    'or':         '(posting_allowed.eq.true,'
-                  'account_nature.eq.Customer,'
-                  'account_nature.eq.Supplier)',
-    'select':     'id,account_code,account_name,account_nature,posting_allowed,parent_name,'
-                  'rim_currencies!account_currency_id(currency_id)',
-    'order':      'account_code.asc',
-    'limit':      '500',
-  });
-  final accounts = List<Map<String, dynamic>>.from(res.data as List);
+  // Every account, in pages. A single 500-row request used to leave any
+  // ledger past the 500th (by code) unpickable anywhere in the app, and
+  // customers and suppliers alone can exceed that.
+  const page = 1000;
+  final accounts = <Map<String, dynamic>>[];
+  while (true) {
+    final res = await DioClient.instance.get('/v_rim_accounts_with_parent', queryParameters: {
+      'client_id':  'eq.${session.clientId}',
+      'company_id': 'eq.${session.companyId}',
+      'is_deleted': 'eq.false',
+      'is_active':  'eq.true',
+      'or':         '(posting_allowed.eq.true,'
+                    'account_nature.eq.Customer,'
+                    'account_nature.eq.Supplier)',
+      'select':     'id,account_code,account_name,account_nature,posting_allowed,parent_name,'
+                    'rim_currencies!account_currency_id(currency_id)',
+      'order':      'account_code.asc,id.asc',
+      'limit':      '$page',
+      'offset':     '${accounts.length}',
+    });
+    final batch = List<Map<String, dynamic>>.from(res.data as List);
+    accounts.addAll(batch);
+    if (batch.length < page) break;
+  }
 
   // Defensive normalization: a to-one PostgREST embed (rim_currencies) is
   // expected to come back as an object or null, but returns a LIST if the
